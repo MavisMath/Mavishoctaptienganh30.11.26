@@ -1,0 +1,89 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    font-family: 'Nunito', 'Quicksand', ui-rounded, system-ui, -apple-system, sans-serif;
+    color: #5C4033;
+    background-color: #FFFDF5;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #FFFDF5;
+    background-image: radial-gradient(rgba(250, 218, 221, 0.42) 1.2px, transparent 1.2px),
+      radial-gradient(rgba(255, 226, 138, 0.35) 1.2px, #FFFDF5 1.2px);
+    background-size: 32px 32px;
+    background-position: 0 0, 16px 16px;
+    min-height: 100vh;
+  }
+}
+
+@layer components {
+  .card-pastel {
+    @apply bg-white/95 backdrop-blur-sm border-2 border-[#EFE2D2] rounded-2xl shadow-soft;
+  }
+
+  .btn-tactile {
+    @apply inline-flex items-center justify-center gap-2 font-extrabold rounded-2xl border-2 transition-all duration-150 select-none active:translate-y-[3px] active:shadow-none disabled:opacity-50 disabled:cursor-not-allowed disabled:active:translate-y-0;
+  }
+
+  .btn-pink {
+    @apply btn-tactile bg-[#FADADD] hover:bg-[#F7CCD1] text-[#5C4033] border-[#E8B4BA] shadow-tactile-pink;
+  }
+
+  .btn-sage {
+    @apply btn-tactile bg-[#A8E6CF] hover:bg-[#96DFC3] text-[#265C46] border-[#6CC4A3] shadow-tactile-sage;
+  }
+
+  .btn-cocoa {
+    @apply btn-tactile bg-[#5C4033] hover:bg-[#4E3529] text-[#FFFDF5] border-[#3E2A20] shadow-tactile-cocoa;
+  }
+
+  .btn-butter {
+    @apply btn-tactile bg-[#FFE28A] hover:bg-[#FDD86E] text-[#5C4033] border-[#D9A526] shadow-tactile-butter;
+  }
+
+  .btn-cream {
+    @apply btn-tactile bg-[#FFFDF5] hover:bg-[#FFF6DC] text-[#5C4033] border-[#E5D4C0] shadow-tactile;
+  }
+}
+
+/* 3D Flashcard Flip Helpers */
+.perspective-1000 {
+  perspective: 1100px;
+}
+
+.transform-style-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+/* Custom soft scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: #FFF8E3;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #DFC7B6;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #C5A48F;
+}
