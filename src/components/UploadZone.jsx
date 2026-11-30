@@ -14,8 +14,16 @@ import {
   ChevronDown,
   ChevronUp,
   Wand2,
+  Headphones,
+  Link2,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
+import {
+  ACCEPTED_AUDIO_EXTENSIONS,
+  isSupportedAudioFile,
+  parseAudioLink,
+} from '../utils/audioHelper';
+import { saveAudioFileToDB, formatFileSize } from '../utils/indexedDbHelper';
 import {
   ACCEPTED_EXTENSIONS,
   detectFileCategory,
@@ -25,12 +33,13 @@ import {
   loadPdfDocument,
   renderPdfThumbnails,
   renderSelectedPdfPages,
+  extractFullPdfRagContext,
 } from '../utils/fileParser';
 
 const SCAN_MESSAGES = [
-  'Mavis đang bật kính lúp X-Quang quét tài liệu của bạn...',
-  'Đang nhận diện đoạn văn, đánh số câu và các ô điền từ {{blank}}...',
-  'Đang tạo gợi ý 3 nấc và lời giải tiếng Việt siêu dễ hiểu...',
+  'Mavis đang bật kính lúp X-Quang quét tài liệu & trích xuất ngữ cảnh RAG...',
+  'Đang đối chiếu đoạn văn gốc và tìm phần Đáp án (Answer Key) trong tài liệu...',
+  'Đang tạo các ô điền từ {{blank}}, phân tích tư duy chi tiết & bản dịch cả đoạn văn...',
   'Sắp xong rồi nè! Đang hoàn thiện giao diện bài tập tương tác...',
 ];
 
@@ -38,6 +47,8 @@ export default function UploadZone({
   hasApiKey,
   serverKeyConfigured,
   hasUserApiKey,
+  activeDocument = null,
+  onResumeActiveDocument,
   onOpenApiKeyModal,
   onGenerateWorksheet,
   onLoadDemo,
@@ -61,11 +72,17 @@ export default function UploadZone({
   const [answerKeyImages, setAnswerKeyImages] = useState([]);
   const [answerKeyText, setAnswerKeyText] = useState('');
 
+  // Optional Listening Audio state (Local MP3/M4A/WAV -> IndexedDB, or Google Drive / YouTube link)
+  const [showAudioBox, setShowAudioBox] = useState(false);
+  const [audioFile, setAudioFile] = useState(null);
+  const [audioUrlInput, setAudioUrlInput] = useState('');
+
   // Scanning message rotation
   const [scanMsgIndex, setScanMsgIndex] = useState(0);
 
   const fileInputRef = useRef(null);
   const answerKeyInputRef = useRef(null);
+  const audioFileInputRef = useRef(null);
 
   useEffect(() => {
     if (!isProcessing) {
@@ -249,6 +266,7 @@ export default function UploadZone({
     let finalImages = [];
     let finalText = '';
     let sourcePreview = null;
+    let ragContext = null;
 
     if (inputMode === 'text') {
       finalText = pastedText.trim();
@@ -258,11 +276,20 @@ export default function UploadZone({
         images: [],
         text: finalText,
       };
+      ragContext = {
+        fullText: finalText,
+        passageContext: finalText,
+        answerKeyContext: '',
+      };
     } else if (pdfState) {
       try {
-        const rendered = await renderSelectedPdfPages(pdfState.pdfDoc, pdfState.selectedPages);
+        const [rendered, extractedRag] = await Promise.all([
+          renderSelectedPdfPages(pdfState.pdfDoc, pdfState.selectedPages),
+          extractFullPdfRagContext(pdfState.pdfDoc, pdfState.selectedPages),
+        ]);
         finalImages = rendered.images;
         finalText = rendered.extractedText;
+        ragContext = extractedRag;
         sourcePreview = {
           type: 'pdf',
           fileName: `${pdfState.fileName} (Trang ${pdfState.selectedPages.join(', ')})`,
@@ -281,6 +308,11 @@ export default function UploadZone({
         images: [],
         text: docxData.text,
       };
+      ragContext = {
+        fullText: docxData.text,
+        passageContext: docxData.text,
+        answerKeyContext: '',
+      };
     } else if (images.length > 0) {
       finalImages = images.map((i) => i.dataUrl);
       sourcePreview = {
@@ -291,12 +323,42 @@ export default function UploadZone({
       };
     }
 
+    let audioAttachment = null;
+    if (audioFile) {
+      try {
+        const audioId = `audio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const saved = await saveAudioFileToDB(audioId, audioFile, audioFile.name);
+        audioAttachment = {
+          kind: 'idb',
+          sourceType: 'local',
+          audioId: saved.audioId,
+          fileName: saved.fileName,
+          fileSize: saved.fileSize,
+        };
+      } catch (err) {
+        onNotify?.(err?.message || 'Không thể lưu file nghe vào IndexedDB.', 'error');
+        return;
+      }
+    } else if (audioUrlInput.trim()) {
+      const parsedAudio = parseAudioLink(audioUrlInput.trim());
+      if (!parsedAudio) {
+        onNotify?.(
+          'Link file nghe chưa hợp lệ. Hãy kiểm tra lại link Google Drive / YouTube hoặc bỏ trống nhé!',
+          'error'
+        );
+        return;
+      }
+      audioAttachment = parsedAudio;
+    }
+
     await onGenerateWorksheet({
       images: finalImages,
       textContent: finalText,
       answerKeyImages: answerKeyImages.map((i) => i.dataUrl),
       answerKeyText: answerKeyText.trim(),
       sourcePreview,
+      ragContext,
+      audioAttachment,
     });
   };
 
@@ -309,6 +371,25 @@ export default function UploadZone({
 
   return (
     <div className="max-w-5xl mx-auto px-4 pb-20 pt-4">
+      {/* Quick-Resume Strip if user has an active exercise open */}
+      {activeDocument?.worksheet && onResumeActiveDocument && (
+        <div className="mb-4 rounded-2xl bg-gradient-to-r from-[#EEFAF5] via-[#FFFDF5] to-[#FCE8EA]/80 border-2 border-[#A8E6CF] px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm animate-pop-in">
+          <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm font-extrabold text-[#5C4033]">
+            <BookOpenCheck className="w-4 h-4 text-[#265C46] shrink-0" />
+            <span className="truncate">
+              Bài đang mở: <strong>{activeDocument.worksheet.title}</strong>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onResumeActiveDocument}
+            className="btn-sage px-3.5 py-1.5 text-xs shrink-0"
+          >
+            Quay lại làm tiếp →
+          </button>
+        </div>
+      )}
+
       {/* Hero Banner */}
       <div className="relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA] border-2 border-[#F0DEC9] p-6 md:p-8 mb-6 shadow-soft">
         <div className="flex flex-col md:flex-row items-center gap-6">
@@ -540,11 +621,14 @@ export default function UploadZone({
                       {pdfState.fileName} ({pdfState.numPages} trang)
                     </h3>
                     <p className="text-xs text-[#7D5D4E] mt-0.5">
-                      Nhấn chọn từ 1 đến 3 trang bạn muốn chuyển thành bài tập tương tác (đang chọn trang:{' '}
+                      Nhấn chọn từ 1 đến 3 trang bạn muốn làm bài (đang chọn trang:{' '}
                       <span className="font-extrabold text-[#5C4033]">
                         {pdfState.selectedPages.join(', ')}
                       </span>
-                      )
+                      ) —{' '}
+                      <span className="text-[#265C46] font-extrabold">
+                        RAG tự động đọc cả đoạn văn gốc &amp; đáp án cuối file PDF để đối chiếu!
+                      </span>
                     </p>
                   </div>
                   <button
@@ -725,6 +809,123 @@ export default function UploadZone({
                 placeholder="Hoặc dán nhanh chuỗi đáp án vào đây (VD: 1. goes, 2. reading, 3. B, 4. A...)"
                 className="w-full rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] p-3 text-xs sm:text-sm text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
               />
+            </div>
+          )}
+        </div>
+
+        {/* Optional Listening Audio Attachment (MP3/M4A/WAV -> IndexedDB or Drive/YouTube Link) */}
+        <div className="mt-4 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFFDF5] overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowAudioBox((v) => !v)}
+            className="w-full px-4 py-3 flex items-center justify-between text-left hover:bg-[#FFF8E3]/60 transition-colors"
+          >
+            <div className="flex items-center gap-2.5">
+              <span className="w-7 h-7 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] flex items-center justify-center text-sm shrink-0">
+                <Headphones className="w-4 h-4 text-[#5C4033]" />
+              </span>
+              <div>
+                <span className="text-sm font-extrabold text-[#5C4033]">
+                  Thêm file nghe (MP3/M4A/WAV) hoặc dán link Google Drive / YouTube (Tùy chọn)
+                </span>
+                <p className="text-xs text-[#8C6D5D]">
+                  Chỉ cần dùng khi làm bài Listening — file tải từ máy được lưu gọn trong IndexedDB!
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {(audioFile || audioUrlInput.trim()) && (
+                <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
+                  Đã gắn audio
+                </span>
+              )}
+              {showAudioBox ? (
+                <ChevronUp className="w-5 h-5 text-[#8C6D5D]" />
+              ) : (
+                <ChevronDown className="w-5 h-5 text-[#8C6D5D]" />
+              )}
+            </div>
+          </button>
+
+          {showAudioBox && (
+            <div className="p-4 border-t border-[#EFE2D2] bg-white space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => audioFileInputRef.current?.click()}
+                  className="btn-pink px-3.5 py-2 text-xs"
+                >
+                  <Headphones className="w-4 h-4" />
+                  Chọn file MP3 / M4A / WAV từ máy
+                </button>
+                <input
+                  ref={audioFileInputRef}
+                  type="file"
+                  accept={ACCEPTED_AUDIO_EXTENSIONS}
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      if (!isSupportedAudioFile(f)) {
+                        onNotify?.('Vui lòng chọn file âm thanh MP3, M4A hoặc WAV nhé!', 'error');
+                      } else {
+                        setAudioFile(f);
+                        setAudioUrlInput('');
+                        onNotify?.(`Đã gắn file nghe "${f.name}" (${formatFileSize(f.size)})! 🎧`, 'success');
+                      }
+                    }
+                    e.target.value = '';
+                  }}
+                />
+
+                {audioFile && (
+                  <div className="inline-flex items-center gap-2 bg-[#EEFAF5] px-3 py-1.5 rounded-xl text-xs font-extrabold text-[#265C46] border border-[#A8E6CF]">
+                    <Headphones className="w-3.5 h-3.5 shrink-0" />
+                    <span className="max-w-[200px] truncate">{audioFile.name}</span>
+                    <span className="opacity-75">({formatFileSize(audioFile.size)})</span>
+                    <button
+                      type="button"
+                      onClick={() => setAudioFile(null)}
+                      className="text-[#B93440] hover:scale-110"
+                      title="Gỡ file nghe"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div>
+                <div className="relative">
+                  <Link2 className="w-4 h-4 text-[#9B7B6B] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="url"
+                    value={audioUrlInput}
+                    onChange={(e) => {
+                      setAudioUrlInput(e.target.value);
+                      if (e.target.value.trim()) setAudioFile(null);
+                    }}
+                    placeholder="Hoặc dán link Google Drive (tự chuyển sang phát trực tiếp) / link YouTube..."
+                    className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] text-xs sm:text-sm text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
+                  />
+                </div>
+                {(() => {
+                  const previewParsed = audioUrlInput.trim()
+                    ? parseAudioLink(audioUrlInput.trim())
+                    : null;
+                  if (!previewParsed) return null;
+                  return (
+                    <div className="mt-1.5 text-[11px] font-extrabold text-[#265C46] flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      {previewParsed.sourceType === 'gdrive'
+                        ? 'Đã nhận diện link Google Drive — tự động chuyển sang uc?export=download để phát trực tiếp!'
+                        : previewParsed.sourceType === 'youtube'
+                          ? 'Đã nhận diện link YouTube — sẽ ghim trình phát ngay trên đầu bài nghe!'
+                          : 'Đã nhận diện link âm thanh trực tuyến!'}
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
         </div>

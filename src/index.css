@@ -55,6 +55,28 @@
   perspective: 1100px;
 }
 
+/* Saved vocabulary dashed yellow/pink underline (CSS Custom Highlight API + React mark fallback) */
+::highlight(mavis-saved-vocab) {
+  background-color: rgba(255, 226, 138, 0.34);
+  text-decoration-line: underline;
+  text-decoration-style: dashed;
+  text-decoration-color: #E88D99;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 4px;
+}
+
+.mavis-saved-word {
+  background-color: rgba(255, 226, 138, 0.36);
+  border-bottom: 2px dashed #E88D99;
+  border-radius: 4px;
+  padding: 0 2px;
+  transition: background-color 0.15s ease;
+}
+
+.mavis-saved-word:hover {
+  background-color: rgba(250, 218, 221, 0.55);
+}
+
 .transform-style-3d {
   transform-style: preserve-3d;
 }

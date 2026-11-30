@@ -1,0 +1,2906 @@
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import {
+  Map,
+  UploadCloud,
+  FileText,
+  Calendar,
+  Clock,
+  CheckCircle2,
+  Trash2,
+  HardDrive,
+  BookOpen,
+  Sparkles,
+  Loader2,
+  ExternalLink,
+  X,
+  Play,
+  CalendarPlus,
+  PlusCircle,
+  Zap,
+  ArrowLeft,
+  Award,
+  AlertCircle,
+  Headphones,
+  Link2,
+  Trophy,
+  Target,
+  RotateCcw,
+  Star,
+  FolderOpen,
+} from 'lucide-react';
+import MavisMascot from './MavisMascot';
+import InteractiveExercise from './InteractiveExercise';
+import {
+  loadPdfDocument,
+  renderPdfPageToImage,
+  extractPdfTocAndHeaders,
+  extractPdfPageRangeForExercise,
+  extractFullPdfRagContext,
+} from '../utils/fileParser';
+import {
+  saveRoadmapToDB,
+  getAllRoadmapsFromDB,
+  getRoadmapByIdFromDB,
+  updateRoadmapInDB,
+  deleteRoadmapFromDB,
+  saveRoadmapDayExerciseToDB,
+  getRoadmapDayExerciseFromDB,
+  saveAudioFileToDB,
+  saveAudioFilesBatchToDB,
+  deleteAudioFileFromDB,
+  deleteAudioFilesBatchFromDB,
+  formatFileSize,
+} from '../utils/indexedDbHelper';
+import {
+  ACCEPTED_AUDIO_EXTENSIONS,
+  isSupportedAudioFile,
+  parseAudioLink,
+} from '../utils/audioHelper';
+import {
+  getRoadmapSchedules,
+  saveRoadmapSchedules,
+  normalizeStoredDocument,
+} from '../utils/storage';
+import {
+  analyzeBookUnitsWithAI,
+  parseDocumentToWorksheet,
+} from '../services/geminiService';
+import {
+  WEEKDAYS,
+  getTodayDateString,
+  formatDateVi,
+  getFullWeekdayLabel,
+  generateStudyDates,
+  distributeUnitsAcrossDates,
+  shiftUncompletedSessionsByOneSlot,
+  rescheduleSessionsFromStartDate,
+} from '../utils/roadmapScheduler';
+
+const DAY_PRESETS = [14, 30, 45, 60, 90];
+
+/**
+ * Ensures every roadmap record always has a valid, non-empty `sessions` schedule array
+ * (prevents 0/0 days even for legacy records restored from IndexedDB).
+ */
+function ensureValidRoadmapSchedule(rawRecord) {
+  if (!rawRecord) return null;
+  const fallbackStart = rawRecord.startDate || getTodayDateString();
+  const fallbackTotalDays = Math.max(1, Number(rawRecord.totalDays) || 30);
+  const fallbackWeekdays =
+    Array.isArray(rawRecord.studyWeekdays) && rawRecord.studyWeekdays.length > 0
+      ? rawRecord.studyWeekdays
+      : [1, 2, 3, 4, 5];
+  const totalPages = Math.max(1, Number(rawRecord.totalPages) || 1);
+
+  const rawSessions = Array.isArray(rawRecord.sessions)
+    ? rawRecord.sessions
+    : Array.isArray(rawRecord.schedule)
+      ? rawRecord.schedule
+      : [];
+
+  let normalizedSessions = [];
+  if (rawSessions.length > 0) {
+    normalizedSessions = rawSessions.map((s, idx) => {
+      const dateStr = s.date || fallbackStart;
+      const parsedDay =
+        typeof s.weekday === 'number'
+          ? s.weekday
+          : new Date(`${dateStr}T00:00:00`).getDay();
+      return {
+        sessionIndex: Number(s.sessionIndex) || idx + 1,
+        date: dateStr,
+        weekday: parsedDay,
+        weekdayLabel: s.weekdayLabel || getFullWeekdayLabel(parsedDay),
+        unitTitle: s.unitTitle || `Bài học phần ${idx + 1}`,
+        summary:
+          s.summary ||
+          `Đọc hiểu và luyện tập bài tập từ trang ${s.startPage || 1} đến trang ${s.endPage || totalPages}.`,
+        startPage: Math.max(1, Math.min(totalPages, Number(s.startPage) || 1)),
+        endPage: Math.max(
+          Math.max(1, Math.min(totalPages, Number(s.startPage) || 1)),
+          Math.min(totalPages, Number(s.endPage) || totalPages)
+        ),
+        completed: Boolean(s.completed),
+        cached: Boolean(s.cached),
+        lastScore: s.lastScore ?? null,
+        matched_audio_files: Array.isArray(s.matched_audio_files)
+          ? s.matched_audio_files.map((f) => String(f || '').trim()).filter(Boolean)
+          : [],
+        audioAttachment: s.audioAttachment || null,
+      };
+    });
+  } else {
+    // Auto-heal empty schedule cleanly so totalSessions is never 0
+    const dates = generateStudyDates({
+      startDate: fallbackStart,
+      totalDays: fallbackTotalDays,
+      studyWeekdays: fallbackWeekdays,
+    });
+    const safeDates =
+      dates.length > 0
+        ? dates
+        : generateStudyDates({
+            startDate: fallbackStart,
+            totalDays: Math.max(7, fallbackTotalDays),
+            studyWeekdays: [1, 2, 3, 4, 5, 6, 0],
+          });
+    normalizedSessions = distributeUnitsAcrossDates([], safeDates, totalPages);
+  }
+
+  return {
+    id: rawRecord.id,
+    title: rawRecord.title || 'Lộ trình học sách PDF',
+    subject: rawRecord.subject || 'Tổng hợp',
+    startDate: fallbackStart,
+    totalDays: fallbackTotalDays,
+    studyWeekdays: fallbackWeekdays,
+    fileName: rawRecord.fileName || 'Sach.pdf',
+    fileSize: Number(rawRecord.fileSize) || 0,
+    totalPages,
+    coverThumb: rawRecord.coverThumb || '',
+    defaultAudioAttachment: rawRecord.defaultAudioAttachment || null,
+    folderAudioLibrary: Array.isArray(rawRecord.folderAudioLibrary)
+      ? rawRecord.folderAudioLibrary
+      : [],
+    aiSplit: Boolean(rawRecord.aiSplit),
+    sessions: normalizedSessions,
+    createdAt: rawRecord.createdAt || new Date().toISOString(),
+    updatedAt: rawRecord.updatedAt || rawRecord.createdAt || new Date().toISOString(),
+  };
+}
+
+/**
+ * Resolves the exact Audio Player attachment for a specific day on the Timeline:
+ * 1. Manual per-day override if the learner uploaded one directly.
+ * 2. AI-matched folder MP3 files (`session.matched_audio_files`) resolved against `roadmap.folderAudioLibrary`.
+ * 3. Empty array on a Reading/Writing day in a folder-uploaded book -> returns null so Audio Player stays hidden!
+ */
+function resolveSessionAudioAttachment(roadmap, session) {
+  if (
+    session?.audioAttachment &&
+    session.audioAttachment.sourceType !== 'gdrive' &&
+    session.audioAttachment.sourceType !== 'youtube'
+  ) {
+    return session.audioAttachment;
+  }
+
+  const matchedNames = Array.isArray(session?.matched_audio_files)
+    ? session.matched_audio_files.filter(Boolean)
+    : [];
+  const library = Array.isArray(roadmap?.folderAudioLibrary)
+    ? roadmap.folderAudioLibrary
+    : [];
+
+  if (matchedNames.length > 0 && library.length > 0) {
+    const byLower = new Map(
+      library.map((entry) => [String(entry.fileName || '').trim().toLowerCase(), entry])
+    );
+    const tracks = [];
+    const seenIds = new Set();
+
+    for (const rawName of matchedNames) {
+      const key = String(rawName || '').trim().toLowerCase();
+      const base = key.split(/[\\/]/).pop();
+      const found =
+        byLower.get(key) ||
+        byLower.get(base) ||
+        library.find(
+          (e) =>
+            String(e.fileName || '')
+              .toLowerCase()
+              .replace(/\.[^.]+$/, '') === base.replace(/\.[^.]+$/, '')
+        );
+      if (found && !seenIds.has(found.audioId)) {
+        seenIds.add(found.audioId);
+        tracks.push({
+          kind: 'idb',
+          sourceType: 'local',
+          audioId: found.audioId,
+          fileName: found.fileName,
+          fileSize: found.fileSize || 0,
+        });
+      }
+    }
+
+    if (tracks.length > 0) {
+      return {
+        kind: 'idb',
+        sourceType: 'local',
+        audioId: tracks[0].audioId,
+        fileName: tracks[0].fileName,
+        fileSize: tracks[0].fileSize,
+        tracks,
+      };
+    }
+  }
+
+  // If this roadmap used folder audio auto-matching and this day has [] -> Reading/non-listening day (keep player hidden!)
+  if (library.length > 0) {
+    return null;
+  }
+
+  // Legacy single book-wide audio (local MP3 only)
+  if (
+    roadmap?.defaultAudioAttachment &&
+    roadmap.defaultAudioAttachment.sourceType !== 'gdrive' &&
+    roadmap.defaultAudioAttachment.sourceType !== 'youtube'
+  ) {
+    return roadmap.defaultAudioAttachment;
+  }
+
+  return null;
+}
+
+function getRoadmapStats(roadmap) {
+  const schedule = Array.isArray(roadmap?.sessions) ? roadmap.sessions : [];
+  const totalCount = schedule.length;
+  const completedCount = schedule.filter((s) => Boolean(s.completed)).length;
+  const percent = totalCount > 0 ? Math.round((completedCount / totalCount) * 100) : 0;
+  const isFullyCompleted = totalCount > 0 && completedCount === totalCount;
+  const scoredSessions = schedule.filter(
+    (s) => typeof s.lastScore === 'number' && Number.isFinite(s.lastScore)
+  );
+  const averageScore =
+    scoredSessions.length > 0
+      ? Math.round(
+          scoredSessions.reduce((sum, s) => sum + s.lastScore, 0) / scoredSessions.length
+        )
+      : null;
+  return {
+    schedule,
+    totalCount,
+    completedCount,
+    percent,
+    isFullyCompleted,
+    averageScore,
+    scoredCount: scoredSessions.length,
+  };
+}
+
+function getTodayOrNextMission(roadmap, todayStr) {
+  const schedule = Array.isArray(roadmap?.sessions) ? roadmap.sessions : [];
+  if (schedule.length === 0) return null;
+
+  // 1. Exact today's uncompleted session
+  const todayUncompleted = schedule.find((s) => s.date === todayStr && !s.completed);
+  if (todayUncompleted) return { session: todayUncompleted, kind: 'today' };
+
+  // 2. Earliest overdue uncompleted session
+  const overdue = schedule.find((s) => s.date < todayStr && !s.completed);
+  if (overdue) return { session: overdue, kind: 'overdue' };
+
+  // 3. Exact today's session (even if completed)
+  const todayAny = schedule.find((s) => s.date === todayStr);
+  if (todayAny) return { session: todayAny, kind: 'today_done' };
+
+  // 4. Next upcoming uncompleted session
+  const upcoming = schedule.find((s) => !s.completed);
+  if (upcoming) return { session: upcoming, kind: 'upcoming' };
+
+  // 5. All completed -> return last session
+  return { session: schedule[schedule.length - 1], kind: 'all_done' };
+}
+
+export default function StudyRoadmap({
+  apiKey,
+  model,
+  isAiReady,
+  flashcards = [],
+  flashcardDecks = [],
+  mistakes = [],
+  onMarkMistakeMastered,
+  onExerciseGraded,
+  onSaveFlashcard,
+  onSaveVocabBatch,
+  onOpenApiKeyModal,
+  onActiveRoadmapDocChange,
+  onNotify,
+}) {
+  // Load & auto-heal schedules from localStorage immediately
+  const [roadmaps, setRoadmaps] = useState(() =>
+    getRoadmapSchedules()
+      .map(ensureValidRoadmapSchedule)
+      .filter(Boolean)
+  );
+
+  // 3 Sub-tabs: 'active' | 'create' | 'completed'
+  const [subTab, setSubTab] = useState(() => {
+    const initial = getRoadmapSchedules()
+      .map(ensureValidRoadmapSchedule)
+      .filter(Boolean);
+    const hasInProgress = initial.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
+    if (hasInProgress) return 'active';
+    if (initial.length > 0) return 'completed';
+    return 'create';
+  });
+
+  // Detail Timeline View state (null = show 3 sub-tabs list; string id = open book Timeline)
+  const [viewingTimelineId, setViewingTimelineId] = useState(null);
+  const [scrollTargetSessionIdx, setScrollTargetSessionIdx] = useState(null);
+  const sessionNodeRefs = useRef({});
+
+  // Create Form state
+  const [bookTitle, setBookTitle] = useState('');
+  const [startDate, setStartDate] = useState(() => getTodayDateString());
+  const [totalDays, setTotalDays] = useState(30);
+  const [studyWeekdays, setStudyWeekdays] = useState([1, 2, 3, 4, 5]);
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [pdfMeta, setPdfMeta] = useState(null);
+  const [folderName, setFolderName] = useState('');
+  const [folderPdfCandidates, setFolderPdfCandidates] = useState([]); // if folder contains multiple PDFs
+  const [folderAudioFiles, setFolderAudioFiles] = useState([]); // [{ file, fileName, relativePath, fileSize }]
+  const [bookAudioFile, setBookAudioFile] = useState(null);
+  const [bookAudioUrl, setBookAudioUrl] = useState('');
+  const [isDragging, setIsDragging] = useState(false);
+  const [readingPdf, setReadingPdf] = useState(false);
+  const [creatingStep, setCreatingStep] = useState('');
+  const [confirmingRoadmap, setConfirmingRoadmap] = useState(false);
+  const [draftPreview, setDraftPreview] = useState(null);
+  // draftPreview = { title, subject, startDate, totalDays, studyWeekdays, usedAiSplit, sessions, folderAudioCount }
+
+  // Completed Roadmap actions: Restart date picker & Book Mistake Review exercise
+  const [restartingRoadmapId, setRestartingRoadmapId] = useState(null);
+  const [restartDateInput, setRestartDateInput] = useState(() => getTodayDateString());
+  const [activeMistakeReview, setActiveMistakeReview] = useState(null);
+  // activeMistakeReview = { roadmapId, roadmapTitle, mistakeIdsMap, documentRecord }
+
+  // Lazy-loaded Day Exercise view state
+  const [activeSessionContext, setActiveSessionContext] = useState(null);
+  const [loadingSessionIndex, setLoadingSessionIndex] = useState(null);
+  const [loadingSessionMessage, setLoadingSessionMessage] = useState('');
+
+  // Per-day audio attachment inline drawer state
+  const [audioEditorSessionIdx, setAudioEditorSessionIdx] = useState(null);
+  const [dayAudioLinkInput, setDayAudioLinkInput] = useState('');
+  const [savingDayAudio, setSavingDayAudio] = useState(false);
+
+  const fileInputRef = useRef(null);
+  const folderInputRef = useRef(null);
+  const bookAudioFileRef = useRef(null);
+  const dayAudioFileRef = useRef(null);
+  const todayStr = getTodayDateString();
+
+  // Ensure non-standard directory attributes are always attached cleanly across Chromium/WebKit/Firefox
+  useEffect(() => {
+    const input = folderInputRef.current;
+    if (input) {
+      input.setAttribute('webkitdirectory', '');
+      input.setAttribute('directory', '');
+    }
+  }, [subTab, draftPreview]);
+
+  // Sync any IndexedDB-only roadmaps safely on mount (and auto-heal missing sessions)
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        const dbRecords = await getAllRoadmapsFromDB();
+        if (!mounted || !dbRecords.length) return;
+
+        setRoadmaps((prev) => {
+          const existingIds = new Set(prev.map((r) => r.id));
+          const missing = dbRecords
+            .filter((r) => !existingIds.has(r.id))
+            .map(ensureValidRoadmapSchedule)
+            .filter(Boolean);
+
+          if (!missing.length) return prev;
+          const merged = [...prev, ...missing].sort(
+            (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+          );
+          saveRoadmapSchedules(merged);
+          if (prev.length === 0) {
+            const hasInProgress = merged.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
+            setSubTab(hasInProgress ? 'active' : 'completed');
+          }
+          return merged;
+        });
+      } catch {
+        // IndexedDB unavailable in private mode; ignore gracefully
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Persist schedule updates to localStorage automatically
+  useEffect(() => {
+    saveRoadmapSchedules(roadmaps);
+  }, [roadmaps]);
+
+  // Inform App.jsx when studying a day exercise or book mistake review so FloatingAssistant knows the active context
+  useEffect(() => {
+    onActiveRoadmapDocChange?.(
+      activeSessionContext?.documentRecord || activeMistakeReview?.documentRecord || null
+    );
+    return () => onActiveRoadmapDocChange?.(null);
+  }, [activeSessionContext, activeMistakeReview, onActiveRoadmapDocChange]);
+
+  // Auto-scroll smoothly to Today's / Next mission session when opening Timeline via "▶️ Vào học tiếp"
+  useEffect(() => {
+    if (!viewingTimelineId || scrollTargetSessionIdx === null || activeSessionContext) return;
+    const timer = window.setTimeout(() => {
+      const targetEl = sessionNodeRefs.current[scrollTargetSessionIdx];
+      if (targetEl && typeof targetEl.scrollIntoView === 'function') {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      setScrollTargetSessionIdx(null);
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [viewingTimelineId, scrollTargetSessionIdx, activeSessionContext]);
+
+  // Partition roadmaps into In-Progress vs Completed (100%)
+  const { activeRoadmaps, completedRoadmaps } = useMemo(() => {
+    const active = [];
+    const completed = [];
+    for (const rm of roadmaps) {
+      const stats = getRoadmapStats(rm);
+      if (stats.isFullyCompleted) {
+        completed.push(rm);
+      } else {
+        active.push(rm);
+      }
+    }
+    return { activeRoadmaps: active, completedRoadmaps: completed };
+  }, [roadmaps]);
+
+  const viewingRoadmap = useMemo(
+    () => roadmaps.find((r) => r.id === viewingTimelineId) || null,
+    [roadmaps, viewingTimelineId]
+  );
+
+  // If currently viewing a deleted roadmap, return to list
+  useEffect(() => {
+    if (viewingTimelineId && !viewingRoadmap) {
+      setViewingTimelineId(null);
+    }
+  }, [viewingTimelineId, viewingRoadmap]);
+
+  const previewStudyDates = useMemo(
+    () => generateStudyDates({ startDate, totalDays, studyWeekdays }),
+    [startDate, totalDays, studyWeekdays]
+  );
+
+  const handleOpenTimelineForRoadmap = (roadmap) => {
+    const mission = getTodayOrNextMission(roadmap, todayStr);
+    setViewingTimelineId(roadmap.id);
+    setAudioEditorSessionIdx(null);
+    if (mission?.session?.sessionIndex) {
+      setScrollTargetSessionIdx(mission.session.sessionIndex);
+    }
+  };
+
+  const handleSelectPdfFile = async (file) => {
+    if (!file) return;
+    const isPdf =
+      file.type === 'application/pdf' || (file.name || '').toLowerCase().endsWith('.pdf');
+    if (!isPdf) {
+      onNotify?.('Vui lòng chọn đúng file sách định dạng PDF (.pdf) nhé!', 'error');
+      return;
+    }
+
+    setReadingPdf(true);
+    try {
+      const info = await loadPdfDocument(file);
+      let coverThumb = '';
+      try {
+        coverThumb = await renderPdfPageToImage(info.pdfDoc, 1, 0.32, 'image/jpeg', 0.72);
+      } catch {
+        coverThumb = '';
+      }
+
+      setSelectedFile(file);
+      setPdfMeta({
+        fileName: file.name,
+        fileSize: file.size,
+        numPages: info.numPages,
+        coverThumb,
+        pdfDoc: info.pdfDoc,
+      });
+
+      if (!bookTitle.trim()) {
+        const inferred = file.name
+          .replace(/\.pdf$/i, '')
+          .replace(/[_-]+/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+        setBookTitle(inferred);
+      }
+
+      onNotify?.(
+        `Đã đọc sách "${file.name}" (${info.numPages} trang · ${formatFileSize(file.size)})!`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err.message || 'Không thể đọc file PDF này.', 'error');
+    } finally {
+      setReadingPdf(false);
+    }
+  };
+
+  // Folder Upload handler: scans entire book folder -> picks main PDF + all MP3/M4A/WAV audio files
+  const handleSelectFolderFiles = async (fileList) => {
+    const allFiles = Array.from(fileList || []);
+    if (allFiles.length === 0) return;
+
+    const pdfs = allFiles
+      .filter(
+        (f) => f.type === 'application/pdf' || (f.name || '').toLowerCase().endsWith('.pdf')
+      )
+      .sort((a, b) => (b.size || 0) - (a.size || 0)); // Largest PDF is usually the main book
+
+    const audios = allFiles
+      .filter((f) => isSupportedAudioFile(f))
+      .sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', undefined, {
+          numeric: true,
+          sensitivity: 'base',
+        })
+      )
+      .map((f) => ({
+        file: f,
+        fileName: f.name,
+        relativePath: f.webkitRelativePath || f.name,
+        fileSize: f.size || 0,
+      }));
+
+    if (pdfs.length === 0) {
+      onNotify?.(
+        'Không tìm thấy file sách PDF (.pdf) nào trong thư mục vừa chọn. Hãy chọn thư mục chứa file PDF sách nhé!',
+        'error'
+      );
+      return;
+    }
+
+    const firstRel = allFiles[0]?.webkitRelativePath || '';
+    const detectedFolder = firstRel.includes('/') ? firstRel.split('/')[0] : '';
+
+    setFolderName(detectedFolder);
+    setFolderPdfCandidates(pdfs);
+    setFolderAudioFiles(audios);
+
+    // Clear single manual audio if folder already provides full MP3 track set
+    if (audios.length > 0) {
+      setBookAudioFile(null);
+      setBookAudioUrl('');
+    }
+
+    if (!bookTitle.trim() && detectedFolder) {
+      setBookTitle(detectedFolder.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim());
+    }
+
+    await handleSelectPdfFile(pdfs[0]);
+
+    onNotify?.(
+      audios.length > 0
+        ? `📂 Đã quét thư mục "${detectedFolder || pdfs[0].name}": tìm thấy ${pdfs.length} file PDF + ${audios.length} file Audio MP3 sẵn sàng cho AI tự ghép lịch! 🎧`
+        : `📂 Đã nạp file PDF từ thư mục "${detectedFolder || pdfs[0].name}" (không thấy file Audio MP3 đi kèm).`,
+      'success'
+    );
+  };
+
+  const toggleWeekday = (dayId) => {
+    setStudyWeekdays((prev) => {
+      if (prev.includes(dayId)) {
+        if (prev.length === 1) {
+          onNotify?.('Cần chọn ít nhất 1 ngày học trong tuần nhé!', 'info');
+          return prev;
+        }
+        return prev.filter((d) => d !== dayId);
+      }
+      return [...prev, dayId];
+    });
+  };
+
+  // STEP 1A: "Phân tích sách" -> Read TOC + AI Unit Split -> Open Preview Table before saving
+  const handleAnalyzeBookForPreview = async (e) => {
+    e.preventDefault();
+
+    if (!selectedFile || !pdfMeta) {
+      onNotify?.('Bạn hãy tải lên file sách PDF trước khi phân tích sách nhé!', 'info');
+      return;
+    }
+    if (!bookTitle.trim()) {
+      onNotify?.('Vui lòng nhập tên lộ trình / cuốn sách!', 'info');
+      return;
+    }
+    const parsedDays = Number(totalDays);
+    if (!Number.isFinite(parsedDays) || parsedDays < 1 || parsedDays > 365) {
+      onNotify?.('Tổng số ngày hoàn thành nên từ 1 đến 365 ngày nhé!', 'info');
+      return;
+    }
+    if (bookAudioUrl.trim() && !parseAudioLink(bookAudioUrl.trim())) {
+      onNotify?.(
+        'Link Audio tổng chưa hợp lệ. Hãy dán link Google Drive / YouTube / MP3 hoặc bỏ trống nhé!',
+        'error'
+      );
+      return;
+    }
+
+    const studyDates = generateStudyDates({
+      startDate,
+      totalDays: parsedDays,
+      studyWeekdays,
+    });
+    if (studyDates.length === 0) {
+      onNotify?.('Không có buổi học nào rơi vào các thứ đã chọn trong khoảng ngày này!', 'info');
+      return;
+    }
+
+    try {
+      setCreatingStep('Bước 1/2: Đang đọc Mục lục (10 trang đầu) & tiêu đề các trang sách...');
+      const pdfDoc = pdfMeta.pdfDoc || (await loadPdfDocument(selectedFile)).pdfDoc;
+      const tocInfo = await extractPdfTocAndHeaders(pdfDoc);
+
+      setCreatingStep(
+        folderAudioFiles.length > 0
+          ? `Bước 2/2: Mavis AI đang tách bài học theo Mục lục & tự động ghép ${folderAudioFiles.length} file MP3 vào đúng ngày Listening...`
+          : 'Bước 2/2: Mavis AI đang tách cuốn sách thành các bài học kèm trang bắt đầu – kết thúc...'
+      );
+      let aiUnits = [];
+      let detectedSubject = 'Tổng hợp';
+      let usedAiSplit = false;
+
+      try {
+        const aiResult = await analyzeBookUnitsWithAI({
+          apiKey,
+          model,
+          bookTitle: bookTitle.trim(),
+          totalPages: pdfMeta.numPages,
+          tocText: tocInfo.tocText,
+          pageHeadersText: tocInfo.pageHeadersText,
+          tocImages: tocInfo.tocImages,
+          audioFileNames: folderAudioFiles.map((a) => a.fileName),
+          targetSessions: studyDates.length,
+        });
+        aiUnits = aiResult.units || [];
+        detectedSubject = aiResult.subject || 'Tổng hợp';
+        usedAiSplit = aiUnits.length > 0;
+      } catch (aiErr) {
+        console.warn('[StudyRoadmap] AI TOC split fallback to even split:', aiErr);
+        onNotify?.(
+          'Mavis tạm chia đều số trang do chưa đọc được mục lục qua AI — bạn có thể xem trước bảng lịch ngay bên dưới!',
+          'info'
+        );
+      }
+
+      const sessions = distributeUnitsAcrossDates(aiUnits, studyDates, pdfMeta.numPages);
+      const matchedListeningDays = sessions.filter(
+        (s) => Array.isArray(s.matched_audio_files) && s.matched_audio_files.length > 0
+      ).length;
+
+      setDraftPreview({
+        title: bookTitle.trim(),
+        subject: detectedSubject,
+        startDate,
+        totalDays: parsedDays,
+        studyWeekdays: [...studyWeekdays],
+        usedAiSplit,
+        folderAudioCount: folderAudioFiles.length,
+        matchedListeningDays,
+        sessions,
+      });
+
+      onNotify?.(
+        folderAudioFiles.length > 0
+          ? `Đã phân tích xong ${sessions.length} ngày học & AI tự ghép file MP3 vào ${matchedListeningDays} buổi Listening! Xem trước rồi bấm Xác nhận nhé 🎧✨`
+          : `Đã phân tích xong ${sessions.length} ngày học! Hãy xem trước lịch chia và bấm "Xác nhận & Bắt đầu học" nhé ✨`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err.message || 'Không thể phân tích cuốn sách lúc này.', 'error');
+    } finally {
+      setCreatingStep('');
+    }
+  };
+
+  // STEP 1B: "Xác nhận & Bắt đầu học" -> Persist PDF + optional Book Audio to IndexedDB & open Timeline immediately
+  const handleConfirmDraftRoadmap = async () => {
+    if (!draftPreview || !selectedFile || !pdfMeta) return;
+    setConfirmingRoadmap(true);
+
+    try {
+      const roadmapId = `roadmap_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const nowIso = new Date().toISOString();
+
+      // 1. Save all folder MP3/M4A/WAV files into IndexedDB (with original fileName for auto-matching)
+      let folderAudioLibrary = [];
+      if (folderAudioFiles.length > 0) {
+        const batchEntries = folderAudioFiles.map((item, idx) => ({
+          audioId: `rm_${roadmapId}_track_${idx}`,
+          file: item.file,
+          fileName: item.fileName,
+        }));
+        const savedTracks = await saveAudioFilesBatchToDB(batchEntries);
+        folderAudioLibrary = savedTracks.map((tr) => ({
+          audioId: tr.audioId,
+          fileName: tr.fileName,
+          fileSize: tr.fileSize,
+        }));
+      }
+
+      // 2. Save optional single book-level Audio (when user picked a single MP3 instead of a folder)
+      let defaultAudioAttachment = null;
+      if (folderAudioLibrary.length === 0) {
+        if (bookAudioFile) {
+          const audioId = `rm_book_audio_${roadmapId}`;
+          const savedAudio = await saveAudioFileToDB(audioId, bookAudioFile, bookAudioFile.name);
+          defaultAudioAttachment = {
+            kind: 'idb',
+            sourceType: 'local',
+            audioId: savedAudio.audioId,
+            fileName: savedAudio.fileName,
+            fileSize: savedAudio.fileSize,
+          };
+        } else if (bookAudioUrl.trim()) {
+          defaultAudioAttachment = parseAudioLink(bookAudioUrl.trim());
+        }
+      }
+
+      const arrayBuffer = await selectedFile.arrayBuffer();
+      const pdfBlob = new Blob([arrayBuffer], { type: 'application/pdf' });
+
+      const scheduleRecord = {
+        id: roadmapId,
+        title: draftPreview.title,
+        subject: draftPreview.subject,
+        startDate: draftPreview.startDate,
+        totalDays: draftPreview.totalDays,
+        studyWeekdays: draftPreview.studyWeekdays,
+        fileName: pdfMeta.fileName,
+        fileSize: pdfMeta.fileSize,
+        totalPages: pdfMeta.numPages,
+        coverThumb: pdfMeta.coverThumb || '',
+        defaultAudioAttachment,
+        folderAudioLibrary,
+        aiSplit: draftPreview.usedAiSplit,
+        sessions: draftPreview.sessions,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      await saveRoadmapToDB({
+        ...scheduleRecord,
+        pdfBlob,
+      });
+
+      setRoadmaps((prev) => [scheduleRecord, ...prev]);
+
+      // Reset create form & preview
+      setDraftPreview(null);
+      setBookTitle('');
+      setStartDate(getTodayDateString());
+      setTotalDays(30);
+      setStudyWeekdays([1, 2, 3, 4, 5]);
+      setSelectedFile(null);
+      setPdfMeta(null);
+      setFolderName('');
+      setFolderPdfCandidates([]);
+      setFolderAudioFiles([]);
+      setBookAudioFile(null);
+      setBookAudioUrl('');
+
+      // Automatically switch to active tab & open the Timeline immediately!
+      setSubTab('active');
+      handleOpenTimelineForRoadmap(scheduleRecord);
+
+      onNotify?.(
+        folderAudioLibrary.length > 0
+          ? `Đã lưu lộ trình "${scheduleRecord.title}" cùng ${folderAudioLibrary.length} file MP3 vào IndexedDB! 🚀🎧`
+          : `Đã lưu lộ trình "${scheduleRecord.title}" và mở ngay Timeline học tập! 🚀`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err.message || 'Không thể lưu lộ trình lúc này.', 'error');
+    } finally {
+      setConfirmingRoadmap(false);
+    }
+  };
+
+  // COMPLETED ACTION 1: "🔁 Học lại từ đầu" with a fresh start date (no PDF re-upload needed!)
+  const handleConfirmRestartRoadmap = async (roadmap) => {
+    const chosenStart = restartDateInput || getTodayDateString();
+    const resetSessions = rescheduleSessionsFromStartDate(
+      roadmap.sessions,
+      chosenStart,
+      roadmap.studyWeekdays
+    );
+    const updatedRoadmap = {
+      ...roadmap,
+      startDate: chosenStart,
+      sessions: resetSessions,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setRoadmaps((prev) => prev.map((r) => (r.id === roadmap.id ? updatedRoadmap : r)));
+    updateRoadmapInDB(roadmap.id, {
+      startDate: chosenStart,
+      sessions: resetSessions,
+    }).catch(() => {});
+
+    // Reset answers/grades on cached day exercises in IndexedDB while preserving the parsed worksheet JSON
+    await Promise.all(
+      resetSessions.map(async (s) => {
+        try {
+          const cached = await getRoadmapDayExerciseFromDB(roadmap.id, s.sessionIndex);
+          if (cached) {
+            await saveRoadmapDayExerciseToDB(roadmap.id, s.sessionIndex, {
+              ...cached,
+              userAnswers: {},
+              hintLevels: {},
+              assistedItems: {},
+              gradedResult: null,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        } catch {
+          // ignore
+        }
+      })
+    );
+
+    setRestartingRoadmapId(null);
+    setSubTab('active');
+    handleOpenTimelineForRoadmap(updatedRoadmap);
+    onNotify?.(
+      `Đã đặt lại lộ trình "${roadmap.title}" bắt đầu từ ${formatDateVi(chosenStart)} — sẵn sàng chinh phục vòng mới! 🔁`,
+      'success'
+    );
+  };
+
+  // COMPLETED ACTION 2: "🎯 Ôn lại câu từng sai trong sách này" -> Build combined interactive exercise
+  const getBookMistakes = (roadmapId) =>
+    (mistakes || []).filter(
+      (m) => typeof m.documentId === 'string' && m.documentId.startsWith(`rm_${roadmapId}_day_`)
+    );
+
+  const handleOpenBookMistakeReview = (roadmap) => {
+    const bookErrors = getBookMistakes(roadmap.id);
+    if (bookErrors.length === 0) {
+      onNotify?.(
+        `🎉 Quá đỉnh! Bạn không có câu nào từng làm sai trong cuốn "${roadmap.title}"!`,
+        'success'
+      );
+      return;
+    }
+
+    const mcMistakes = bookErrors.filter((m) => Array.isArray(m.options) && m.options.length >= 2);
+    const openMistakes = bookErrors.filter(
+      (m) => !Array.isArray(m.options) || m.options.length < 2
+    );
+
+    const sections = [];
+    const mistakeIdsMap = {};
+
+    if (mcMistakes.length > 0) {
+      sections.push({
+        section_id: 'sec_review_mc',
+        instruction:
+          'Phần trắc nghiệm: Chinh phục lại các câu trắc nghiệm bạn từng chọn nhầm trong cuốn sách này.',
+        exercise_type: 'multiple_choice',
+        passage_or_content: '',
+        passage_translation_vi: '',
+        items: mcMistakes.map((m, idx) => {
+          const itemId = `rev_mc_${idx + 1}`;
+          mistakeIdsMap[itemId] = m.id;
+          return {
+            item_id: itemId,
+            question_text: m.questionText,
+            options: m.options,
+            correct_answer: m.correctAnswer,
+            acceptable_variants: m.acceptableVariants || [],
+            hints:
+              m.hints?.length >= 2
+                ? m.hints
+                : [
+                    'Đọc kỹ lại từ khóa chính và ngữ cảnh câu hỏi.',
+                    `Đáp án bắt đầu bằng "${(m.correctAnswer || '')[0] || ''}...".`,
+                  ],
+            explanation_vi: m.explanationVi || `Đáp án đúng là "${m.correctAnswer}".`,
+            context_en: `${m.questionText} → **${m.correctAnswer}**`,
+            context_vi: '',
+            analysis: m.explanationVi || `Đáp án chuẩn của câu này là **${m.correctAnswer}**.`,
+          };
+        }),
+      });
+    }
+
+    if (openMistakes.length > 0) {
+      sections.push({
+        section_id: 'sec_review_open',
+        instruction:
+          'Phần điền từ / trả lời ngắn: Nhập lại đáp án đúng cho những câu bạn từng làm sai trong sách.',
+        exercise_type: 'short_answer',
+        passage_or_content: '',
+        passage_translation_vi: '',
+        items: openMistakes.map((m, idx) => {
+          const itemId = `rev_open_${idx + 1}`;
+          mistakeIdsMap[itemId] = m.id;
+          return {
+            item_id: itemId,
+            question_text: m.questionText,
+            options: [],
+            correct_answer: m.correctAnswer,
+            acceptable_variants: m.acceptableVariants || [],
+            hints:
+              m.hints?.length >= 2
+                ? m.hints
+                : [
+                    'Nhớ lại loại từ hoặc thì cần dùng cho chỗ trống này.',
+                    `Đáp án gồm ${(m.correctAnswer || '').split(/\s+/).length} từ, bắt đầu bằng "${(m.correctAnswer || '')[0] || ''}...".`,
+                  ],
+            explanation_vi: m.explanationVi || `Đáp án đúng là "${m.correctAnswer}".`,
+            context_en: `${m.questionText} → **${m.correctAnswer}**`,
+            context_vi: '',
+            analysis: m.explanationVi || `Đáp án chuẩn của câu này là **${m.correctAnswer}**.`,
+          };
+        }),
+      });
+    }
+
+    const reviewDoc = {
+      id: `review_book_${roadmap.id}_${Date.now()}`,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      ragVerified: true,
+      audioAttachment: roadmap.defaultAudioAttachment || null,
+      sourcePreview: null,
+      worksheet: {
+        title: `Ôn tập lỗi sai: ${roadmap.title}`,
+        subject: roadmap.subject || 'Tổng hợp',
+        reading_passage_text: '',
+        word_bank: [],
+        key_vocabulary: [],
+        sections,
+      },
+      userAnswers: {},
+      hintLevels: {},
+      assistedItems: {},
+      gradedResult: null,
+    };
+
+    setActiveMistakeReview({
+      roadmapId: roadmap.id,
+      roadmapTitle: roadmap.title,
+      mistakeIdsMap,
+      documentRecord: reviewDoc,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handlePostponeSchedule = (roadmap) => {
+    if (!roadmap) return;
+    const uncompleted = (roadmap.sessions || []).filter((s) => !s.completed);
+    if (uncompleted.length === 0) {
+      onNotify?.('Bạn đã hoàn thành hết tất cả các buổi học rồi! 🎉', 'success');
+      return;
+    }
+
+    const shiftedSessions = shiftUncompletedSessionsByOneSlot(
+      roadmap.sessions,
+      roadmap.studyWeekdays
+    );
+
+    setRoadmaps((prev) =>
+      prev.map((r) =>
+        r.id === roadmap.id
+          ? { ...r, sessions: shiftedSessions, updatedAt: new Date().toISOString() }
+          : r
+      )
+    );
+    updateRoadmapInDB(roadmap.id, { sessions: shiftedSessions }).catch(() => {});
+    onNotify?.(
+      `Đã dời lịch "${roadmap.title}" lùi thêm 1 buổi học theo đúng thứ trong tuần! 📅`,
+      'success'
+    );
+  };
+
+  const handleToggleSessionComplete = (roadmapId, sessionIndex) => {
+    let justFinishedRoadmapTitle = '';
+    setRoadmaps((prev) =>
+      prev.map((r) => {
+        if (r.id !== roadmapId) return r;
+        const wasDone = getRoadmapStats(r).isFullyCompleted;
+        const nextSessions = (r.sessions || []).map((s) =>
+          s.sessionIndex === sessionIndex ? { ...s, completed: !s.completed } : s
+        );
+        const updated = { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
+        if (!wasDone && getRoadmapStats(updated).isFullyCompleted) {
+          justFinishedRoadmapTitle = r.title;
+        }
+        updateRoadmapInDB(roadmapId, { sessions: nextSessions }).catch(() => {});
+        return updated;
+      })
+    );
+
+    if (justFinishedRoadmapTitle) {
+      onNotify?.(
+        `Chúc mừng! Bạn đã hoàn thành 100% lộ trình "${justFinishedRoadmapTitle}" — đã chuyển vào mục Lộ trình đã xong! 🏆`,
+        'success'
+      );
+    }
+  };
+
+  const handleOpenStoredPdf = async (roadmap) => {
+    try {
+      const dbRecord = await getRoadmapByIdFromDB(roadmap.id);
+      if (!dbRecord?.pdfBlob) {
+        onNotify?.('Không tìm thấy file PDF gốc trong IndexedDB.', 'error');
+        return;
+      }
+      const blobUrl = URL.createObjectURL(dbRecord.pdfBlob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err) {
+      onNotify?.(err.message || 'Không thể mở file PDF gốc.', 'error');
+    }
+  };
+
+  const handleDeleteRoadmap = async (roadmap) => {
+    try {
+      await deleteRoadmapFromDB(roadmap.id);
+      const audioIdsToClean = [];
+      if (roadmap.defaultAudioAttachment?.kind === 'idb' && roadmap.defaultAudioAttachment.audioId) {
+        audioIdsToClean.push(roadmap.defaultAudioAttachment.audioId);
+      }
+      (roadmap.folderAudioLibrary || []).forEach((tr) => {
+        if (tr?.audioId) audioIdsToClean.push(tr.audioId);
+      });
+      (roadmap.sessions || []).forEach((s) => {
+        if (s?.audioAttachment?.kind === 'idb' && s.audioAttachment.audioId) {
+          audioIdsToClean.push(s.audioAttachment.audioId);
+        }
+      });
+      if (audioIdsToClean.length > 0) {
+        deleteAudioFilesBatchFromDB(audioIdsToClean).catch(() => {});
+      }
+      setRoadmaps((prev) => prev.filter((r) => r.id !== roadmap.id));
+      if (viewingTimelineId === roadmap.id) setViewingTimelineId(null);
+      if (activeSessionContext?.roadmapId === roadmap.id) setActiveSessionContext(null);
+      if (activeMistakeReview?.roadmapId === roadmap.id) setActiveMistakeReview(null);
+      onNotify?.(`Đã xóa lộ trình "${roadmap.title}" khỏi máy.`, 'info');
+    } catch (err) {
+      onNotify?.(err.message || 'Không thể xóa lộ trình.', 'error');
+    }
+  };
+
+  // Per-day audio attachment helper
+  const updateDaySessionAudio = async (roadmapId, sessionIndex, nextAudio) => {
+    const targetRoadmap = roadmaps.find((r) => r.id === roadmapId);
+    const targetSession = targetRoadmap?.sessions?.find((s) => s.sessionIndex === sessionIndex);
+    const prevAudio = targetSession?.audioAttachment;
+    if (
+      prevAudio?.kind === 'idb' &&
+      prevAudio.audioId &&
+      prevAudio.audioId !== nextAudio?.audioId
+    ) {
+      deleteAudioFileFromDB(prevAudio.audioId).catch(() => {});
+    }
+
+    setRoadmaps((prev) =>
+      prev.map((r) => {
+        if (r.id !== roadmapId) return r;
+        const nextSessions = (r.sessions || []).map((s) =>
+          s.sessionIndex === sessionIndex ? { ...s, audioAttachment: nextAudio || null } : s
+        );
+        updateRoadmapInDB(roadmapId, { sessions: nextSessions }).catch(() => {});
+        return { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
+      })
+    );
+
+    try {
+      const cached = await getRoadmapDayExerciseFromDB(roadmapId, sessionIndex);
+      if (cached) {
+        await saveRoadmapDayExerciseToDB(roadmapId, sessionIndex, {
+          ...cached,
+          audioAttachment: nextAudio || null,
+          updatedAt: new Date().toISOString(),
+        });
+      }
+    } catch {
+      // ignore if not cached yet
+    }
+  };
+
+  const handleUploadDayAudioFile = async (roadmapId, sessionIndex, file) => {
+    if (!file) return;
+    if (!isSupportedAudioFile(file)) {
+      onNotify?.('Vui lòng chọn file âm thanh định dạng MP3, M4A hoặc WAV nhé!', 'error');
+      return;
+    }
+    setSavingDayAudio(true);
+    try {
+      const audioId = `rm_audio_${roadmapId}_d${sessionIndex}_${Date.now()}`;
+      const saved = await saveAudioFileToDB(audioId, file, file.name);
+      await updateDaySessionAudio(roadmapId, sessionIndex, {
+        kind: 'idb',
+        sourceType: 'local',
+        audioId: saved.audioId,
+        fileName: saved.fileName,
+        fileSize: saved.fileSize,
+      });
+      setAudioEditorSessionIdx(null);
+      onNotify?.(
+        `Đã gắn file nghe "${saved.fileName}" (${formatFileSize(saved.fileSize)}) cho Ngày ${sessionIndex}! 🎧`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể lưu file âm thanh vào IndexedDB.', 'error');
+    } finally {
+      setSavingDayAudio(false);
+    }
+  };
+
+  const handleSaveDayAudioLink = async (roadmapId, sessionIndex) => {
+    const parsed = parseAudioLink(dayAudioLinkInput);
+    if (!parsed) {
+      onNotify?.('Link chưa hợp lệ. Hãy dán link Google Drive, YouTube hoặc link MP3 nhé!', 'error');
+      return;
+    }
+    await updateDaySessionAudio(roadmapId, sessionIndex, parsed);
+    setDayAudioLinkInput('');
+    setAudioEditorSessionIdx(null);
+    onNotify?.(
+      parsed.sourceType === 'gdrive'
+        ? `Đã gắn & tự chuyển link Google Drive cho Ngày ${sessionIndex}! 🎧`
+        : `Đã gắn link nghe cho Ngày ${sessionIndex}! 🎧`,
+      'success'
+    );
+  };
+
+  // Lazy-load Day Exercise -> Check Cache -> Cut PDF pages from IndexedDB -> Call /api/gemini -> Cache
+  const handleOpenDayExercise = async (roadmap, session) => {
+    if (loadingSessionIndex !== null) return;
+
+    setLoadingSessionIndex(session.sessionIndex);
+    setLoadingSessionMessage(`Đang kiểm tra bài tập đã lưu cho Ngày ${session.sessionIndex}...`);
+
+    try {
+      const rawCachedDoc = await getRoadmapDayExerciseFromDB(roadmap.id, session.sessionIndex);
+      const cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
+      const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
+      if (cachedDoc) {
+        // Sync matched multi-track audio onto cached day if needed (never force audio on Reading days with [])
+        const syncedDoc =
+          effectiveAudio && !cachedDoc.audioAttachment
+            ? { ...cachedDoc, audioAttachment: effectiveAudio }
+            : cachedDoc;
+        setActiveSessionContext({
+          roadmapId: roadmap.id,
+          sessionIndex: session.sessionIndex,
+          documentRecord: syncedDoc,
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      setLoadingSessionMessage(
+        `Đang lấy sách từ IndexedDB và cắt Trang ${session.startPage}–${session.endPage}...`
+      );
+      const dbRecord = await getRoadmapByIdFromDB(roadmap.id);
+      if (!dbRecord?.pdfBlob) {
+        throw new Error(
+          'Không tìm thấy file PDF gốc trong IndexedDB. Bạn thử tạo lại lộ trình với file PDF nhé!'
+        );
+      }
+
+      const { pdfDoc } = await loadPdfDocument(dbRecord.pdfBlob, roadmap.fileName);
+      const dayPages = [];
+      for (let p = session.startPage; p <= session.endPage; p++) dayPages.push(p);
+
+      const [extracted, ragContext] = await Promise.all([
+        extractPdfPageRangeForExercise(pdfDoc, session.startPage, session.endPage),
+        extractFullPdfRagContext(pdfDoc, dayPages),
+      ]);
+
+      setLoadingSessionMessage(
+        `Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
+      );
+      const worksheet = await parseDocumentToWorksheet({
+        apiKey,
+        model,
+        images: extracted.images,
+        textContent: `Đơn vị bài học: "${session.unitTitle}" thuộc sách "${roadmap.title}" (Trang ${extracted.startPage}–${extracted.endPage}).\n\n${extracted.extractedText}`,
+        ragContext,
+      });
+
+      const enrichedWorksheet = {
+        ...worksheet,
+        title:
+          worksheet.title && worksheet.title.length > 6
+            ? `Ngày ${session.sessionIndex}: ${worksheet.title}`
+            : `Ngày ${session.sessionIndex}: ${session.unitTitle}`,
+        subject: worksheet.subject || roadmap.subject || 'Tổng hợp',
+      };
+
+      const docRecord = {
+        id: `rm_${roadmap.id}_day_${session.sessionIndex}`,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        isRoadmapDay: true,
+        ragContext,
+        ragVerified: false,
+        audioAttachment: effectiveAudio,
+        sourcePreview: {
+          type: 'pdf',
+          fileName: `${roadmap.fileName} (Trang ${extracted.startPage}–${extracted.endPage})`,
+          images: extracted.images,
+          text: extracted.extractedText,
+        },
+        worksheet: enrichedWorksheet,
+        userAnswers: {},
+        hintLevels: {},
+        assistedItems: {},
+        gradedResult: null,
+      };
+
+      await saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, docRecord);
+      setRoadmaps((prev) =>
+        prev.map((r) => {
+          if (r.id !== roadmap.id) return r;
+          const nextSessions = (r.sessions || []).map((s) =>
+            s.sessionIndex === session.sessionIndex ? { ...s, cached: true } : s
+          );
+          updateRoadmapInDB(roadmap.id, { sessions: nextSessions }).catch(() => {});
+          return { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
+        })
+      );
+
+      setActiveSessionContext({
+        roadmapId: roadmap.id,
+        sessionIndex: session.sessionIndex,
+        documentRecord: docRecord,
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      onNotify?.(
+        `Đã dựng xong bài tập Ngày ${session.sessionIndex} (Trang ${extracted.startPage}–${extracted.endPage}) và lưu cache! ✨`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err.message || 'Không thể dựng bài tập cho ngày học này.', 'error');
+    } finally {
+      setLoadingSessionIndex(null);
+      setLoadingSessionMessage('');
+    }
+  };
+
+  const handleUpdateActiveDayDoc = async (_docId, patch) => {
+    if (!activeSessionContext) return;
+    const updatedDoc = {
+      ...activeSessionContext.documentRecord,
+      ...patch,
+    };
+    setActiveSessionContext((prev) =>
+      prev ? { ...prev, documentRecord: updatedDoc } : prev
+    );
+    if ('audioAttachment' in patch) {
+      setRoadmaps((prev) =>
+        prev.map((r) => {
+          if (r.id !== activeSessionContext.roadmapId) return r;
+          const nextSessions = (r.sessions || []).map((s) =>
+            s.sessionIndex === activeSessionContext.sessionIndex
+              ? { ...s, audioAttachment: patch.audioAttachment }
+              : s
+          );
+          updateRoadmapInDB(activeSessionContext.roadmapId, { sessions: nextSessions }).catch(
+            () => {}
+          );
+          return { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
+        })
+      );
+    }
+    try {
+      await saveRoadmapDayExerciseToDB(
+        activeSessionContext.roadmapId,
+        activeSessionContext.sessionIndex,
+        updatedDoc
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDayExerciseGraded = (payload) => {
+    if (activeSessionContext) {
+      const { roadmapId, sessionIndex } = activeSessionContext;
+      let completedWholeTitle = '';
+      setRoadmaps((prev) =>
+        prev.map((r) => {
+          if (r.id !== roadmapId) return r;
+          const wasDone = getRoadmapStats(r).isFullyCompleted;
+          const nextSessions = (r.sessions || []).map((s) =>
+            s.sessionIndex === sessionIndex
+              ? {
+                  ...s,
+                  completed: true,
+                  cached: true,
+                  lastScore: payload.result?.percent ?? s.lastScore,
+                }
+              : s
+          );
+          const updated = { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
+          if (!wasDone && getRoadmapStats(updated).isFullyCompleted) {
+            completedWholeTitle = r.title;
+          }
+          updateRoadmapInDB(roadmapId, { sessions: nextSessions }).catch(() => {});
+          return updated;
+        })
+      );
+      if (completedWholeTitle) {
+        onNotify?.(
+          `🏆 Xuất sắc! Bạn đã hoàn thành 100% cuốn sách "${completedWholeTitle}" — đã tự chuyển sang mục Lộ trình đã xong!`,
+          'success'
+        );
+      }
+    }
+    onExerciseGraded?.(payload);
+  };
+
+  // =========================================================================
+  // LEVEL 3B: COMBINED BOOK MISTAKE REVIEW EXERCISE VIEW
+  // =========================================================================
+  if (activeMistakeReview) {
+    return (
+      <div>
+        <div className="max-w-7xl mx-auto px-4 pt-3">
+          <div className="rounded-2xl bg-gradient-to-r from-[#FFF0F1] via-[#FFFDF5] to-[#FFF3CC] border-2 border-[#F2C8CE] px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm font-extrabold text-[#5C4033]">
+              <button
+                type="button"
+                onClick={() => setActiveMistakeReview(null)}
+                className="btn-cream px-3 py-1.5 text-xs"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Quay lại Lộ trình đã xong
+              </button>
+              <span className="inline-flex items-center gap-1.5">
+                🎯 Ôn tập tổng hợp câu từng sai — <strong>{activeMistakeReview.roadmapTitle}</strong>
+              </span>
+            </div>
+            <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-[#FADADD] text-[#5C4033]">
+              {Object.keys(activeMistakeReview.mistakeIdsMap || {}).length} câu hỏi
+            </span>
+          </div>
+        </div>
+
+        <InteractiveExercise
+          documentRecord={activeMistakeReview.documentRecord}
+          apiKey={apiKey}
+          isAiReady={isAiReady}
+          model={model}
+          flashcards={flashcards}
+          flashcardDecks={flashcardDecks}
+          isStudentMode={false}
+          onUpdateDocument={(_id, patch) =>
+            setActiveMistakeReview((prev) =>
+              prev ? { ...prev, documentRecord: { ...prev.documentRecord, ...patch } } : prev
+            )
+          }
+          onExerciseGraded={(payload) => {
+            const itemsMap = payload.result?.items || {};
+            Object.entries(itemsMap).forEach(([itemId, res]) => {
+              const mistakeId = activeMistakeReview.mistakeIdsMap?.[itemId];
+              if (mistakeId && res?.isCorrect) {
+                onMarkMistakeMastered?.(mistakeId, false);
+              }
+            });
+            onExerciseGraded?.(payload);
+          }}
+          onSaveFlashcard={onSaveFlashcard}
+          onSaveVocabBatch={onSaveVocabBatch}
+          onBackToUpload={() => setActiveMistakeReview(null)}
+          onOpenApiKeyModal={onOpenApiKeyModal}
+          onNotify={onNotify}
+        />
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // LEVEL 3: ACTIVE DAY INTERACTIVE EXERCISE VIEW
+  // =========================================================================
+  if (activeSessionContext) {
+    const parentRoadmap = roadmaps.find((r) => r.id === activeSessionContext.roadmapId);
+    const parentSession = parentRoadmap?.sessions?.find(
+      (s) => s.sessionIndex === activeSessionContext.sessionIndex
+    );
+
+    return (
+      <div>
+        <div className="max-w-7xl mx-auto px-4 pt-3">
+          <div className="rounded-2xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#EEFAF5] border-2 border-[#EFE2D2] px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm font-extrabold text-[#5C4033]">
+              <button
+                type="button"
+                onClick={() => setActiveSessionContext(null)}
+                className="btn-cream px-3 py-1.5 text-xs"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                Quay lại Timeline
+              </button>
+              <span className="truncate max-w-[260px] sm:max-w-md">
+                📚 {parentRoadmap?.title}
+              </span>
+              {parentSession && (
+                <span className="px-2.5 py-1 rounded-full bg-[#FADADD] text-[#5C4033] text-xs font-extrabold">
+                  Ngày {parentSession.sessionIndex} - {parentSession.weekdayLabel},{' '}
+                  {formatDateVi(parentSession.date)}
+                </span>
+              )}
+            </div>
+
+            {parentSession && (
+              <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-[#D4F5E6] text-[#265C46]">
+                📖 Trang {parentSession.startPage} – {parentSession.endPage}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <InteractiveExercise
+          documentRecord={activeSessionContext.documentRecord}
+          apiKey={apiKey}
+          isAiReady={isAiReady}
+          model={model}
+          flashcards={flashcards}
+          flashcardDecks={flashcardDecks}
+          isStudentMode={false}
+          onUpdateDocument={handleUpdateActiveDayDoc}
+          onExerciseGraded={handleDayExerciseGraded}
+          onSaveFlashcard={onSaveFlashcard}
+          onSaveVocabBatch={onSaveVocabBatch}
+          onBackToUpload={() => setActiveSessionContext(null)}
+          onOpenApiKeyModal={onOpenApiKeyModal}
+          onNotify={onNotify}
+        />
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // LEVEL 2: BOOK DETAIL TIMELINE VIEW (Opened via "▶️ Vào học tiếp")
+  // =========================================================================
+  if (viewingRoadmap) {
+    const { schedule, totalCount, completedCount, percent, isFullyCompleted } =
+      getRoadmapStats(viewingRoadmap);
+
+    return (
+      <div className="max-w-5xl mx-auto px-4 pb-24 pt-4 relative">
+        {/* Lazy-Loading Day Overlay */}
+        {loadingSessionIndex !== null && (
+          <div className="fixed inset-0 z-50 bg-[#5C4033]/40 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-md rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float p-7 text-center animate-pop-in">
+              <div className="flex justify-center mb-3">
+                <MavisMascot size={82} mood="thinking" className="animate-wiggle" />
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#5C4033] mb-1.5">
+                Đang chuẩn bị bài học Ngày {loadingSessionIndex}...
+              </h3>
+              <p className="text-sm font-semibold text-[#7D5D4E] leading-relaxed">
+                {loadingSessionMessage}
+              </p>
+              <div className="mt-4 inline-flex items-center gap-2 text-xs font-extrabold text-[#8F6500] bg-[#FFF3CC] px-4 py-2 rounded-full border border-[#F2D57E]">
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Lần sau mở lại ngày này sẽ tức thì nhờ bộ nhớ cache!
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Back to Roadmap Sub-tabs */}
+        <div className="mb-4 flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setViewingTimelineId(null);
+              setAudioEditorSessionIdx(null);
+            }}
+            className="btn-cream px-4 py-2 text-xs sm:text-sm"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            Quay lại danh sách Lộ trình
+          </button>
+
+          {isFullyCompleted && (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#D4F5E6] text-[#265C46] text-xs font-black border border-[#A8E6CF]">
+              <Trophy className="w-4 h-4" /> Đã hoàn thành 100%
+            </span>
+          )}
+        </div>
+
+        {/* Book Overview & Progress Header */}
+        <div className="card-pastel p-5 sm:p-6 mb-6">
+          <div className="flex flex-col md:flex-row gap-5">
+            <div className="w-20 h-28 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFF8E3] overflow-hidden shrink-0 flex items-center justify-center mx-auto md:mx-0">
+              {viewingRoadmap.coverThumb ? (
+                <img
+                  src={viewingRoadmap.coverThumb}
+                  alt={viewingRoadmap.title}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <FileText className="w-8 h-8 text-[#C4A693]" />
+              )}
+            </div>
+
+            <div className="flex-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
+                  {viewingRoadmap.subject || 'Tổng hợp'}
+                </span>
+                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] inline-flex items-center gap-1">
+                  <HardDrive className="w-3 h-3" /> IndexedDB ·{' '}
+                  {formatFileSize(viewingRoadmap.fileSize)}
+                </span>
+                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
+                  {viewingRoadmap.totalPages} trang · {totalCount} buổi học
+                </span>
+              </div>
+
+              <h2 className="font-display text-xl sm:text-2xl font-bold text-[#5C4033] leading-snug">
+                {viewingRoadmap.title}
+              </h2>
+              <p className="text-xs text-[#8C6D5D] font-semibold mt-0.5">
+                File gốc: {viewingRoadmap.fileName} · Bắt đầu:{' '}
+                {formatDateVi(viewingRoadmap.startDate)}
+              </p>
+
+              {/* Progress Bar */}
+              <div className="mt-4">
+                <div className="flex items-center justify-between text-xs font-extrabold mb-1.5">
+                  <span className="text-[#5C4033]">Tiến độ hoàn thành lộ trình</span>
+                  <span className="text-[#265C46]">
+                    {completedCount}/{totalCount} ngày ({percent}%)
+                  </span>
+                </div>
+                <div className="w-full h-3.5 rounded-full bg-[#FFF3CC]/80 border border-[#EFE0B9] overflow-hidden">
+                  <div
+                    className="h-full rounded-full transition-all duration-500"
+                    style={{
+                      width: `${percent}%`,
+                      background: 'linear-gradient(90deg, #A8E6CF, #5CC49E)',
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-row md:flex-col flex-wrap items-center md:items-end justify-between gap-2 shrink-0">
+              {!isFullyCompleted && (
+                <button
+                  type="button"
+                  onClick={() => handlePostponeSchedule(viewingRoadmap)}
+                  className="btn-butter px-4 py-2.5 text-xs sm:text-sm"
+                  title="Đẩy lùi toàn bộ các buổi chưa học thêm 1 buổi theo lịch thứ trong tuần"
+                >
+                  <CalendarPlus className="w-4 h-4" />
+                  Học bù / Dời lịch
+                </button>
+              )}
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleOpenStoredPdf(viewingRoadmap)}
+                  className="btn-cream px-3 py-2 text-xs"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Mở PDF gốc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteRoadmap(viewingRoadmap)}
+                  className="p-2 rounded-xl border-2 border-[#FFD9DC] bg-[#FFF0F1] text-[#B93440] hover:bg-[#FFD9DC]"
+                  title="Xóa lộ trình này"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Vertical Real-Time Timeline */}
+        <div className="relative pl-6 sm:pl-8 space-y-3.5">
+          <div className="absolute left-2.5 sm:left-3.5 top-3 bottom-3 w-1 rounded-full bg-[#EFE2D2]" />
+
+          {schedule.map((session) => {
+            const isToday = session.date === todayStr;
+            const isOverdue = session.date < todayStr && !session.completed;
+            const isDone = Boolean(session.completed);
+
+            let dotColor = 'bg-[#FFF8E3] border-[#DEC9B3]';
+            let cardStyle = 'bg-white/95 border-[#EFE2D2]';
+
+            if (isToday) {
+              dotColor = 'bg-[#FF8B94] border-[#5C4033] ring-4 ring-[#FADADD]';
+              cardStyle =
+                'bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA]/80 border-[#E08A95] ring-2 ring-[#FADADD]';
+            } else if (isDone) {
+              dotColor = 'bg-[#5CC49E] border-[#265C46]';
+              cardStyle = 'bg-[#EEFAF5]/75 border-[#A8E6CF]';
+            } else if (isOverdue) {
+              dotColor = 'bg-[#FFE28A] border-[#D9A526]';
+              cardStyle = 'bg-[#FFFDF5] border-[#F2C8CE]';
+            }
+
+            return (
+              <div
+                key={session.sessionIndex}
+                ref={(el) => {
+                  if (el) sessionNodeRefs.current[session.sessionIndex] = el;
+                }}
+                className="relative"
+              >
+                <span
+                  className={`absolute -left-[22px] sm:-left-[26px] top-6 w-4 h-4 rounded-full border-2 transition-all ${dotColor}`}
+                />
+
+                <div
+                  className={`rounded-2xl border-2 p-4 sm:p-5 shadow-soft transition-all hover:-translate-y-0.5 ${cardStyle}`}
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                        <span className="font-display font-bold text-sm sm:text-base text-[#5C4033]">
+                          Ngày {session.sessionIndex} - {session.weekdayLabel},{' '}
+                          {formatDateVi(session.date)}
+                        </span>
+
+                        {isToday && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-black px-2.5 py-0.5 rounded-full bg-[#FF8B94] text-white shadow-sm animate-pulse">
+                            ⭐ Hôm nay cần học
+                          </span>
+                        )}
+
+                        {isDone && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
+                            <CheckCircle2 className="w-3 h-3" /> Đã hoàn thành
+                          </span>
+                        )}
+
+                        {isOverdue && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF0F1] text-[#B93440] border border-[#FFD9DC]">
+                            <AlertCircle className="w-3 h-3" /> Cần học bù
+                          </span>
+                        )}
+
+                        {session.lastScore !== null && session.lastScore !== undefined && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FFE28A] text-[#5C4033]">
+                            <Award className="w-3 h-3" /> {session.lastScore}%
+                          </span>
+                        )}
+                      </div>
+
+                      <h3 className="font-bold text-base text-[#5C4033] leading-snug">
+                        {session.unitTitle}
+                      </h3>
+                      {session.summary && (
+                        <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1 leading-relaxed">
+                          {session.summary}
+                        </p>
+                      )}
+
+                      <div className="flex flex-wrap items-center gap-2 mt-2.5">
+                        <span className="text-xs font-extrabold px-2.5 py-1 rounded-xl bg-white border border-[#EFE2D2] text-[#5C4033]">
+                          📖 Trang {session.startPage} – {session.endPage}
+                        </span>
+                        {Array.isArray(session.matched_audio_files) &&
+                          session.matched_audio_files.length > 0 && (
+                            <span
+                              title={session.matched_audio_files.join(', ')}
+                              className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-1 rounded-xl bg-[#FCE8EA] text-[#5C4033] border border-[#F3C8CE]"
+                            >
+                              <Headphones className="w-3 h-3 text-[#D97A87] shrink-0" />
+                              <span className="max-w-[200px] truncate">
+                                {session.matched_audio_files.length === 1
+                                  ? session.matched_audio_files[0]
+                                  : `${session.matched_audio_files.length} file nghe: ${session.matched_audio_files[0]}...`}
+                              </span>
+                            </span>
+                          )}
+                        {session.audioAttachment && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-1 rounded-xl bg-[#FCE8EA] text-[#5C4033] border border-[#F3C8CE]">
+                            <Headphones className="w-3 h-3 text-[#D97A87]" />
+                            <span className="max-w-[140px] truncate">
+                              {session.audioAttachment.fileName || 'Đã gắn file nghe'}
+                            </span>
+                          </span>
+                        )}
+                        {session.cached && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-1 rounded-xl bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]">
+                            <Zap className="w-3 h-3" /> Đã lưu cache — mở tức thì
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex sm:flex-col items-center sm:items-end gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDayExercise(viewingRoadmap, session)}
+                        disabled={loadingSessionIndex !== null}
+                        className={`px-4 py-2.5 text-xs sm:text-sm flex-1 sm:flex-initial ${
+                          isToday ? 'btn-pink' : session.cached ? 'btn-sage' : 'btn-butter'
+                        }`}
+                      >
+                        <Play className="w-4 h-4" />
+                        {session.cached
+                          ? isDone
+                            ? 'Ôn lại ngay ⚡'
+                            : 'Tiếp tục học ⚡'
+                          : 'Mở bài học ngay'}
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (audioEditorSessionIdx === session.sessionIndex) {
+                              setAudioEditorSessionIdx(null);
+                            } else {
+                              setAudioEditorSessionIdx(session.sessionIndex);
+                              setDayAudioLinkInput(session.audioAttachment?.originalUrl || '');
+                            }
+                          }}
+                          className={`text-xs font-extrabold px-2.5 py-1.5 rounded-xl border inline-flex items-center gap-1 transition-colors ${
+                            session.audioAttachment
+                              ? 'bg-[#FCE8EA] text-[#5C4033] border-[#E8B4BA]'
+                              : 'bg-white/80 hover:bg-[#FFF8E3] text-[#7D5D4E] border-[#EFE2D2]'
+                          }`}
+                        >
+                          <Headphones className="w-3.5 h-3.5" />
+                          {session.audioAttachment ? 'Đổi audio' : 'Thêm file nghe'}
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleToggleSessionComplete(viewingRoadmap.id, session.sessionIndex)
+                          }
+                          className="text-xs font-extrabold text-[#7D5D4E] hover:text-[#5C4033] px-2.5 py-1.5 rounded-xl bg-white/80 hover:bg-white border border-[#EFE2D2]"
+                        >
+                          {isDone ? 'Bỏ xong' : 'Xong ✓'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Per-Day Optional Audio Picker Drawer */}
+                  {audioEditorSessionIdx === session.sessionIndex && (
+                    <div className="mt-3 pt-3 border-t border-[#EFE2D2] space-y-2.5 animate-pop-in">
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-[#5C4033]">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Headphones className="w-3.5 h-3.5 text-[#D97A87]" />
+                          File nghe cho Ngày {session.sessionIndex} (MP3/M4A/WAV lưu IndexedDB hoặc link Google Drive / YouTube)
+                        </span>
+                        {session.audioAttachment && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              updateDaySessionAudio(viewingRoadmap.id, session.sessionIndex, null);
+                              setAudioEditorSessionIdx(null);
+                              onNotify?.('Đã gỡ file nghe của buổi học này.', 'info');
+                            }}
+                            className="text-[#B93440] hover:underline"
+                          >
+                            Gỡ audio
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={savingDayAudio}
+                          onClick={() => dayAudioFileRef.current?.click()}
+                          className="btn-pink px-3.5 py-2 text-xs shrink-0"
+                        >
+                          {savingDayAudio ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Headphones className="w-3.5 h-3.5" />
+                          )}
+                          Chọn MP3 / M4A / WAV
+                        </button>
+                        <input
+                          ref={dayAudioFileRef}
+                          type="file"
+                          accept={ACCEPTED_AUDIO_EXTENSIONS}
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f) {
+                              handleUploadDayAudioFile(viewingRoadmap.id, session.sessionIndex, f);
+                            }
+                            e.target.value = '';
+                          }}
+                        />
+                        <div className="relative flex-1">
+                          <Link2 className="w-3.5 h-3.5 text-[#9B7B6B] absolute left-3 top-1/2 -translate-y-1/2" />
+                          <input
+                            type="url"
+                            value={dayAudioLinkInput}
+                            onChange={(e) => setDayAudioLinkInput(e.target.value)}
+                            placeholder="Hoặc dán link Google Drive / YouTube..."
+                            className="w-full pl-8 pr-3 py-2 rounded-xl border-2 border-[#E5D4C0] bg-white text-xs text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleSaveDayAudioLink(viewingRoadmap.id, session.sessionIndex)
+                          }
+                          className="btn-sage px-4 py-2 text-xs shrink-0"
+                        >
+                          Lưu link
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // LEVEL 1: ROADMAP HUB WITH 3 CLEAR SUB-TABS
+  // =========================================================================
+  const totalStoredBytes = roadmaps.reduce((sum, r) => sum + Number(r.fileSize || 0), 0);
+
+  const renderCourseCard = (rm, isCompletedList = false) => {
+    const { totalCount, completedCount, percent, averageScore } = getRoadmapStats(rm);
+    const mission = getTodayOrNextMission(rm, todayStr);
+    const bookMistakeCount = isCompletedList ? getBookMistakes(rm.id).length : 0;
+    const isRestarting = restartingRoadmapId === rm.id;
+
+    return (
+      <div
+        key={rm.id}
+        className={`card-pastel p-5 sm:p-6 transition-all hover:-translate-y-0.5 ${
+          isCompletedList ? 'bg-[#EEFAF5]/45 border-[#A8E6CF]' : ''
+        }`}
+      >
+        <div className="flex flex-col md:flex-row gap-5">
+          {/* Book Cover */}
+          <div className="w-20 h-28 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFF8E3] overflow-hidden shrink-0 flex items-center justify-center mx-auto md:mx-0">
+            {rm.coverThumb ? (
+              <img src={rm.coverThumb} alt={rm.title} className="w-full h-full object-cover" />
+            ) : (
+              <FileText className="w-8 h-8 text-[#C4A693]" />
+            )}
+          </div>
+
+          {/* Info + Progress + Today's Mission / Completion Stats */}
+          <div className="flex-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+              {isCompletedList && (
+                <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-[#5CC49E] text-white inline-flex items-center gap-1 shadow-sm">
+                  <Trophy className="w-3 h-3" /> Huy hiệu Hoàn thành 100%
+                </span>
+              )}
+              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
+                {rm.subject || 'Tổng hợp'}
+              </span>
+              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] inline-flex items-center gap-1">
+                <HardDrive className="w-3 h-3" /> IndexedDB · {formatFileSize(rm.fileSize)}
+              </span>
+              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
+                {rm.totalPages} trang · {totalCount} ngày học
+              </span>
+              {Array.isArray(rm.folderAudioLibrary) && rm.folderAudioLibrary.length > 0 ? (
+                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FCE8EA] text-[#5C4033] inline-flex items-center gap-1">
+                  <Headphones className="w-3 h-3 text-[#D97A87]" /> {rm.folderAudioLibrary.length} file MP3 tự ghép
+                </span>
+              ) : (
+                rm.defaultAudioAttachment && (
+                  <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FCE8EA] text-[#5C4033] inline-flex items-center gap-1">
+                    <Headphones className="w-3 h-3 text-[#D97A87]" /> Có Audio tổng
+                  </span>
+                )
+              )}
+            </div>
+
+            <h3 className="font-display text-lg sm:text-xl font-bold text-[#5C4033] leading-snug">
+              {rm.title}
+            </h3>
+            <p className="text-xs text-[#8C6D5D] font-semibold mt-0.5 truncate">
+              File gốc: {rm.fileName} · Bắt đầu: {formatDateVi(rm.startDate)}
+            </p>
+
+            {/* Accurate Progress Bar (completedCount / schedule.length) */}
+            <div className="mt-3">
+              <div className="flex items-center justify-between text-xs font-extrabold mb-1">
+                <span className="text-[#5C4033]">Tiến độ hoàn thành</span>
+                <span className="text-[#265C46]">
+                  {completedCount}/{totalCount} ngày ({percent}%)
+                </span>
+              </div>
+              <div className="w-full h-3 rounded-full bg-[#FFF3CC]/80 border border-[#EFE0B9] overflow-hidden">
+                <div
+                  className="h-full rounded-full transition-all duration-500"
+                  style={{
+                    width: `${percent}%`,
+                    background: 'linear-gradient(90deg, #A8E6CF, #5CC49E)',
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* Completed Summary Metrics Strip */}
+            {isCompletedList && (
+              <div className="mt-3.5 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="p-2.5 rounded-xl bg-white/95 border border-[#A8E6CF] flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-xl bg-[#D4F5E6] flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-4 h-4 text-[#265C46]" />
+                  </span>
+                  <div>
+                    <div className="text-[10px] font-extrabold uppercase text-[#7D5D4E]">
+                      Tổng số ngày đã học
+                    </div>
+                    <div className="text-sm font-black text-[#265C46]">
+                      {completedCount} / {totalCount} ngày
+                    </div>
+                  </div>
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-white/95 border border-[#F2D57E] flex items-center gap-2.5">
+                  <span className="w-8 h-8 rounded-xl bg-[#FFF3CC] flex items-center justify-center shrink-0">
+                    <Star className="w-4 h-4 fill-[#FFE28A] text-[#D9A526]" />
+                  </span>
+                  <div>
+                    <div className="text-[10px] font-extrabold uppercase text-[#7D5D4E]">
+                      Điểm trung bình toàn khóa
+                    </div>
+                    <div className="text-sm font-black text-[#5C4033]">
+                      {averageScore !== null ? `${averageScore}%` : 'Hoàn thành (chưa chấm điểm)'}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Today's Mission Callout right on In-Progress Course Card */}
+            {!isCompletedList && mission?.session && (
+              <div className="mt-3.5 p-3 rounded-2xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA]/75 border-2 border-[#EFE0B9] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs sm:text-sm font-black text-[#5C4033] flex items-center gap-1.5">
+                    <Target className="w-4 h-4 text-[#D97A87] shrink-0" />
+                    <span className="truncate">
+                      {mission.kind === 'today'
+                        ? `Nhiệm vụ hôm nay: Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`
+                        : mission.kind === 'overdue'
+                          ? `Nhiệm vụ hôm nay (học bù): Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`
+                          : `Nhiệm vụ hôm nay / tiếp theo: Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`}
+                    </span>
+                  </div>
+                  <div className="text-[11px] font-bold text-[#8C6D5D] mt-0.5 pl-5">
+                    📅 {mission.session.weekdayLabel}, {formatDateVi(mission.session.date)} · 📖 Trang{' '}
+                    {mission.session.startPage} – {mission.session.endPage}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Card Actions */}
+          <div className="flex flex-col justify-between gap-2 shrink-0 md:w-56">
+            {isCompletedList ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isRestarting) {
+                      setRestartingRoadmapId(null);
+                    } else {
+                      setRestartingRoadmapId(rm.id);
+                      setRestartDateInput(getTodayDateString());
+                    }
+                  }}
+                  className="btn-butter w-full py-2.5 px-3.5 text-xs sm:text-sm"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  🔁 Học lại từ đầu
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleOpenBookMistakeReview(rm)}
+                  className="btn-pink w-full py-2.5 px-3.5 text-xs sm:text-sm"
+                >
+                  🎯 Ôn lại câu từng sai
+                  {bookMistakeCount > 0 ? ` (${bookMistakeCount})` : ''}
+                </button>
+
+                <div className="flex items-center gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenTimelineForRoadmap(rm)}
+                    className="btn-cream px-2.5 py-2 text-[11px] flex-1"
+                  >
+                    Timeline
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOpenStoredPdf(rm)}
+                    className="btn-cream px-2.5 py-2 text-[11px] flex-1"
+                    title="Mở file PDF gốc từ IndexedDB"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    PDF gốc
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRoadmap(rm)}
+                    className="p-2 rounded-xl border-2 border-[#FFD9DC] bg-[#FFF0F1] text-[#B93440] hover:bg-[#FFD9DC] shrink-0"
+                    title="Xóa lộ trình này"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleOpenTimelineForRoadmap(rm)}
+                  className="btn-pink w-full py-3 px-4 text-sm"
+                >
+                  ▶️ Vào học tiếp
+                </button>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handlePostponeSchedule(rm)}
+                    className="btn-butter px-2.5 py-2 text-[11px] flex-1"
+                    title="Đẩy lùi các buổi chưa học thêm 1 buổi"
+                  >
+                    <CalendarPlus className="w-3.5 h-3.5" />
+                    Học bù / Dời lịch
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleOpenStoredPdf(rm)}
+                    className="btn-cream px-2.5 py-2 text-[11px]"
+                    title="Mở file PDF gốc từ IndexedDB"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Mở PDF gốc
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteRoadmap(rm)}
+                    className="p-2 rounded-xl border-2 border-[#FFD9DC] bg-[#FFF0F1] text-[#B93440] hover:bg-[#FFD9DC] shrink-0"
+                    title="Xóa lộ trình này"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Inline "Học lại từ đầu" New Start-Date Selector */}
+        {isCompletedList && isRestarting && (
+          <div className="mt-4 pt-4 border-t-2 border-dashed border-[#A8E6CF] flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-[#FFF8E3]/80 p-4 rounded-2xl animate-pop-in">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <label className="text-xs sm:text-sm font-extrabold text-[#5C4033] inline-flex items-center gap-1.5">
+                <Calendar className="w-4 h-4 text-[#D9A526]" />
+                Chọn ngày bắt đầu mới (không cần upload lại PDF):
+              </label>
+              <input
+                type="date"
+                value={restartDateInput}
+                onChange={(e) => setRestartDateInput(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border-2 border-[#E5D4C0] bg-white text-sm font-bold text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
+              />
+            </div>
+
+            <div className="flex items-center gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setRestartingRoadmapId(null)}
+                className="btn-cream px-3.5 py-2 text-xs"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                onClick={() => handleConfirmRestartRoadmap(rm)}
+                className="btn-sage px-4 py-2 text-xs sm:text-sm"
+              >
+                🚀 Xác nhận học lại
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="max-w-5xl mx-auto px-4 pb-24 pt-4">
+      {/* Single Clean Pastel Hero Banner + 3 Sub-tabs */}
+      <div className="rounded-3xl bg-gradient-to-br from-[#FFF8E3] via-[#FFFDF5] to-[#EEFAF5] border-2 border-[#EFE2D2] p-5 sm:p-6 mb-6 shadow-soft">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-4 text-center md:text-left">
+            <div className="shrink-0 animate-float-slow hidden sm:block">
+              <MavisMascot size={70} mood="happy" />
+            </div>
+            <div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#D4F5E6] text-[#265C46] text-[11px] font-extrabold mb-1.5 border border-[#A8E6CF]">
+                <Map className="w-3.5 h-3.5" />
+                HỌC THEO LỘ TRÌNH THÔNG MINH
+              </div>
+              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#5C4033] leading-tight">
+                AI đọc Mục lục sách PDF &amp;{' '}
+                <span className="inline-block bg-[#FADADD]/85 px-2.5 py-0.5 rounded-xl">
+                  chia bài học từng ngày
+                </span>
+              </h1>
+              <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1.5 max-w-2xl">
+                Sách nặng lưu gọn trong <strong>IndexedDB</strong> ({formatFileSize(totalStoredBytes)}) · Lịch học lưu trong <code>localStorage</code>.
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* 3 Sub-tabs */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-5">
+          {[
+            {
+              id: 'active',
+              label: `1. Lộ trình đang học (${activeRoadmaps.length})`,
+              icon: BookOpen,
+            },
+            {
+              id: 'create',
+              label: '2. Tạo lộ trình mới',
+              icon: PlusCircle,
+            },
+            {
+              id: 'completed',
+              label: `3. Lộ trình đã xong (${completedRoadmaps.length})`,
+              icon: Trophy,
+            },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isSelected = subTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setSubTab(tab.id)}
+                className={`px-4 py-3 rounded-2xl border-2 text-xs sm:text-sm font-extrabold transition-all flex items-center justify-center gap-2 active:translate-y-[2px] ${
+                  isSelected
+                    ? 'bg-[#5C4033] text-[#FFFDF5] border-[#3E2A20] shadow-tactile-cocoa'
+                    : 'bg-white/95 text-[#5C4033] border-[#EFE2D2] hover:border-[#E8B4BA] hover:bg-[#FFFDF5]'
+                }`}
+              >
+                <Icon
+                  className={`w-4 h-4 shrink-0 ${
+                    isSelected ? 'text-[#FFE28A]' : 'text-[#D97A87]'
+                  }`}
+                />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* SUB-TAB 1: LỘ TRÌNH ĐANG HỌC */}
+      {subTab === 'active' && (
+        <div className="space-y-4 animate-pop-in">
+          {activeRoadmaps.length === 0 ? (
+            <div className="card-pastel p-10 text-center">
+              <div className="flex justify-center mb-3">
+                <MavisMascot size={74} mood="happy" />
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#5C4033]">
+                Bạn chưa có lộ trình nào đang học!
+              </h3>
+              <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
+                Hãy tải lên một cuốn sách PDF mới để Mavis AI tự đọc mục lục và chia lịch học theo ngày cho bạn nhé.
+              </p>
+              <button
+                type="button"
+                onClick={() => setSubTab('create')}
+                className="btn-pink px-6 py-3 text-sm mt-5"
+              >
+                <PlusCircle className="w-4 h-4" />
+                Tạo lộ trình mới ngay
+              </button>
+            </div>
+          ) : (
+            activeRoadmaps.map((rm) => renderCourseCard(rm, false))
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 2: TẠO LỘ TRÌNH MỚI (Form -> "Phân tích sách" -> Preview Table -> "Xác nhận & Bắt đầu học") */}
+      {subTab === 'create' && (
+        <div className="space-y-6 animate-pop-in">
+          {!draftPreview ? (
+            <form onSubmit={handleAnalyzeBookForPreview} className="card-pastel p-5 sm:p-7 relative">
+              {creatingStep && (
+                <div className="absolute inset-0 z-20 rounded-2xl bg-[#FFFDF5]/94 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-pop-in">
+                  <MavisMascot size={86} mood="thinking" className="animate-wiggle mb-3" />
+                  <h3 className="font-display text-xl font-bold text-[#5C4033] mb-2">
+                    Mavis đang phân tích cuốn sách của bạn...
+                  </h3>
+                  <p className="text-sm font-bold text-[#7D5D4E] max-w-md">{creatingStep}</p>
+                  <div className="mt-4 inline-flex items-center gap-2 text-xs font-extrabold text-[#265C46] bg-[#EEFAF5] px-4 py-2 rounded-full border border-[#A8E6CF]">
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Đọc nhanh 10 trang đầu (Mục lục) &amp; lập bảng xem trước
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 mb-5">
+                <h2 className="font-display text-lg sm:text-xl font-bold text-[#5C4033] flex items-center gap-2">
+                  <span className="w-9 h-9 rounded-2xl bg-[#FADADD] border border-[#EAB8BF] flex items-center justify-center">
+                    <BookOpen className="w-5 h-5 text-[#5C4033]" />
+                  </span>
+                  Tạo lộ trình học từ sách PDF dày
+                </h2>
+              </div>
+
+              {/* 1. PDF Upload Dropzone + Full Folder Upload (PDF + MP3) */}
+              <div className="mb-6 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="block text-sm font-extrabold text-[#5C4033]">
+                    1. Tải lên sách PDF hoặc chọn nguyên thư mục sách (PDF + MP3) *
+                  </label>
+                  <button
+                    type="button"
+                    disabled={readingPdf || Boolean(creatingStep)}
+                    onClick={() => folderInputRef.current?.click()}
+                    className="btn-butter px-3.5 py-2 text-xs sm:text-sm"
+                    title="Chọn cả thư mục sách (VD: Cambridge IELTS 01) để tự lọc file PDF + toàn bộ file nghe MP3"
+                  >
+                    <FolderOpen className="w-4 h-4" />
+                    📂 Chọn nguyên thư mục sách (PDF + MP3)
+                  </button>
+                  <input
+                    ref={folderInputRef}
+                    type="file"
+                    webkitdirectory=""
+                    directory=""
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files?.length) {
+                        handleSelectFolderFiles(e.target.files);
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </div>
+
+                {!pdfMeta ? (
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      setIsDragging(true);
+                    }}
+                    onDragLeave={() => setIsDragging(false)}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      setIsDragging(false);
+                      const droppedFiles = Array.from(e.dataTransfer.files || []);
+                      if (droppedFiles.length > 1) {
+                        handleSelectFolderFiles(droppedFiles);
+                      } else if (droppedFiles[0]) {
+                        handleSelectPdfFile(droppedFiles[0]);
+                      }
+                    }}
+                    onClick={() => fileInputRef.current?.click()}
+                    className={`cursor-pointer rounded-3xl border-2 border-dashed p-6 sm:p-8 text-center transition-all ${
+                      isDragging
+                        ? 'border-[#5CC49E] bg-[#EEFAF5] scale-[1.01]'
+                        : 'border-[#DEC9B3] bg-[#FFFDF5] hover:bg-[#FFF8E3]/70 hover:border-[#CCA98A]'
+                    }`}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".pdf,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (file) handleSelectPdfFile(file);
+                        e.target.value = '';
+                      }}
+                    />
+                    {readingPdf ? (
+                      <div className="flex flex-col items-center gap-2 py-2">
+                        <Loader2 className="w-8 h-8 animate-spin text-[#D97A87]" />
+                        <p className="text-sm font-extrabold text-[#5C4033]">
+                          Đang đọc số trang &amp; ảnh bìa cuốn sách PDF...
+                        </p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-[#FFF3CC] border-2 border-[#F2D57E] flex items-center justify-center shadow-tactile-butter">
+                          <UploadCloud className="w-7 h-7 text-[#5C4033]" />
+                        </div>
+                        <p className="font-display font-bold text-base sm:text-lg text-[#5C4033]">
+                          Kéo thả file PDF lẻ vào đây, hoặc bấm &ldquo;📂 Chọn nguyên thư mục sách&rdquo; phía trên
+                        </p>
+                        <p className="text-xs sm:text-sm text-[#8C6D5D] mt-1">
+                          Khi chọn cả thư mục (VD: Cambridge IELTS), Mavis tự lọc file PDF chính + toàn bộ file MP3 để AI ghép đúng vào từng ngày Listening!
+                        </p>
+                      </>
+                    )}
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-2xl bg-[#EEFAF5] border-2 border-[#A8E6CF] space-y-3">
+                    <div className="flex items-center justify-between gap-4">
+                      <div className="flex items-center gap-3.5 min-w-0">
+                        <div className="w-14 h-20 rounded-xl border-2 border-[#8ADAB9] bg-white overflow-hidden shrink-0 flex items-center justify-center">
+                          {pdfMeta.coverThumb ? (
+                            <img
+                              src={pdfMeta.coverThumb}
+                              alt={pdfMeta.fileName}
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <FileText className="w-6 h-6 text-[#2E7D5E]" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-white text-[#265C46] border border-[#A8E6CF]">
+                              <CheckCircle2 className="w-3 h-3" /> Sẵn sàng phân tích mục lục &amp; lưu IndexedDB
+                            </span>
+                            {folderName && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]">
+                                <FolderOpen className="w-3 h-3" /> {folderName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="font-extrabold text-sm sm:text-base text-[#5C4033] truncate">
+                            {pdfMeta.fileName}
+                          </div>
+                          <div className="text-xs font-bold text-[#2E7D5E] mt-0.5">
+                            {pdfMeta.numPages} trang · {formatFileSize(pdfMeta.fileSize)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFile(null);
+                          setPdfMeta(null);
+                          setFolderName('');
+                          setFolderPdfCandidates([]);
+                          setFolderAudioFiles([]);
+                        }}
+                        className="p-2 rounded-xl bg-white border border-[#FFD9DC] text-[#B93440] hover:bg-[#FFF0F1] shrink-0"
+                        title="Chọn file PDF / thư mục khác"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+
+                    {/* If folder had multiple PDFs, let user switch which PDF is the main book */}
+                    {folderPdfCandidates.length > 1 && (
+                      <div className="pt-2 border-t border-[#A8E6CF]/70 flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-extrabold text-[#265C46]">
+                          Chọn file PDF chính trong thư mục ({folderPdfCandidates.length} PDF):
+                        </span>
+                        <select
+                          value={pdfMeta.fileName}
+                          onChange={(e) => {
+                            const chosen = folderPdfCandidates.find((p) => p.name === e.target.value);
+                            if (chosen) handleSelectPdfFile(chosen);
+                          }}
+                          className="px-2.5 py-1 rounded-xl border border-[#8ADAB9] bg-white font-bold text-[#5C4033]"
+                        >
+                          {folderPdfCandidates.map((p, idx) => (
+                            <option key={`${p.name}_${idx}`} value={p.name}>
+                              {p.name} ({formatFileSize(p.size)})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Folder Audio MP3 Summary Box (shown when folder contains audio files) */}
+                {folderAudioFiles.length > 0 && (
+                  <div className="p-4 rounded-2xl bg-[#FCE8EA]/65 border-2 border-[#E8B4BA] space-y-2.5 animate-pop-in">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="w-7 h-7 rounded-xl bg-white border border-[#E8B4BA] flex items-center justify-center shrink-0">
+                          <Headphones className="w-4 h-4 text-[#D97A87]" />
+                        </span>
+                        <div>
+                          <div className="text-xs sm:text-sm font-black text-[#5C4033]">
+                            🎧 Đã lọc {folderAudioFiles.length} file Audio MP3/M4A/WAV từ thư mục (
+                            {formatFileSize(
+                              folderAudioFiles.reduce((sum, a) => sum + (a.fileSize || 0), 0)
+                            )}
+                            )
+                          </div>
+                          <p className="text-[11px] font-semibold text-[#7D5D4E]">
+                            AI sẽ đối chiếu tên các file này với Mục lục sách để tự động ghép vào đúng các ngày Listening!
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setFolderAudioFiles([])}
+                        className="text-xs font-extrabold text-[#B93440] hover:underline shrink-0"
+                      >
+                        Bỏ danh sách Audio
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+                      {folderAudioFiles.map((a, idx) => (
+                        <span
+                          key={`${a.fileName}_${idx}`}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white border border-[#F2C8CE] text-[11px] font-bold text-[#5C4033]"
+                        >
+                          <Headphones className="w-3 h-3 text-[#D97A87] shrink-0" />
+                          <span className="max-w-[200px] truncate">{a.fileName}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 2–5. Configuration Fields */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                <div className="md:col-span-2">
+                  <label
+                    htmlFor="roadmap-title"
+                    className="block text-sm font-extrabold text-[#5C4033] mb-1.5"
+                  >
+                    2. Tên lộ trình / cuốn sách *
+                  </label>
+                  <input
+                    id="roadmap-title"
+                    type="text"
+                    value={bookTitle}
+                    onChange={(e) => setBookTitle(e.target.value)}
+                    placeholder="Ví dụ: Chinh phục Cambridge IELTS 01 trong 30 ngày"
+                    className="w-full px-4 py-3 rounded-2xl border-2 border-[#E5D4C0] bg-[#FFFDF5] text-sm sm:text-base font-bold text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:border-[#E8B4BA] focus:bg-white"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="roadmap-start-date"
+                    className="block text-sm font-extrabold text-[#5C4033] mb-1.5"
+                  >
+                    3. Ngày bắt đầu học *
+                  </label>
+                  <div className="relative">
+                    <Calendar className="w-4 h-4 text-[#9B7B6B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="roadmap-start-date"
+                      type="date"
+                      value={startDate}
+                      onChange={(e) => setStartDate(e.target.value)}
+                      className="w-full pl-10 pr-4 py-3 rounded-2xl border-2 border-[#E5D4C0] bg-[#FFFDF5] text-sm sm:text-base font-bold text-[#5C4033] focus:outline-none focus:border-[#E8B4BA] focus:bg-white"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="roadmap-total-days"
+                    className="block text-sm font-extrabold text-[#5C4033] mb-1.5"
+                  >
+                    4. Tổng số ngày muốn hoàn thành *
+                  </label>
+                  <div className="relative">
+                    <Clock className="w-4 h-4 text-[#9B7B6B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="roadmap-total-days"
+                      type="number"
+                      min={1}
+                      max={365}
+                      value={totalDays}
+                      onChange={(e) => setTotalDays(e.target.value)}
+                      className="w-full pl-10 pr-14 py-3 rounded-2xl border-2 border-[#E5D4C0] bg-[#FFFDF5] text-sm sm:text-base font-bold text-[#5C4033] focus:outline-none focus:border-[#E8B4BA] focus:bg-white"
+                      required
+                    />
+                    <span className="absolute right-4 top-1/2 -translate-y-1/2 text-xs font-extrabold text-[#8C6D5D]">
+                      ngày
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {DAY_PRESETS.map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setTotalDays(preset)}
+                        className={`px-2.5 py-1 rounded-xl text-xs font-extrabold border transition-all ${
+                          Number(totalDays) === preset
+                            ? 'bg-[#5C4033] text-[#FFFDF5] border-[#5C4033]'
+                            : 'bg-[#FFF8E3] text-[#7D5D4E] border-[#EFE0B9] hover:bg-[#FFE28A]/60'
+                        }`}
+                      >
+                        {preset} ngày
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                    <label className="text-sm font-extrabold text-[#5C4033]">
+                      5. Chọn các thứ học trong tuần (Thứ 2 đến Chủ Nhật) *
+                    </label>
+                    <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
+                      <button
+                        type="button"
+                        onClick={() => setStudyWeekdays([1, 2, 3, 4, 5, 6, 0])}
+                        className="px-2.5 py-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FFE28A]/60 text-[#5C4033] border border-[#EFE0B9]"
+                      >
+                        Cả tuần
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStudyWeekdays([1, 2, 3, 4, 5])}
+                        className="px-2.5 py-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FFE28A]/60 text-[#5C4033] border border-[#EFE0B9]"
+                      >
+                        Thứ 2 – Thứ 6
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStudyWeekdays([1, 3, 5])}
+                        className="px-2.5 py-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FFE28A]/60 text-[#5C4033] border border-[#EFE0B9]"
+                      >
+                        T2 · T4 · T6
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
+                    {WEEKDAYS.map((day) => {
+                      const active = studyWeekdays.includes(day.id);
+                      return (
+                        <button
+                          key={day.id}
+                          type="button"
+                          onClick={() => toggleWeekday(day.id)}
+                          className={`py-3 px-2 rounded-2xl border-2 text-center transition-all active:translate-y-[2px] ${
+                            active
+                              ? 'bg-[#FADADD] border-[#E08A95] text-[#5C4033] shadow-[0_3px_0_0_#E08A95]'
+                              : 'bg-[#FFFDF5] border-[#E5D4C0] text-[#9B7B6B] hover:bg-[#FFF8E3]'
+                          }`}
+                        >
+                          <div className="text-sm font-black">{day.short}</div>
+                          <div className="text-[10px] font-bold mt-0.5 opacity-85">{day.label}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* 6. Optional Single Book-Level MP3 Audio (only shown if user uploaded a single PDF without folder MP3s) */}
+                {folderAudioFiles.length === 0 && (
+                  <div className="md:col-span-2 p-4 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] space-y-3">
+                    <div className="flex items-center gap-2">
+                      <span className="w-7 h-7 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] flex items-center justify-center shrink-0">
+                        <Headphones className="w-4 h-4 text-[#5C4033]" />
+                      </span>
+                      <div>
+                        <label className="block text-sm font-extrabold text-[#5C4033]">
+                          6. Thêm file nghe MP3 / M4A / WAV riêng (Tùy chọn)
+                        </label>
+                        <p className="text-[11px] text-[#8C6D5D]">
+                          Mẹo: Nếu sách có nhiều file nghe (VD: Cambridge IELTS), hãy dùng nút &ldquo;📂 Chọn nguyên thư mục sách (PDF + MP3)&rdquo; ở mục 1 để AI tự ghép từng file vào đúng ngày!
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => bookAudioFileRef.current?.click()}
+                        className="btn-pink px-3.5 py-2.5 text-xs shrink-0"
+                      >
+                        <Headphones className="w-4 h-4" />
+                        Chọn file MP3 / M4A / WAV từ máy
+                      </button>
+                      <input
+                        ref={bookAudioFileRef}
+                        type="file"
+                        accept={ACCEPTED_AUDIO_EXTENSIONS}
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) {
+                            if (!isSupportedAudioFile(f)) {
+                              onNotify?.('Vui lòng chọn file âm thanh MP3, M4A hoặc WAV nhé!', 'error');
+                            } else {
+                              setBookAudioFile(f);
+                              setBookAudioUrl('');
+                              onNotify?.(`Đã chọn Audio tổng "${f.name}" (${formatFileSize(f.size)})! 🎧`, 'success');
+                            }
+                          }
+                          e.target.value = '';
+                        }}
+                      />
+
+                      {bookAudioFile && (
+                        <div className="inline-flex items-center gap-2 bg-[#EEFAF5] px-3 py-1.5 rounded-xl text-xs font-extrabold text-[#265C46] border border-[#A8E6CF]">
+                          <Headphones className="w-3.5 h-3.5" />
+                          <span className="max-w-[240px] truncate">{bookAudioFile.name}</span>
+                          <span className="opacity-75">({formatFileSize(bookAudioFile.size)})</span>
+                          <button
+                            type="button"
+                            onClick={() => setBookAudioFile(null)}
+                            className="text-[#B93440]"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-6 p-4 rounded-2xl bg-[#FFF8E3]/80 border-2 border-[#EFE0B9] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div className="text-xs sm:text-sm text-[#5C4033] space-y-1">
+                  <div className="font-extrabold flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-[#D9A526]" />
+                    Dự kiến phân bổ lộ trình:
+                  </div>
+                  <p className="text-[#7D5D4E] font-semibold">
+                    AI sẽ tách bài vào{' '}
+                    <strong className="text-[#5C4033]">{previewStudyDates.length} buổi học</strong>{' '}
+                    {previewStudyDates.length > 0 && (
+                      <>
+                        ({formatDateVi(previewStudyDates[0].date)} →{' '}
+                        {formatDateVi(previewStudyDates[previewStudyDates.length - 1].date)})
+                      </>
+                    )}{' '}
+                    để bạn xem trước rồi mới xác nhận.
+                  </p>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={Boolean(creatingStep) || readingPdf}
+                  className="btn-pink px-6 py-3.5 text-sm sm:text-base shrink-0 w-full sm:w-auto"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  Phân tích sách
+                </button>
+              </div>
+            </form>
+          ) : (
+            /* STEP 1B: PREVIEW TABLE BEFORE CONFIRMING */
+            <div className="card-pastel p-5 sm:p-7 space-y-5 animate-pop-in">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-[#EFE2D2]">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] mb-1.5">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {draftPreview.usedAiSplit
+                      ? 'Mavis AI đã tách theo Mục lục sách'
+                      : 'Lịch chia trang dự kiến'}
+                  </div>
+                  <h2 className="font-display text-xl sm:text-2xl font-bold text-[#5C4033]">
+                    Xem trước lịch chia dự kiến: {draftPreview.title}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-[#7D5D4E] font-semibold mt-0.5">
+                    Tổng cộng <strong>{draftPreview.sessions.length} ngày học</strong> · Môn:{' '}
+                    <strong>{draftPreview.subject}</strong> · {pdfMeta?.numPages} trang
+                    {draftPreview.folderAudioCount > 0 && (
+                      <>
+                        {' '}
+                        · 🎧 Đã ghép <strong>{draftPreview.folderAudioCount} file MP3</strong> vào{' '}
+                        <strong>{draftPreview.matchedListeningDays} buổi Listening</strong>
+                      </>
+                    )}
+                    {draftPreview.folderAudioCount === 0 &&
+                      (bookAudioFile || bookAudioUrl.trim()) &&
+                      ' · 🎧 Kèm Audio tổng'}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setDraftPreview(null)}
+                  disabled={confirmingRoadmap}
+                  className="btn-cream px-4 py-2 text-xs shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Chỉnh sửa thông số
+                </button>
+              </div>
+
+              {/* Scrollable Preview Table */}
+              <div className="rounded-2xl border-2 border-[#EFE2D2] overflow-hidden bg-[#FFFDF5]">
+                <div className="max-h-[420px] overflow-y-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead className="sticky top-0 bg-[#FFF3CC] text-[#5C4033] text-xs font-black uppercase border-b-2 border-[#EFE0B9]">
+                      <tr>
+                        <th className="py-3 px-3.5 w-24">Buổi</th>
+                        <th className="py-3 px-3.5 w-44">Ngày học</th>
+                        <th className="py-3 px-3.5">Bài học dự kiến (có thể sửa tên)</th>
+                        {draftPreview.folderAudioCount > 0 && (
+                          <th className="py-3 px-3.5 w-52">🎧 Audio AI tự ghép</th>
+                        )}
+                        <th className="py-3 px-3.5 w-28 text-right">Trang PDF</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#EFE2D2] text-xs sm:text-sm">
+                      {draftPreview.sessions.map((s, idx) => (
+                        <tr key={s.sessionIndex} className="hover:bg-[#FFF8E3]/60">
+                          <td className="py-2.5 px-3.5 font-black text-[#5C4033] whitespace-nowrap">
+                            Ngày {s.sessionIndex}
+                          </td>
+                          <td className="py-2.5 px-3.5 font-bold text-[#7D5D4E] whitespace-nowrap">
+                            {s.weekdayLabel}, {formatDateVi(s.date)}
+                          </td>
+                          <td className="py-2.5 px-3.5">
+                            <input
+                              type="text"
+                              value={s.unitTitle}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setDraftPreview((prev) => {
+                                  if (!prev) return prev;
+                                  const next = [...prev.sessions];
+                                  next[idx] = { ...next[idx], unitTitle: val };
+                                  return { ...prev, sessions: next };
+                                });
+                              }}
+                              className="w-full px-2.5 py-1 rounded-lg border border-transparent hover:border-[#E5D4C0] focus:border-[#E8B4BA] bg-transparent focus:bg-white font-bold text-[#5C4033] focus:outline-none"
+                            />
+                            {s.summary && (
+                              <div className="text-[11px] text-[#8C6D5D] px-2.5 mt-0.5 line-clamp-1">
+                                {s.summary}
+                              </div>
+                            )}
+                          </td>
+                          {draftPreview.folderAudioCount > 0 && (
+                            <td className="py-2.5 px-3.5">
+                              {Array.isArray(s.matched_audio_files) &&
+                              s.matched_audio_files.length > 0 ? (
+                                <div className="flex flex-wrap gap-1">
+                                  {s.matched_audio_files.map((af, aIdx) => (
+                                    <span
+                                      key={`${af}_${aIdx}`}
+                                      title={af}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#FCE8EA] border border-[#F2C8CE] text-[10px] font-extrabold text-[#5C4033] max-w-[180px] truncate"
+                                    >
+                                      <Headphones className="w-3 h-3 text-[#D97A87] shrink-0" />
+                                      <span className="truncate">{af}</span>
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span className="text-[11px] font-semibold text-[#B09788]">
+                                  — (Không cần audio)
+                                </span>
+                              )}
+                            </td>
+                          )}
+                          <td className="py-2.5 px-3.5 text-right whitespace-nowrap">
+                            <span className="inline-block px-2.5 py-0.5 rounded-lg bg-white border border-[#EFE2D2] font-extrabold text-xs text-[#265C46]">
+                              Tr. {s.startPage} – {s.endPage}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Confirm & Start Learning Bar */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-2">
+                <p className="text-xs text-[#8C6D5D] font-semibold">
+                  Bấm xác nhận sẽ lưu file PDF gốc (và Audio tổng nếu có) vào <strong>IndexedDB</strong> và mở thẳng Timeline ngày học!
+                </p>
+                <div className="flex items-center gap-2.5 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    disabled={confirmingRoadmap}
+                    onClick={() => setDraftPreview(null)}
+                    className="btn-cream px-4 py-3 text-xs sm:text-sm"
+                  >
+                    Quay lại sửa
+                  </button>
+                  <button
+                    type="button"
+                    disabled={confirmingRoadmap}
+                    onClick={handleConfirmDraftRoadmap}
+                    className="btn-sage px-6 py-3 text-sm sm:text-base flex-1 sm:flex-initial"
+                  >
+                    {confirmingRoadmap ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        Đang lưu vào IndexedDB...
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4" />
+                        Xác nhận &amp; Bắt đầu học
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 3: LỘ TRÌNH ĐÃ XONG (100%) */}
+      {subTab === 'completed' && (
+        <div className="space-y-4 animate-pop-in">
+          {completedRoadmaps.length === 0 ? (
+            <div className="card-pastel p-10 text-center">
+              <div className="flex justify-center mb-3">
+                <MavisMascot size={74} mood="happy" />
+              </div>
+              <h3 className="font-display text-xl font-bold text-[#5C4033]">
+                Chưa có lộ trình nào hoàn thành 100%
+              </h3>
+              <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
+                Khi bạn chinh phục hết 100% các buổi học trong một cuốn sách, lộ trình đó sẽ tự động được vinh danh tại đây! 🏆
+              </p>
+              {activeRoadmaps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSubTab('active')}
+                  className="btn-sage px-5 py-2.5 text-sm mt-5"
+                >
+                  Quay lại lộ trình đang học ({activeRoadmaps.length})
+                </button>
+              )}
+            </div>
+          ) : (
+            completedRoadmaps.map((rm) => renderCourseCard(rm, true))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import {
   PlusCircle,
   FolderOpen,
@@ -8,6 +8,7 @@ import {
   Star,
   SlidersHorizontal,
   BookOpenCheck,
+  Map,
   CheckCircle2,
   AlertCircle,
   Info,
@@ -19,9 +20,12 @@ import InteractiveExercise from './components/InteractiveExercise';
 import SavedLibrary from './components/SavedLibrary';
 import MistakeNotebook from './components/MistakeNotebook';
 import FlashcardDeck from './components/FlashcardDeck';
+import StudyRoadmap from './components/StudyRoadmap';
 import FloatingAssistant from './components/FloatingAssistant';
+import HighlightTooltip from './components/HighlightTooltip';
 import ApiKeyModal from './components/ApiKeyModal';
 import {
+  DEFAULT_DECK_ID,
   getApiKey,
   saveApiKey,
   getGeminiModel,
@@ -32,6 +36,10 @@ import {
   saveMistakes,
   getFlashcards,
   saveFlashcards,
+  getFlashcardDecks,
+  saveFlashcardDecks,
+  normalizeFlashcard,
+  normalizeFlashcardDeck,
   getUserStats,
   awardUserProgress,
 } from './utils/storage';
@@ -40,10 +48,13 @@ import {
   parseDocumentToWorksheet,
   generateSimilarPractice,
 } from './services/geminiService';
+import { parseSharedQuizFromUrl } from './utils/shareLink';
+import { deleteAudioFileFromDB } from './utils/indexedDbHelper';
 import { DEMO_WORKSHEET } from './data/demoWorksheet';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'study' | 'library' | 'mistakes' | 'flashcards'
+  const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'study' | 'roadmap' | 'library' | 'mistakes' | 'flashcards'
+  const [lastQuickView, setLastQuickView] = useState('upload'); // remembers whether Tab 1 ("Làm bài nhanh") is on upload or active exercise
   const [apiKey, setApiKey] = useState(() => getApiKey());
   const [model, setModel] = useState(() => getGeminiModel());
   const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
@@ -51,13 +62,17 @@ export default function App() {
 
   const [documents, setDocuments] = useState(() => getSavedDocuments());
   const [activeDocId, setActiveDocId] = useState(null);
+  const [activeRoadmapDoc, setActiveRoadmapDoc] = useState(null);
+  const [isStudentMode, setIsStudentMode] = useState(false);
   const [mistakes, setMistakes] = useState(() => getMistakes());
   const [flashcards, setFlashcards] = useState(() => getFlashcards());
+  const [flashcardDecks, setFlashcardDecks] = useState(() => getFlashcardDecks());
   const [stats, setStats] = useState(() => getUserStats());
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isRemixing, setIsRemixing] = useState(false);
   const [toasts, setToasts] = useState([]);
+  const mainContentRef = useRef(null);
 
   const notify = useCallback((message, type = 'info') => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -84,6 +99,10 @@ export default function App() {
     saveFlashcards(flashcards);
   }, [flashcards]);
 
+  useEffect(() => {
+    saveFlashcardDecks(flashcardDecks);
+  }, [flashcardDecks]);
+
   const activeDocument = documents.find((d) => d.id === activeDocId) || null;
   const unresolvedMistakeCount = mistakes.filter((m) => !m.mastered).length;
   // Always let requests run directly against /api/gemini without blocking users to enter a key
@@ -98,6 +117,54 @@ export default function App() {
   useEffect(() => {
     refreshServerApiStatus();
   }, [refreshServerApiStatus]);
+
+  // Auto-detect ?quiz=<compressed> URL parameter and open directly in student exercise mode
+  useEffect(() => {
+    const shared = parseSharedQuizFromUrl(window.location.search);
+    if (!shared) return;
+
+    if (shared.error) {
+      notify(shared.error, 'error');
+      return;
+    }
+
+    setDocuments((prev) => {
+      const existing = prev.find((d) => d.id === shared.stableId);
+      if (existing) return prev;
+      const sharedDoc = {
+        id: shared.stableId,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        isSharedQuiz: true,
+        sourcePreview: null,
+        worksheet: shared.worksheet,
+        studentName: '',
+        userAnswers: {},
+        hintLevels: {},
+        assistedItems: {},
+        gradedResult: null,
+      };
+      return [sharedDoc, ...prev];
+    });
+
+    setActiveDocId(shared.stableId);
+    setIsStudentMode(true);
+    setLastQuickView('study');
+    setActiveTab('study');
+  }, [notify]);
+
+  const handleExitStudentMode = () => {
+    setIsStudentMode(false);
+    setLastQuickView('upload');
+    setActiveTab('upload');
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('quiz');
+      window.history.replaceState({}, '', url.pathname + url.search);
+    } catch {
+      // ignore
+    }
+  };
 
   const handleSaveApiSettings = (newKey, newModel) => {
     setApiKey(newKey);
@@ -115,13 +182,15 @@ export default function App() {
     );
   };
 
-  // Convert uploaded document -> interactive worksheet
+  // Convert uploaded document -> interactive worksheet (with full RAG context & optional Listening audio)
   const handleGenerateWorksheet = async ({
     images,
     textContent,
     answerKeyImages,
     answerKeyText,
     sourcePreview,
+    ragContext = null,
+    audioAttachment = null,
   }) => {
     setIsProcessing(true);
     try {
@@ -132,13 +201,27 @@ export default function App() {
         textContent,
         answerKeyImages,
         answerKeyText,
+        ragContext,
       });
+
+      const compactRagContext = ragContext
+        ? {
+            totalPdfPages: ragContext.totalPdfPages || null,
+            detectedAnswerKeyPages: ragContext.detectedAnswerKeyPages || [],
+            passageContext: (ragContext.passageContext || '').slice(0, 14000),
+            answerKeyContext: (ragContext.answerKeyContext || '').slice(0, 16000),
+            fullText: (ragContext.fullText || '').slice(0, 26000),
+          }
+        : null;
 
       const newDoc = {
         id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         sourcePreview,
+        ragContext: compactRagContext,
+        ragVerified: false,
+        audioAttachment: audioAttachment || null,
         worksheet,
         userAnswers: {},
         hintLevels: {},
@@ -148,8 +231,15 @@ export default function App() {
 
       setDocuments((prev) => [newDoc, ...prev]);
       setActiveDocId(newDoc.id);
+      setLastQuickView('study');
       setActiveTab('study');
-      notify(`Đã tạo xong bài tập "${worksheet.title}"! Chúc bạn học vui ✨`, 'success');
+      const akPages = compactRagContext?.detectedAnswerKeyPages || [];
+      notify(
+        akPages.length > 0
+          ? `Đã tạo xong "${worksheet.title}" & tự tìm thấy trang đáp án (${akPages.slice(0, 4).join(', ')}) để đối chiếu RAG! ✨`
+          : `Đã tạo xong bài tập "${worksheet.title}"! Chúc bạn học vui ✨`,
+        'success'
+      );
     } catch (err) {
       notify(err.message || 'Có lỗi khi phân tích tài liệu.', 'error');
     } finally {
@@ -157,7 +247,7 @@ export default function App() {
     }
   };
 
-  // Load Demo Worksheet immediately (no API key needed)
+  // Load Demo Worksheet immediately (auto-upgrades older cached demo with Reading Passage + Key Vocabulary)
   const handleLoadDemo = () => {
     const existing = documents.find((d) => d.id === DEMO_WORKSHEET.id);
     if (!existing) {
@@ -167,10 +257,23 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
       setDocuments((prev) => [freshDemo, ...prev]);
+    } else if (!existing.worksheet?.reading_passage_text || !existing.worksheet?.word_bank?.length) {
+      setDocuments((prev) =>
+        prev.map((d) =>
+          d.id === DEMO_WORKSHEET.id
+            ? {
+                ...d,
+                worksheet: DEMO_WORKSHEET.worksheet,
+                updatedAt: new Date().toISOString(),
+              }
+            : d
+        )
+      );
     }
     setActiveDocId(DEMO_WORKSHEET.id);
+    setLastQuickView('study');
     setActiveTab('study');
-    notify('Đã mở Đề Mẫu tương tác! Thử điền ô trống, bấm gợi ý 3 nấc và chấm điểm ngay nhé ⭐', 'success');
+    notify('Đã mở Đề Mẫu tương tác! Thử bôi đen từ vựng trên bài đọc, điền ô trống và chấm điểm ngay nhé ⭐', 'success');
   };
 
   // Update active document progress in Saved Library
@@ -182,13 +285,19 @@ export default function App() {
 
   const handleOpenDocument = (docId) => {
     setActiveDocId(docId);
+    setLastQuickView('study');
     setActiveTab('study');
   };
 
   const handleDeleteDocument = (docId) => {
+    const target = documents.find((d) => d.id === docId);
+    if (target?.audioAttachment?.kind === 'idb' && target.audioAttachment.audioId) {
+      deleteAudioFileFromDB(target.audioAttachment.audioId).catch(() => {});
+    }
     setDocuments((prev) => prev.filter((d) => d.id !== docId));
     if (activeDocId === docId) {
       setActiveDocId(null);
+      setLastQuickView('upload');
       if (activeTab === 'study') setActiveTab('library');
     }
     notify('Đã xóa tài liệu khỏi tủ.', 'info');
@@ -278,6 +387,7 @@ export default function App() {
 
       setDocuments((prev) => [newDoc, ...prev]);
       setActiveDocId(newDoc.id);
+      setLastQuickView('study');
       setActiveTab('study');
       window.scrollTo({ top: 0, behavior: 'smooth' });
       notify(`Đã biến hóa xong đề mới: "${remixed.title}" ✨`, 'success');
@@ -288,29 +398,143 @@ export default function App() {
     }
   };
 
-  // Flashcard handlers
-  const handleAddFlashcard = (card) => {
-    setFlashcards((prev) => {
-      const exists = prev.some(
-        (c) => c.term.toLowerCase() === (card.term || '').toLowerCase()
-      );
-      if (exists) {
-        return prev.map((c) =>
-          c.term.toLowerCase() === card.term.toLowerCase() ? { ...c, ...card, id: c.id } : c
+  // Flashcard handlers (single source of truth via normalizeFlashcard: Daily Vocab + Project Decks + Highlight + Word Bank)
+  const handleAddFlashcard = useCallback(
+    (card) => {
+      const normalized = normalizeFlashcard(card, flashcardDecks);
+      if (!normalized) return;
+      setFlashcards((prev) => {
+        const normWord = normalized.word.toLowerCase();
+        const targetDeckId = normalized.deckId || DEFAULT_DECK_ID;
+        const existingIdx = prev.findIndex(
+          (c) =>
+            String(c.word || c.term || '').trim().toLowerCase() === normWord &&
+            (c.deckId || DEFAULT_DECK_ID) === targetDeckId
         );
-      }
-      return [card, ...prev];
-    });
-  };
+        if (existingIdx !== -1) {
+          const prevCard = prev[existingIdx];
+          const merged = normalizeFlashcard(
+            {
+              ...prevCard,
+              ...normalized,
+              // Preserve existing identity & SRS progress when re-saving the same word
+              id: prevCard.id,
+              status: prevCard.status,
+              srsLevel: prevCard.srsLevel,
+              nextReviewAt: prevCard.nextReviewAt,
+              lastReviewedAt: prevCard.lastReviewedAt,
+              createdAt: prevCard.createdAt,
+              created_at: prevCard.created_at,
+            },
+            flashcardDecks
+          );
+          return prev.map((c, idx) => (idx === existingIdx ? merged : c));
+        }
+        return [normalized, ...prev];
+      });
+    },
+    [flashcardDecks]
+  );
 
-  const handleUpdateFlashcardStatus = (cardId, status) => {
-    setFlashcards((prev) =>
-      prev.map((c) => (c.id === cardId ? { ...c, status } : c))
-    );
-    if (status === 'mastered') {
-      setStats((prev) => awardUserProgress(prev, 5, false));
-    }
-  };
+  const handleSaveVocabBatch = useCallback(
+    ({ newDeck, cards }) => {
+      const normalizedDeck = newDeck ? normalizeFlashcardDeck(newDeck) : null;
+      const nextDecks = normalizedDeck ? [normalizedDeck, ...flashcardDecks] : flashcardDecks;
+      if (normalizedDeck) {
+        setFlashcardDecks((prev) => [normalizedDeck, ...prev]);
+      }
+      if (Array.isArray(cards) && cards.length > 0) {
+        setFlashcards((prev) => {
+          const next = [...prev];
+          cards.forEach((rawCard) => {
+            const normalized = normalizeFlashcard(rawCard, nextDecks);
+            if (!normalized) return;
+            const normWord = normalized.word.toLowerCase();
+            const deckId = normalized.deckId || DEFAULT_DECK_ID;
+            const existingIdx = next.findIndex(
+              (c) =>
+                String(c.word || c.term || '').trim().toLowerCase() === normWord &&
+                (c.deckId || DEFAULT_DECK_ID) === deckId
+            );
+            if (existingIdx !== -1) {
+              const prevCard = next[existingIdx];
+              next[existingIdx] = normalizeFlashcard(
+                {
+                  ...prevCard,
+                  ...normalized,
+                  id: prevCard.id,
+                  status: prevCard.status,
+                  srsLevel: prevCard.srsLevel,
+                  nextReviewAt: prevCard.nextReviewAt,
+                  lastReviewedAt: prevCard.lastReviewedAt,
+                  createdAt: prevCard.createdAt,
+                  created_at: prevCard.created_at,
+                },
+                nextDecks
+              );
+            } else {
+              next.unshift(normalized);
+            }
+          });
+          return next;
+        });
+      }
+    },
+    [flashcardDecks]
+  );
+
+  const handleCreateDeck = useCallback(
+    (name) => {
+      const deck = normalizeFlashcardDeck({
+        id: `deck_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        name: name.trim(),
+        createdAt: new Date().toISOString(),
+      });
+      if (!deck) return null;
+      setFlashcardDecks((prev) => [deck, ...prev]);
+      notify(`Đã tạo Bộ thẻ mới "${deck.name}"! 📁`, 'success');
+      return deck;
+    },
+    [notify]
+  );
+
+  const handleRenameDeck = useCallback(
+    (deckId, newName) => {
+      const cleanName = String(newName || '').trim();
+      if (!cleanName) return;
+      setFlashcardDecks((prev) =>
+        prev.map((d) => (d.id === deckId ? { ...d, name: cleanName } : d))
+      );
+      setFlashcards((prev) =>
+        prev.map((c) =>
+          c.deckId === deckId ? { ...c, deckName: cleanName, deck_name: cleanName } : c
+        )
+      );
+      notify(`Đã đổi tên bộ thẻ thành "${cleanName}".`, 'success');
+    },
+    [notify]
+  );
+
+  const handleDeleteDeck = useCallback(
+    (deckId) => {
+      setFlashcardDecks((prev) => prev.filter((d) => d.id !== deckId));
+      setFlashcards((prev) => prev.filter((c) => c.deckId !== deckId));
+      notify('Đã xóa Bộ thẻ và các thẻ bên trong.', 'info');
+    },
+    [notify]
+  );
+
+  const handleUpdateFlashcard = useCallback(
+    (cardId, patch) => {
+      setFlashcards((prev) =>
+        prev.map((c) => {
+          if (c.id !== cardId) return c;
+          return normalizeFlashcard({ ...c, ...patch, id: c.id }, flashcardDecks) || c;
+        })
+      );
+    },
+    [flashcardDecks]
+  );
 
   const handleDeleteFlashcard = (cardId) => {
     setFlashcards((prev) => prev.filter((c) => c.id !== cardId));
@@ -342,44 +566,80 @@ export default function App() {
     notify('Đã dọn sạch các câu đã chinh phục!', 'success');
   };
 
-  const navItems = [
-    {
-      id: 'upload',
-      label: 'Tạo bài học mới',
-      icon: PlusCircle,
-    },
-    ...(activeDocument
-      ? [
-          {
-            id: 'study',
-            label: 'Bài đang làm',
-            icon: BookOpenCheck,
-            highlight: true,
-          },
-        ]
-      : []),
-    {
-      id: 'library',
-      label: 'Tủ tài liệu',
-      icon: FolderOpen,
-      badge: documents.length > 0 ? documents.length : null,
-      badgeStyle: 'bg-[#FFF3CC] text-[#8F6500]',
-    },
-    {
-      id: 'mistakes',
-      label: 'Sổ tay lỗi sai',
-      icon: BookX,
-      badge: unresolvedMistakeCount > 0 ? unresolvedMistakeCount : null,
-      badgeStyle: 'bg-[#FF8B94] text-white',
-    },
-    {
-      id: 'flashcards',
-      label: 'Thẻ ghi nhớ',
-      icon: Layers,
-      badge: flashcards.length > 0 ? flashcards.length : null,
-      badgeStyle: 'bg-[#FADADD] text-[#5C4033]',
-    },
-  ];
+  // Exactly 5 independent main tabs: 1. Làm bài nhanh | 2. Học theo lộ trình | 3. Tủ tài liệu | 4. Sổ tay lỗi sai | 5. Thẻ ghi nhớ
+  const navItems = isStudentMode
+    ? [
+        {
+          id: 'study',
+          label: 'Làm bài nhanh',
+          icon: BookOpenCheck,
+          highlight: true,
+        },
+        {
+          id: 'mistakes',
+          label: 'Sổ tay lỗi sai',
+          icon: BookX,
+          badge: unresolvedMistakeCount > 0 ? unresolvedMistakeCount : null,
+          badgeStyle: 'bg-[#FF8B94] text-white',
+        },
+        {
+          id: 'flashcards',
+          label: 'Thẻ ghi nhớ',
+          icon: Layers,
+          badge: flashcards.length > 0 ? flashcards.length : null,
+          badgeStyle: 'bg-[#FADADD] text-[#5C4033]',
+        },
+      ]
+    : [
+        {
+          id: 'quick',
+          label: 'Làm bài nhanh',
+          icon: BookOpenCheck,
+          highlight: Boolean(activeDocument),
+        },
+        {
+          id: 'roadmap',
+          label: 'Học theo lộ trình',
+          icon: Map,
+        },
+        {
+          id: 'library',
+          label: 'Tủ tài liệu',
+          icon: FolderOpen,
+          badge: documents.length > 0 ? documents.length : null,
+          badgeStyle: 'bg-[#FFF3CC] text-[#8F6500]',
+        },
+        {
+          id: 'mistakes',
+          label: 'Sổ tay lỗi sai',
+          icon: BookX,
+          badge: unresolvedMistakeCount > 0 ? unresolvedMistakeCount : null,
+          badgeStyle: 'bg-[#FF8B94] text-white',
+        },
+        {
+          id: 'flashcards',
+          label: 'Thẻ ghi nhớ',
+          icon: Layers,
+          badge: flashcards.length > 0 ? flashcards.length : null,
+          badgeStyle: 'bg-[#FADADD] text-[#5C4033]',
+        },
+      ];
+
+  const isNavItemActive = (itemId) =>
+    itemId === 'quick' ? activeTab === 'upload' || activeTab === 'study' : activeTab === itemId;
+
+  const handleSelectNavItem = (itemId) => {
+    if (itemId === 'quick') {
+      if (activeTab === 'upload' || activeTab === 'study') return;
+      if (activeDocument && lastQuickView === 'study') {
+        setActiveTab('study');
+      } else {
+        setActiveTab('upload');
+      }
+      return;
+    }
+    setActiveTab(itemId);
+  };
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -389,7 +649,10 @@ export default function App() {
           {/* Brand Logo */}
           <button
             type="button"
-            onClick={() => setActiveTab('upload')}
+            onClick={() => {
+              if (!isStudentMode) setLastQuickView('upload');
+              setActiveTab(isStudentMode ? 'study' : 'upload');
+            }}
             className="flex items-center gap-2 shrink-0 group text-left"
           >
             <MavisMascot
@@ -411,12 +674,12 @@ export default function App() {
           <nav className="hidden lg:flex items-center gap-1.5 bg-[#FFF8E3] p-1.5 rounded-2xl border border-[#EFE2D2]">
             {navItems.map((item) => {
               const Icon = item.icon;
-              const isActive = activeTab === item.id;
+              const isActive = isNavItemActive(item.id);
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setActiveTab(item.id)}
+                  onClick={() => handleSelectNavItem(item.id)}
                   className={`px-3.5 py-2 rounded-xl text-xs xl:text-sm font-extrabold transition-all flex items-center gap-1.5 ${
                     isActive
                       ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
@@ -441,8 +704,19 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Controls: Streak, XP, API Key Settings */}
+          {/* Right Controls: Streak, XP, Settings */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {isStudentMode && (
+              <button
+                type="button"
+                onClick={handleExitStudentMode}
+                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border-2 border-[#EFE2D2] bg-[#FFF8E3] hover:bg-[#FADADD]/60 text-xs font-extrabold text-[#5C4033] transition-colors"
+                title="Rời chế độ bài được chia sẻ để tạo bài tập của riêng bạn"
+              >
+                <PlusCircle className="w-3.5 h-3.5" />
+                Tạo đề mới
+              </button>
+            )}
             <div
               title="Chuỗi ngày học liên tiếp (Daily Streak)"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF0F1] border border-[#FFD4D8] text-xs font-black text-[#C4454F]"
@@ -475,12 +749,12 @@ export default function App() {
         <div className="lg:hidden border-t border-[#F2E8DC] px-3 py-2 flex items-center gap-1.5 overflow-x-auto bg-[#FFFDF5]">
           {navItems.map((item) => {
             const Icon = item.icon;
-            const isActive = activeTab === item.id;
+            const isActive = isNavItemActive(item.id);
             return (
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setActiveTab(item.id)}
+                onClick={() => handleSelectNavItem(item.id)}
                 className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all ${
                   isActive
                     ? 'bg-[#5C4033] text-[#FFFDF5]'
@@ -504,13 +778,38 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Content */}
-      <main className="flex-1 pt-2">
-        {activeTab === 'upload' && (
+      {/* Main Content (Global highlight-to-flashcard enabled across exercises, passages, explanations, roadmap & mistakes) */}
+      <main ref={mainContentRef} className="flex-1 pt-2">
+        <HighlightTooltip
+          containerRef={mainContentRef}
+          apiKey={apiKey}
+          model={model}
+          worksheetTitle={
+            activeTab === 'study'
+              ? activeDocument?.worksheet?.title
+              : activeTab === 'roadmap'
+                ? activeRoadmapDoc?.worksheet?.title || 'Học theo lộ trình'
+                : activeTab === 'mistakes'
+                  ? 'Sổ tay lỗi sai'
+                  : 'MavisStudy'
+          }
+          flashcards={flashcards}
+          activeTab={activeTab}
+          onSaveFlashcard={handleAddFlashcard}
+          onUpdateFlashcard={handleUpdateFlashcard}
+          onNotify={notify}
+        />
+        {(activeTab === 'upload' || (activeTab === 'study' && !activeDocument)) && !isStudentMode && (
           <UploadZone
             hasApiKey={isAiReady}
             serverKeyConfigured={serverKeyConfigured}
             hasUserApiKey={Boolean(apiKey)}
+            activeDocument={activeDocument}
+            onResumeActiveDocument={() => {
+              if (!activeDocument) return;
+              setLastQuickView('study');
+              setActiveTab('study');
+            }}
             onOpenApiKeyModal={() => setShowApiModal(true)}
             onGenerateWorksheet={handleGenerateWorksheet}
             onLoadDemo={handleLoadDemo}
@@ -525,13 +824,38 @@ export default function App() {
             apiKey={apiKey}
             isAiReady={isAiReady}
             model={model}
+            flashcards={flashcards}
+            flashcardDecks={flashcardDecks}
+            isStudentMode={isStudentMode}
             onUpdateDocument={handleUpdateDocument}
             onExerciseGraded={handleExerciseGraded}
             onSaveFlashcard={handleAddFlashcard}
+            onSaveVocabBatch={handleSaveVocabBatch}
             onGenerateRemix={handleGenerateRemix}
             isRemixing={isRemixing}
-            onBackToUpload={() => setActiveTab('upload')}
+            onBackToUpload={() => {
+              setLastQuickView('upload');
+              setActiveTab('upload');
+            }}
             onOpenApiKeyModal={() => setShowApiModal(true)}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'roadmap' && !isStudentMode && (
+          <StudyRoadmap
+            apiKey={apiKey}
+            model={model}
+            isAiReady={isAiReady}
+            flashcards={flashcards}
+            flashcardDecks={flashcardDecks}
+            mistakes={mistakes}
+            onMarkMistakeMastered={handleMarkMistakeMastered}
+            onExerciseGraded={handleExerciseGraded}
+            onSaveFlashcard={handleAddFlashcard}
+            onSaveVocabBatch={handleSaveVocabBatch}
+            onOpenApiKeyModal={() => setShowApiModal(true)}
+            onActiveRoadmapDocChange={setActiveRoadmapDoc}
             onNotify={notify}
           />
         )}
@@ -542,7 +866,10 @@ export default function App() {
             activeDocId={activeDocId}
             onOpenDocument={handleOpenDocument}
             onDeleteDocument={handleDeleteDocument}
-            onCreateNew={() => setActiveTab('upload')}
+            onCreateNew={() => {
+              setLastQuickView('upload');
+              setActiveTab('upload');
+            }}
             onLoadDemo={handleLoadDemo}
           />
         )}
@@ -561,9 +888,14 @@ export default function App() {
         {activeTab === 'flashcards' && (
           <FlashcardDeck
             flashcards={flashcards}
+            flashcardDecks={flashcardDecks}
             onAddFlashcard={handleAddFlashcard}
-            onUpdateStatus={handleUpdateFlashcardStatus}
+            onUpdateFlashcard={handleUpdateFlashcard}
             onDeleteFlashcard={handleDeleteFlashcard}
+            onCreateDeck={handleCreateDeck}
+            onRenameDeck={handleRenameDeck}
+            onDeleteDeck={handleDeleteDeck}
+            onAwardXp={(xp) => setStats((prev) => awardUserProgress(prev, xp, false))}
             onNotify={notify}
           />
         )}
@@ -607,7 +939,13 @@ export default function App() {
         apiKey={apiKey}
         isAiReady={isAiReady}
         model={model}
-        activeDocument={activeTab === 'study' ? activeDocument : null}
+        activeDocument={
+          activeTab === 'study'
+            ? activeDocument
+            : activeTab === 'roadmap'
+              ? activeRoadmapDoc
+              : null
+        }
         onOpenApiKeyModal={() => setShowApiModal(true)}
       />
 

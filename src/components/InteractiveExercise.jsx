@@ -20,10 +20,51 @@ import {
   BookOpen,
   ArrowLeft,
   Keyboard,
+  Check,
+  UserRound,
+  Languages,
+  ShieldCheck,
+  BookMarked,
+  Image as ImageIcon,
+  Volume2,
+  Plus,
+  BookmarkCheck,
+  BookmarkPlus,
+  Headphones,
 } from 'lucide-react';
-import HighlightTooltip from './HighlightTooltip';
 import MavisMascot from './MavisMascot';
-import { gradeTranslationWithAI } from '../services/geminiService';
+import ListeningAudioPlayer from './ListeningAudioPlayer';
+import SaveVocabModal from './SaveVocabModal';
+import { gradeTranslationWithAI, verifyAndExplainWithRag } from '../services/geminiService';
+import { buildSharedQuizUrl, copyTextToClipboard } from '../utils/shareLink';
+import { speakVocabulary } from '../utils/vocabAudio';
+import { ACCEPTED_AUDIO_EXTENSIONS, isSupportedAudioFile } from '../utils/audioHelper';
+import {
+  saveAudioFileToDB,
+  deleteAudioFileFromDB,
+  formatFileSize,
+} from '../utils/indexedDbHelper';
+
+/**
+ * Safely renders **bold** markdown fragments as highlighted pastel spans
+ * (used in context_en and passage_translation_vi).
+ */
+function renderRichBoldText(text) {
+  if (!text) return null;
+  const segments = String(text).split(/(\*\*[^*]+\*\*)/g);
+  return segments.map((seg, idx) => {
+    const match = /^\*\*([^*]+)\*\*$/.exec(seg);
+    if (!match) return <React.Fragment key={idx}>{seg}</React.Fragment>;
+    return (
+      <strong
+        key={idx}
+        className="font-black text-[#5C4033] bg-[#FFE28A]/80 px-1.5 py-0.5 rounded-md border border-[#F2D57E]/90 mx-0.5"
+      >
+        {match[1]}
+      </strong>
+    );
+  });
+}
 
 function normalizeAnswer(str) {
   return String(str || '')
@@ -132,9 +173,13 @@ export default function InteractiveExercise({
   apiKey,
   isAiReady,
   model,
+  flashcards = [],
+  flashcardDecks = [],
+  isStudentMode = false,
   onUpdateDocument,
   onExerciseGraded,
   onSaveFlashcard,
+  onSaveVocabBatch,
   onGenerateRemix,
   isRemixing,
   onBackToUpload,
@@ -143,13 +188,19 @@ export default function InteractiveExercise({
 }) {
   const worksheet = documentRecord?.worksheet;
   const sourcePreview = documentRecord?.sourcePreview;
+  const readingPassageText = (worksheet?.reading_passage_text || '').trim();
+  const keyVocabulary = Array.isArray(worksheet?.key_vocabulary) ? worksheet.key_vocabulary : [];
+  const hasOriginalImages = Boolean(sourcePreview?.images && sourcePreview.images.length > 0);
+  const hasReadableText = Boolean(readingPassageText || (sourcePreview?.text || '').trim());
   const hasSourcePreview = Boolean(
-    sourcePreview &&
-      ((sourcePreview.images && sourcePreview.images.length > 0) ||
-        (sourcePreview.text && sourcePreview.text.trim().length > 0))
+    hasOriginalImages || hasReadableText || keyVocabulary.length > 0
   );
 
   const [showSourcePanel, setShowSourcePanel] = useState(hasSourcePreview);
+  const [leftPanelTab, setLeftPanelTab] = useState(() =>
+    hasReadableText || keyVocabulary.length > 0 ? 'reading' : 'original'
+  ); // 'reading' | 'original'
+  const [readingFontSize, setReadingFontSize] = useState(16); // 14..20px
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [imageZoom, setImageZoom] = useState(100);
 
@@ -157,14 +208,25 @@ export default function InteractiveExercise({
   const [hintLevels, setHintLevels] = useState(documentRecord?.hintLevels || {});
   const [assistedItems, setAssistedItems] = useState(documentRecord?.assistedItems || {});
   const [gradedResult, setGradedResult] = useState(documentRecord?.gradedResult || null);
+  const [studentName, setStudentName] = useState(documentRecord?.studentName || '');
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   const [openHintItemId, setOpenHintItemId] = useState(null);
   const [openExplanations, setOpenExplanations] = useState({});
   const [activeMcItemId, setActiveMcItemId] = useState(null);
+  const [focusedBlankId, setFocusedBlankId] = useState(null);
+  const [showSaveVocabModal, setShowSaveVocabModal] = useState(false);
+  const [dismissVocabBanner, setDismissVocabBanner] = useState(false);
+  const [isAiReadOpen, setIsAiReadOpen] = useState(false);
+  const [isDraggingAudio, setIsDraggingAudio] = useState(false);
+  const [savingQuickAudio, setSavingQuickAudio] = useState(false);
   const [isGrading, setIsGrading] = useState(false);
+  const [gradingStatusText, setGradingStatusText] = useState('');
   const [remixTheme, setRemixTheme] = useState('detective');
 
   const canvasRef = useRef(null);
+  const quickAudioInputRef = useRef(null);
+  const dragDepthRef = useRef(0);
 
   // Sync local state when switching between documents in SavedLibrary
   useEffect(() => {
@@ -172,16 +234,28 @@ export default function InteractiveExercise({
     setHintLevels(documentRecord?.hintLevels || {});
     setAssistedItems(documentRecord?.assistedItems || {});
     setGradedResult(documentRecord?.gradedResult || null);
+    setStudentName(documentRecord?.studentName || '');
+    setCopiedShareLink(false);
     setOpenHintItemId(null);
     setOpenExplanations({});
+    setFocusedBlankId(null);
+    setShowSaveVocabModal(false);
+    setDismissVocabBanner(false);
+    setIsAiReadOpen(false);
+    setIsDraggingAudio(false);
+    dragDepthRef.current = 0;
     setActiveImageIdx(0);
     setImageZoom(100);
-    const hasSrc = Boolean(
-      documentRecord?.sourcePreview &&
-        ((documentRecord.sourcePreview.images && documentRecord.sourcePreview.images.length > 0) ||
-          (documentRecord.sourcePreview.text && documentRecord.sourcePreview.text.trim().length > 0))
+    const nextHasReading = Boolean(
+      (documentRecord?.worksheet?.reading_passage_text || '').trim() ||
+        (documentRecord?.sourcePreview?.text || '').trim() ||
+        (documentRecord?.worksheet?.key_vocabulary || []).length > 0
     );
-    setShowSourcePanel(hasSrc);
+    const nextHasImages = Boolean(
+      documentRecord?.sourcePreview?.images && documentRecord.sourcePreview.images.length > 0
+    );
+    setShowSourcePanel(nextHasReading || nextHasImages);
+    setLeftPanelTab(nextHasReading ? 'reading' : 'original');
   }, [documentRecord?.id]);
 
   // All flattened items for progress & keyboard shortcut lookup
@@ -316,12 +390,65 @@ export default function InteractiveExercise({
     setOpenExplanations((prev) => ({ ...prev, [itemId]: !prev[itemId] }));
   };
 
-  // Submit & Auto-Grade
+  // Submit & Auto-Grade (with RAG Answer Key + Passage Cross-Check when available)
   const handleGradeExercise = async () => {
     if (!allItems.length) return;
     setIsGrading(true);
+    setGradingStatusText('Mavis đang chấm điểm...');
 
     try {
+      let effectiveWorksheet = worksheet;
+      let ragVerifiedNow = Boolean(documentRecord?.ragVerified);
+      let verifiedWithKey = Boolean(documentRecord?.verifiedWithAnswerKey);
+
+      const hasRagContext = Boolean(
+        documentRecord?.ragContext &&
+          (documentRecord.ragContext.fullText ||
+            documentRecord.ragContext.answerKeyContext ||
+            documentRecord.ragContext.passageContext)
+      );
+      const missingDeepFields = allItems.some(
+        (it) => !it.context_en || !it.context_vi || !it.analysis
+      );
+      const missingPassageTranslation = (worksheet.sections || []).some(
+        (sec) => sec.passage_or_content?.trim() && !sec.passage_translation_vi?.trim()
+      );
+
+      // Cross-verify against full PDF/Word RAG context (Original Passage + Answer Key) before scoring
+      if (isAiReady && !ragVerifiedNow && (hasRagContext || missingDeepFields || missingPassageTranslation)) {
+        setGradingStatusText(
+          hasRagContext
+            ? 'Đang đối chiếu đáp án & ngữ cảnh gốc từ PDF (RAG)...'
+            : 'Đang tạo giải thích chuyên sâu & bản dịch đoạn văn...'
+        );
+        try {
+          const ragCheck = await verifyAndExplainWithRag({
+            apiKey,
+            model,
+            worksheet,
+            ragContext: documentRecord?.ragContext || null,
+          });
+          if (ragCheck?.worksheet) {
+            effectiveWorksheet = ragCheck.worksheet;
+            ragVerifiedNow = true;
+            verifiedWithKey = Boolean(ragCheck.verifiedWithAnswerKey);
+          }
+        } catch (ragErr) {
+          console.warn('[InteractiveExercise] RAG cross-check skipped gracefully:', ragErr);
+        }
+      }
+
+      setGradingStatusText('Đang tổng hợp điểm số...');
+
+      const effectiveItems = (effectiveWorksheet.sections || []).flatMap((sec) =>
+        (sec.items || []).map((item) => ({
+          ...item,
+          section_id: sec.section_id,
+          exercise_type: sec.exercise_type,
+          section_instruction: sec.instruction,
+        }))
+      );
+
       const itemResults = {};
       const wrongItemsToLog = [];
       let correctCount = 0;
@@ -329,7 +456,7 @@ export default function InteractiveExercise({
       // Run objective grading immediately, collect translation items for AI semantic grading
       const translationTasks = [];
 
-      for (const item of allItems) {
+      for (const item of effectiveItems) {
         const userAns = String(userAnswers[item.item_id] || '').trim();
         const isAssisted = Boolean(assistedItems[item.item_id]);
 
@@ -356,7 +483,7 @@ export default function InteractiveExercise({
         }
       }
 
-      // Grade translation items in parallel
+      // Grade translation items in parallel (grounded with RAG context)
       if (translationTasks.length > 0) {
         await Promise.all(
           translationTasks.map(async ({ item, userAns, isAssisted }) => {
@@ -370,7 +497,8 @@ export default function InteractiveExercise({
                   referenceAnswer: item.correct_answer,
                   acceptableVariants: item.acceptable_variants,
                   userAnswer: userAns,
-                  subject: worksheet.subject,
+                  subject: effectiveWorksheet.subject,
+                  ragContext: documentRecord?.ragContext || null,
                 });
               } catch {
                 evalData = evaluateTranslationLocally(userAns, item);
@@ -400,7 +528,7 @@ export default function InteractiveExercise({
         );
       }
 
-      const totalCount = allItems.length;
+      const totalCount = effectiveItems.length;
       const percent = totalCount > 0 ? Math.round((correctCount / totalCount) * 100) : 0;
       const assistedCount = Object.values(assistedItems).filter(Boolean).length;
 
@@ -415,6 +543,7 @@ export default function InteractiveExercise({
         percent,
         assistedCount,
         xpEarned,
+        verifiedWithAnswerKey: verifiedWithKey,
         gradedAt: new Date().toISOString(),
         items: itemResults,
       };
@@ -422,14 +551,25 @@ export default function InteractiveExercise({
       setGradedResult(finalResult);
       setOpenHintItemId(null);
 
-      // Auto-expand explanations for wrong items
+      // Auto-expand all fill_in_blanks items (and any wrong items) so rich breakdown displays right away
       const autoOpenExp = {};
-      wrongItemsToLog.forEach(({ item }) => {
-        autoOpenExp[item.item_id] = true;
+      effectiveItems.forEach((item) => {
+        if (item.exercise_type === 'fill_in_blanks' || !itemResults[item.item_id]?.isCorrect) {
+          autoOpenExp[item.item_id] = true;
+        }
       });
       setOpenExplanations(autoOpenExp);
 
-      persistProgress(userAnswers, hintLevels, assistedItems, finalResult);
+      onUpdateDocument?.(documentRecord.id, {
+        worksheet: effectiveWorksheet,
+        ragVerified: ragVerifiedNow,
+        verifiedWithAnswerKey: verifiedWithKey,
+        userAnswers,
+        hintLevels,
+        assistedItems,
+        gradedResult: finalResult,
+        updatedAt: new Date().toISOString(),
+      });
 
       if (percent >= 80) {
         fireCelebrationConfetti();
@@ -437,14 +577,15 @@ export default function InteractiveExercise({
 
       onExerciseGraded?.({
         documentId: documentRecord.id,
-        worksheetTitle: worksheet.title,
-        subject: worksheet.subject,
+        worksheetTitle: effectiveWorksheet.title,
+        subject: effectiveWorksheet.subject,
         result: finalResult,
         wrongItems: wrongItemsToLog,
         xpEarned,
       });
     } finally {
       setIsGrading(false);
+      setGradingStatusText('');
     }
   };
 
@@ -459,11 +600,273 @@ export default function InteractiveExercise({
     onNotify?.('Đã làm mới bài tập! Chúc bạn chinh phục 100% nhé ✨', 'info');
   };
 
+  const handleStudentNameChange = (value) => {
+    setStudentName(value);
+    onUpdateDocument?.(documentRecord.id, {
+      studentName: value,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleShareQuiz = async () => {
+    try {
+      const shareUrl = buildSharedQuizUrl(worksheet);
+      const ok = await copyTextToClipboard(shareUrl);
+      if (ok) {
+        setCopiedShareLink(true);
+        onNotify?.('Đã copy link bài tập!', 'success');
+        window.setTimeout(() => setCopiedShareLink(false), 2600);
+      } else {
+        window.prompt('Sao chép đường link bài tập bên dưới gửi cho học sinh:', shareUrl);
+        onNotify?.('Đã tạo link bài tập!', 'info');
+      }
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể tạo link chia sẻ bài tập lúc này.', 'error');
+    }
+  };
+
+  const savedTermsSet = useMemo(
+    () => new Set((flashcards || []).map((c) => String(c.word || c.term || '').trim().toLowerCase())),
+    [flashcards]
+  );
+
+  const handleSaveKeyVocabItem = (vocabItem) => {
+    if (!vocabItem?.term) return;
+    const nowIso = new Date().toISOString();
+    const meaningVi = vocabItem.meaning_vi || 'Từ vựng trọng tâm';
+    onSaveFlashcard?.({
+      id: `fc_kv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      word: vocabItem.term,
+      term: vocabItem.term,
+      phonetic: vocabItem.phonetic || '',
+      partOfSpeech: vocabItem.part_of_speech || '',
+      meaning_vi: meaningVi,
+      meaning: meaningVi,
+      explanation: vocabItem.example_vi
+        ? `Từ trọng tâm trong bài "${worksheet?.title || ''}".`
+        : 'Từ vựng trọng tâm trích xuất từ bài đọc.',
+      example: vocabItem.example_sentence || '',
+      exampleVi: vocabItem.example_vi || '',
+      sourceTitle: worksheet?.title || 'Bài đọc MavisStudy',
+      deckId: 'daily',
+      deckName: 'Từ vựng học hàng ngày',
+      deck_name: 'Từ vựng học hàng ngày',
+      status: 'learning',
+      srsLevel: 0,
+      nextReviewAt: nowIso,
+      createdAt: nowIso,
+      created_at: nowIso,
+    });
+    onNotify?.(`Đã lưu từ "${vocabItem.term}" vào Thẻ ghi nhớ!`, 'success');
+  };
+
+  const handleSaveAllKeyVocab = () => {
+    if (!keyVocabulary.length) return;
+    let addedCount = 0;
+    const nowIso = new Date().toISOString();
+    keyVocabulary.forEach((v, idx) => {
+      if (!savedTermsSet.has(v.term.trim().toLowerCase())) {
+        addedCount++;
+      }
+      const meaningVi = v.meaning_vi || 'Từ vựng trọng tâm';
+      onSaveFlashcard?.({
+        id: `fc_kv_all_${Date.now()}_${idx}`,
+        word: v.term,
+        term: v.term,
+        phonetic: v.phonetic || '',
+        partOfSpeech: v.part_of_speech || '',
+        meaning_vi: meaningVi,
+        meaning: meaningVi,
+        explanation: `Từ trọng tâm trong bài "${worksheet?.title || ''}".`,
+        example: v.example_sentence || '',
+        exampleVi: v.example_vi || '',
+        sourceTitle: worksheet?.title || 'Bài đọc MavisStudy',
+        deckId: 'daily',
+        deckName: 'Từ vựng học hàng ngày',
+        deck_name: 'Từ vựng học hàng ngày',
+        status: 'learning',
+        srsLevel: 0,
+        nextReviewAt: nowIso,
+        createdAt: nowIso,
+        created_at: nowIso,
+      });
+    });
+    onNotify?.(
+      addedCount > 0
+        ? `Đã lưu tất cả ${keyVocabulary.length} từ vựng trọng tâm vào Flashcard! ⭐`
+        : 'Tất cả từ vựng trọng tâm này đều đã có trong Flashcard của bạn!',
+      'success'
+    );
+  };
+
   const answeredCount = allItems.filter(
     (it) => String(userAnswers[it.item_id] || '').trim().length > 0
   ).length;
   const progressPercent =
     allItems.length > 0 ? Math.round((answeredCount / allItems.length) * 100) : 0;
+
+  const handleAttachAudioToDoc = (audioObj) => {
+    const oldAudio = documentRecord?.audioAttachment;
+    if (
+      oldAudio?.kind === 'idb' &&
+      oldAudio.audioId &&
+      oldAudio.audioId !== audioObj?.audioId
+    ) {
+      deleteAudioFileFromDB(oldAudio.audioId).catch(() => {});
+    }
+    onUpdateDocument?.(documentRecord.id, {
+      audioAttachment: audioObj,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  const handleRemoveAudioFromDoc = () => {
+    const oldAudio = documentRecord?.audioAttachment;
+    if (oldAudio?.kind === 'idb' && oldAudio.audioId) {
+      deleteAudioFileFromDB(oldAudio.audioId).catch(() => {});
+    }
+    onUpdateDocument?.(documentRecord.id, {
+      audioAttachment: null,
+      updatedAt: new Date().toISOString(),
+    });
+    onNotify?.('Đã gỡ file nghe khỏi bài tập.', 'info');
+  };
+
+  const hasLocalAudio = Boolean(
+    documentRecord?.audioAttachment &&
+      documentRecord.audioAttachment.sourceType !== 'gdrive' &&
+      documentRecord.audioAttachment.sourceType !== 'youtube'
+  );
+
+  // Readable text for "🎙️ AI Đọc bài" (prefers full Reading Passage, falls back to section passages / questions)
+  const aiReadText = useMemo(() => {
+    if (!worksheet) return '';
+    if (readingPassageText) return readingPassageText;
+    const sectionPassages = (worksheet.sections || [])
+      .map((s) => String(s.passage_or_content || '').trim())
+      .filter(Boolean)
+      .join('\n\n');
+    if (sectionPassages) return sectionPassages;
+    const questionLines = (worksheet.sections || [])
+      .flatMap((s) => (s.items || []).map((it) => String(it.question_text || '').trim()))
+      .filter(Boolean)
+      .join('. ');
+    return questionLines || (sourcePreview?.text || '').trim();
+  }, [worksheet, readingPassageText, sourcePreview?.text]);
+
+  const handleUploadOrDropAudioFile = async (file) => {
+    if (!file) return;
+    if (!isSupportedAudioFile(file)) {
+      onNotify?.('Vui lòng chọn hoặc kéo thả file âm thanh định dạng MP3, M4A hoặc WAV nhé!', 'error');
+      return;
+    }
+    setSavingQuickAudio(true);
+    try {
+      const audioId = documentRecord?.id
+        ? `lesson_audio_${documentRecord.id}`
+        : `audio_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const saved = await saveAudioFileToDB(audioId, file, file.name);
+      handleAttachAudioToDoc({
+        kind: 'idb',
+        sourceType: 'local',
+        audioId: saved.audioId,
+        fileName: saved.fileName,
+        fileSize: saved.fileSize,
+        updatedAt: Date.now(),
+      });
+      setIsAiReadOpen(false);
+      onNotify?.(
+        `Đã gắn file nghe "${saved.fileName}" (${formatFileSize(saved.fileSize)}) vào bài học này! 🎧`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể lưu file âm thanh vào IndexedDB.', 'error');
+    } finally {
+      setSavingQuickAudio(false);
+    }
+  };
+
+  const handleWorkspaceDragEnter = (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDraggingAudio(true);
+  };
+
+  const handleWorkspaceDragOver = (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleWorkspaceDragLeave = (e) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsDraggingAudio(false);
+    }
+  };
+
+  const handleWorkspaceDrop = (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDraggingAudio(false);
+    const droppedAudio = Array.from(e.dataTransfer.files).find(isSupportedAudioFile);
+    if (droppedAudio) {
+      handleUploadOrDropAudioFile(droppedAudio);
+    } else {
+      onNotify?.('Chỉ hỗ trợ kéo thả file âm thanh (.mp3, .m4a, .wav) trực tiếp vào bài làm nhé!', 'info');
+    }
+  };
+
+  // Collect all unique detected vocabulary candidates from Word Bank + Key Vocabulary for the save banner & modal
+  const detectedVocabCandidates = useMemo(() => {
+    if (!worksheet) return [];
+    const list = [];
+    const seen = new Set();
+
+    const keyVocabByLower = new Map(
+      (worksheet.key_vocabulary || []).map((v) => [
+        String(v.term || '').trim().toLowerCase(),
+        v,
+      ])
+    );
+
+    const allWordBankTerms = [
+      ...(worksheet.word_bank || []),
+      ...(worksheet.sections || []).flatMap((s) => s.word_bank || []),
+    ];
+
+    for (const rawTerm of allWordBankTerms) {
+      const term = String(rawTerm || '').trim();
+      if (!term) continue;
+      const key = term.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        term,
+        source: 'word_bank',
+        preset: keyVocabByLower.get(key) || null,
+      });
+    }
+
+    for (const kv of worksheet.key_vocabulary || []) {
+      const term = String(kv.term || '').trim();
+      if (!term) continue;
+      const key = term.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      list.push({
+        term,
+        source: 'key_vocabulary',
+        preset: kv,
+      });
+    }
+
+    return list;
+  }, [worksheet]);
 
   if (!worksheet) return null;
 
@@ -534,50 +937,157 @@ export default function InteractiveExercise({
     );
   };
 
-  // Render expandable "Tại sao lại thế?" box
-  const renderExplanationBox = (item, idxLabel) => {
-    const res = gradedResult?.items?.[item.item_id];
-    if (!res) return null;
-    const isOpen = Boolean(openExplanations[item.item_id]);
+  // Render upgraded structured explanation card (context_en + context_vi + analysis)
+  const renderStructuredExplanationCard = (item, badgeTitle, res) => {
+    const contextEn = item.context_en || '';
+    const contextVi = item.context_vi || '';
+    const analysis = item.analysis || item.explanation_vi || '';
 
     return (
-      <div className="mt-2">
-        <button
-          type="button"
-          onClick={() => toggleExplanation(item.item_id)}
-          className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#7D5D4E] hover:text-[#5C4033] bg-[#FFF8E3] hover:bg-[#FFF0C2] px-3 py-1.5 rounded-xl border border-[#EFE0B9] transition-colors"
-        >
-          <HelpCircle className="w-3.5 h-3.5 text-[#D9A526]" />
-          {idxLabel ? `Câu ${idxLabel}: ` : ''}Tại sao lại thế?
-          {isOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-        </button>
-
-        {isOpen && (
-          <div className="mt-2 p-3.5 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] text-xs sm:text-sm text-[#5C4033] leading-relaxed animate-pop-in">
-            <div className="flex flex-wrap items-center gap-2 mb-1.5">
-              <span className="font-extrabold text-[#265C46] bg-[#D4F5E6] px-2.5 py-0.5 rounded-lg">
-                Đáp án chuẩn: {item.correct_answer}
+      <div
+        key={`exp_card_${item.item_id}`}
+        className="rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] p-4 space-y-2.5 shadow-sm animate-pop-in"
+      >
+        {/* Top Metadata Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-1 text-xs font-black px-2.5 py-0.5 rounded-full ${
+                res?.isCorrect
+                  ? 'bg-[#D4F5E6] text-[#265C46]'
+                  : 'bg-[#FFD9DC] text-[#B93440]'
+              }`}
+            >
+              {res?.isCorrect ? (
+                <CheckCircle2 className="w-3.5 h-3.5" />
+              ) : (
+                <XCircle className="w-3.5 h-3.5" />
+              )}
+              {badgeTitle}
+            </span>
+            <span className="text-xs font-extrabold text-[#265C46] bg-[#EEFAF5] px-2.5 py-0.5 rounded-lg border border-[#A8E6CF]">
+              Đáp án: {item.correct_answer}
+            </span>
+            {item.acceptable_variants?.length > 0 && (
+              <span className="text-[11px] font-bold text-[#8C6D5D]">
+                (Hoặc: {item.acceptable_variants.join(' / ')})
               </span>
-              {item.acceptable_variants?.length > 0 && (
-                <span className="text-[11px] font-bold text-[#7D5D4E]">
-                  (Hoặc: {item.acceptable_variants.join(' / ')})
-                </span>
-              )}
-              {res.isAssisted && (
-                <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
-                  Đã dùng gợi ý Nấc 3
-                </span>
-              )}
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            {res?.isAssisted && (
+              <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
+                Có hỗ trợ nấc 3
+              </span>
+            )}
+            {documentRecord?.verifiedWithAnswerKey && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#EEFAF5] text-[#265C46] border border-[#A8E6CF]">
+                <ShieldCheck className="w-3 h-3" /> Đã đối chiếu Answer Key
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 1. context_en: Complete sentence with bold answer */}
+        {contextEn && (
+          <div className="p-3 rounded-xl bg-white border border-[#EFE2D2]">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#9B7B6B] mb-1">
+              ✨ Câu hoàn chỉnh
             </div>
-            <p>{item.explanation_vi}</p>
+            <p className="text-sm sm:text-[15px] font-semibold text-[#5C4033] leading-relaxed">
+              {renderRichBoldText(contextEn)}
+            </p>
+          </div>
+        )}
+
+        {/* 2. context_vi: Vietnamese translation */}
+        {contextVi && (
+          <div className="p-3 rounded-xl bg-[#FCE8EA]/45 border border-[#F3C8CE]/80">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#9E424E] mb-0.5">
+              💬 Dịch nghĩa câu
+            </div>
+            <p className="text-xs sm:text-sm font-semibold text-[#5C4033] leading-relaxed">
+              {contextVi}
+            </p>
+          </div>
+        )}
+
+        {/* 3. analysis: Deep reasoning, contrast connectors, part of speech & passage evidence */}
+        {analysis && (
+          <div className="p-3 rounded-xl bg-[#FFF8E3]/85 border border-[#EFE0B9]">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#8F6500] mb-1 flex items-center gap-1">
+              <BookMarked className="w-3.5 h-3.5 text-[#D9A526]" />
+              Phân tích tư duy &amp; Đối chiếu bài đọc
+            </div>
+            <p className="text-xs sm:text-sm text-[#5C4033] leading-relaxed whitespace-pre-line">
+              {renderRichBoldText(analysis)}
+            </p>
           </div>
         )}
       </div>
     );
   };
 
-  // Render inline passage with {{blank_X}} replaced directly by auto-expanding inputs
-  const renderFillInBlanksSection = (section) => {
+  // Render full Vietnamese translation box for a section's passage
+  const renderFullPassageTranslation = (section) => {
+    if (!gradedResult || !section.passage_translation_vi?.trim()) return null;
+
+    return (
+      <div className="mt-5 rounded-2xl bg-gradient-to-br from-[#FFFDF5] via-[#FFF8E3]/80 to-[#FCE8EA]/60 border-2 border-[#E8C89E] p-4 sm:p-5 shadow-sm animate-pop-in">
+        <div className="flex items-center gap-2 mb-2.5">
+          <span className="w-8 h-8 rounded-xl bg-[#FADADD] border border-[#EAB8BF] flex items-center justify-center shrink-0">
+            <Languages className="w-4 h-4 text-[#5C4033]" />
+          </span>
+          <div>
+            <h4 className="font-display font-bold text-sm sm:text-base text-[#5C4033]">
+              Bản dịch toàn bộ đoạn văn
+            </h4>
+            <p className="text-[11px] font-bold text-[#8C6D5D]">
+              Từ vựng đáp án được bôi đậm kèm từ gốc tiếng Anh trong ngoặc để bạn ghi nhớ sâu hơn
+            </p>
+          </div>
+        </div>
+        <div className="p-3.5 sm:p-4 rounded-xl bg-white/90 border border-[#EFE2D2] text-sm sm:text-[15px] text-[#5C4033] leading-[1.9] whitespace-pre-line">
+          {renderRichBoldText(section.passage_translation_vi)}
+        </div>
+      </div>
+    );
+  };
+
+  // Render expandable "Tại sao lại thế?" box (for MC / Short Answer / Translation)
+  const renderExplanationBox = (item, idxLabel) => {
+    const res = gradedResult?.items?.[item.item_id];
+    if (!res) return null;
+    const isOpen = Boolean(openExplanations[item.item_id]);
+
+    return (
+      <div className="mt-2.5">
+        <button
+          type="button"
+          onClick={() => toggleExplanation(item.item_id)}
+          className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#7D5D4E] hover:text-[#5C4033] bg-[#FFF8E3] hover:bg-[#FFF0C2] px-3 py-1.5 rounded-xl border border-[#EFE0B9] transition-colors"
+        >
+          <HelpCircle className="w-3.5 h-3.5 text-[#D9A526]" />
+          {idxLabel ? `Câu ${idxLabel}: ` : ''}Phân tích chi tiết &amp; Dịch nghĩa
+          {isOpen ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+        </button>
+
+        {isOpen && (
+          <div className="mt-2.5">
+            {renderStructuredExplanationCard(
+              item,
+              idxLabel ? `Câu ${idxLabel}` : 'Giải thích chi tiết',
+              res
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Render inline passage with {{blank_X}} replaced directly by auto-expanding inputs (+ Interactive Word Bank!)
+  const renderFillInBlanksSection = (section, isFirstFillSection) => {
     const passage = section.passage_or_content || '';
     const itemsById = new Map();
     const itemsByLower = new Map();
@@ -585,6 +1095,43 @@ export default function InteractiveExercise({
       itemsById.set(it.item_id, it);
       itemsByLower.set(it.item_id.toLowerCase(), it);
     });
+
+    const sectionWordBank =
+      Array.isArray(section.word_bank) && section.word_bank.length > 0
+        ? section.word_bank
+        : isFirstFillSection && Array.isArray(worksheet.word_bank) && worksheet.word_bank.length > 0
+          ? worksheet.word_bank
+          : [];
+
+    // Count how many times each normalized answer is currently used in this section's blanks
+    const usedCounts = new Map();
+    section.items.forEach((it) => {
+      const norm = normalizeAnswer(userAnswers[it.item_id] || '');
+      if (norm) {
+        usedCounts.set(norm, (usedCounts.get(norm) || 0) + 1);
+      }
+    });
+
+    const handleWordBankChipClick = (word) => {
+      const belongsToSection = section.items.some((it) => it.item_id === focusedBlankId);
+      const firstEmpty = section.items.find(
+        (it) => !String(userAnswers[it.item_id] || '').trim()
+      );
+      const targetItem =
+        (belongsToSection && section.items.find((it) => it.item_id === focusedBlankId)) ||
+        firstEmpty ||
+        section.items[0];
+
+      if (!targetItem) return;
+
+      handleAnswerChange(targetItem.item_id, word);
+
+      // Advance active focus smoothly to the next empty blank
+      const nextEmpty = section.items.find(
+        (it) => it.item_id !== targetItem.item_id && !String(userAnswers[it.item_id] || '').trim()
+      );
+      setFocusedBlankId(nextEmpty ? nextEmpty.item_id : null);
+    };
 
     const renderedItemIds = new Set();
     let fallbackCursor = 0;
@@ -615,11 +1162,13 @@ export default function InteractiveExercise({
       const hintLevel = hintLevels[item.item_id] || 0;
       const isAssisted = Boolean(assistedItems[item.item_id]);
       const grade = gradedResult?.items?.[item.item_id];
+      const isFocusedBlank = focusedBlankId === item.item_id;
 
       const charWidth = Math.min(34, Math.max(9, val.length + 3));
 
-      let inputStyle =
-        'bg-[#FFFDF5] border-[#DEC9B3] text-[#5C4033] focus:border-[#E88D99] focus:bg-white';
+      let inputStyle = isFocusedBlank
+        ? 'bg-white border-[#E08A95] ring-2 ring-[#FADADD] text-[#5C4033]'
+        : 'bg-[#FFFDF5] border-[#DEC9B3] text-[#5C4033] focus:border-[#E88D99] focus:bg-white';
       if (grade) {
         inputStyle = grade.isCorrect
           ? 'bg-[#A8E6CF]/65 border-[#5CC49E] text-[#1D5B42] font-extrabold'
@@ -640,6 +1189,8 @@ export default function InteractiveExercise({
             <input
               type="text"
               value={val}
+              onFocus={() => setFocusedBlankId(item.item_id)}
+              onClick={() => setFocusedBlankId(item.item_id)}
               onChange={(e) => handleAnswerChange(item.item_id, e.target.value)}
               placeholder="..."
               style={{ width: `${charWidth}ch` }}
@@ -700,8 +1251,62 @@ export default function InteractiveExercise({
     const orphanItems = section.items.filter((it) => !renderedItemIds.has(it.item_id));
     const activeHintItem = section.items.find((it) => it.item_id === openHintItemId);
 
+    // Track chip consumption for duplicate-safe dimming
+    const chipSeenCounts = new Map();
+
     return (
       <div>
+        {/* Interactive Word Bank ("Hộp từ vựng cho sẵn") right above fill-in-the-blanks */}
+        {sectionWordBank.length > 0 && (
+          <div
+            data-no-vocab-highlight="true"
+            className="mb-4 p-4 rounded-2xl bg-gradient-to-br from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA]/70 border-2 border-[#EFE0B9]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+              <span className="text-xs sm:text-sm font-black text-[#5C4033] inline-flex items-center gap-1.5">
+                📦 Hộp từ vựng cho sẵn (Word Bank)
+              </span>
+              <span className="text-[11px] font-bold text-[#8C6D5D]">
+                Bấm vào 1 từ để tự điền vào{' '}
+                {focusedBlankId && section.items.some((it) => it.item_id === focusedBlankId)
+                  ? `Ô #${section.items.findIndex((it) => it.item_id === focusedBlankId) + 1} đang chọn`
+                  : 'ô trống kế tiếp'}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-2">
+              {sectionWordBank.map((word, wIdx) => {
+                const norm = normalizeAnswer(word);
+                const seenSoFar = chipSeenCounts.get(norm) || 0;
+                chipSeenCounts.set(norm, seenSoFar + 1);
+                const usedCount = usedCounts.get(norm) || 0;
+                const isUsed = seenSoFar < usedCount;
+
+                return (
+                  <button
+                    key={`${word}_${wIdx}`}
+                    type="button"
+                    onClick={() => handleWordBankChipClick(word)}
+                    title={
+                      isUsed
+                        ? 'Từ này đã được điền vào bài (bấm để dùng lại nếu muốn)'
+                        : 'Bấm để điền vào ô trống đang chọn'
+                    }
+                    className={`px-3 py-1.5 rounded-xl border-2 text-xs sm:text-sm font-extrabold transition-all active:translate-y-[2px] inline-flex items-center gap-1.5 ${
+                      isUsed
+                        ? 'bg-[#F4ECE3]/85 border-[#E5D4C0] text-[#A89080] line-through opacity-60 hover:opacity-85'
+                        : 'bg-white border-[#E5D4C0] hover:border-[#E08A95] hover:bg-[#FADADD]/45 text-[#5C4033] shadow-[0_3px_0_0_#E5D4C0] active:shadow-none'
+                    }`}
+                  >
+                    {isUsed && <Check className="w-3.5 h-3.5 text-[#5CC49E] shrink-0" />}
+                    <span>{word}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         {passage.trim() && (
           <div className="p-4 sm:p-6 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] shadow-inner">
             {renderedParagraphs}
@@ -731,12 +1336,35 @@ export default function InteractiveExercise({
           </div>
         )}
 
-        {/* Post-grading Explanations list for all blanks in this section */}
+        {/* Upgraded Post-grading Explanations ("GIẢI THÍCH TỪNG Ô TRỐNG") + Full Passage Translation */}
         {gradedResult && (
-          <div className="mt-4 pt-3 border-t-2 border-dashed border-[#EFE2D2] space-y-2">
-            <p className="text-xs font-extrabold text-[#8C6D5D] uppercase tracking-wider">
-              Giải thích từng ô trống
-            </p>
+          <div className="mt-5 pt-4 border-t-2 border-dashed border-[#EFE2D2] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h4 className="font-display text-sm sm:text-base font-bold text-[#5C4033] uppercase tracking-wide flex items-center gap-2">
+                <span className="w-7 h-7 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] flex items-center justify-center text-sm">
+                  📖
+                </span>
+                GIẢI THÍCH TỪNG Ô TRỐNG
+              </h4>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const allOpen = section.items.every((it) => openExplanations[it.item_id]);
+                  const next = { ...openExplanations };
+                  section.items.forEach((it) => {
+                    next[it.item_id] = !allOpen;
+                  });
+                  setOpenExplanations(next);
+                }}
+                className="text-xs font-extrabold text-[#7D5D4E] hover:text-[#5C4033] bg-[#FFF8E3] px-3 py-1 rounded-xl border border-[#EFE0B9]"
+              >
+                {section.items.every((it) => openExplanations[it.item_id])
+                  ? 'Thu gọn tất cả'
+                  : 'Mở tất cả ô trống'}
+              </button>
+            </div>
+
             <div className="flex flex-wrap gap-2">
               {section.items.map((item, idx) => {
                 const res = gradedResult.items?.[item.item_id];
@@ -750,44 +1378,29 @@ export default function InteractiveExercise({
                       res?.isCorrect
                         ? 'bg-[#EEFAF5] border-[#A8E6CF] text-[#265C46]'
                         : 'bg-[#FFF0F1] border-[#FF8B94] text-[#B93440]'
-                    } ${isOpen ? 'ring-2 ring-[#FFE28A]' : ''}`}
+                    } ${isOpen ? 'ring-2 ring-[#FFE28A]' : 'opacity-80 hover:opacity-100'}`}
                   >
                     {res?.isCorrect ? (
                       <CheckCircle2 className="w-3.5 h-3.5" />
                     ) : (
                       <XCircle className="w-3.5 h-3.5" />
                     )}
-                    Ô #{idx + 1}: Tại sao lại thế?
+                    Ô #{idx + 1}: {item.correct_answer}
                   </button>
                 );
               })}
             </div>
 
-            {section.items.map((item, idx) => {
-              if (!openExplanations[item.item_id]) return null;
-              const res = gradedResult.items?.[item.item_id];
-              return (
-                <div
-                  key={`exp_${item.item_id}`}
-                  className="p-3.5 rounded-2xl bg-[#FFF8E3]/70 border-2 border-[#EFE0B9] text-xs sm:text-sm text-[#5C4033] animate-pop-in"
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                    <span className="font-extrabold">
-                      💡 Ô #{idx + 1} — Đáp án đúng:{' '}
-                      <span className="text-[#265C46] bg-[#D4F5E6] px-2 py-0.5 rounded-lg">
-                        {item.correct_answer}
-                      </span>
-                    </span>
-                    {res?.isAssisted && (
-                      <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FADADD]">
-                        Có hỗ trợ
-                      </span>
-                    )}
-                  </div>
-                  <p className="leading-relaxed">{item.explanation_vi}</p>
-                </div>
-              );
-            })}
+            <div className="space-y-3">
+              {section.items.map((item, idx) => {
+                if (!openExplanations[item.item_id]) return null;
+                const res = gradedResult.items?.[item.item_id];
+                return renderStructuredExplanationCard(item, `Ô #${idx + 1}`, res);
+              })}
+            </div>
+
+            {/* Full Passage Translation Box at the bottom */}
+            {renderFullPassageTranslation(section)}
           </div>
         )}
       </div>
@@ -914,10 +1527,11 @@ export default function InteractiveExercise({
             </div>
 
             {renderHintPopover(item)}
-            {renderExplanationBox(item)}
+            {renderExplanationBox(item, idx + 1)}
           </div>
         );
       })}
+      {renderFullPassageTranslation(section)}
     </div>
   );
 
@@ -1055,39 +1669,83 @@ export default function InteractiveExercise({
               )}
 
               {renderHintPopover(item)}
-              {renderExplanationBox(item)}
+              {renderExplanationBox(item, idx + 1)}
             </div>
           );
         })}
+        {renderFullPassageTranslation(section)}
       </div>
     );
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 pb-24 pt-3">
+    <div
+      onDragEnter={handleWorkspaceDragEnter}
+      onDragOver={handleWorkspaceDragOver}
+      onDragLeave={handleWorkspaceDragLeave}
+      onDrop={handleWorkspaceDrop}
+      className="max-w-7xl mx-auto px-4 pb-24 pt-3 relative"
+    >
+      {/* Hidden quick-pick MP3/M4A/WAV file input */}
+      <input
+        ref={quickAudioInputRef}
+        type="file"
+        accept={ACCEPTED_AUDIO_EXTENSIONS}
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) handleUploadOrDropAudioFile(f);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Pastel Drag & Drop MP3 Overlay */}
+      {isDraggingAudio && (
+        <div className="fixed inset-0 z-50 pointer-events-none bg-[#5C4033]/25 backdrop-blur-sm flex items-center justify-center p-6 animate-pop-in">
+          <div className="rounded-3xl bg-[#FFFDF5] border-4 border-dashed border-[#E08A95] shadow-float px-8 py-7 text-center max-w-md">
+            <div className="w-16 h-16 mx-auto mb-3 rounded-2xl bg-[#FADADD] border-2 border-[#E08A95] flex items-center justify-center">
+              <Headphones className="w-8 h-8 text-[#5C4033]" />
+            </div>
+            <h3 className="font-display text-xl font-bold text-[#5C4033]">
+              Thả file Audio (MP3 / M4A / WAV) vào đây!
+            </h3>
+            <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1 font-semibold">
+              Mavis sẽ lưu gọn vào IndexedDB gắn với bài học này và mở thanh nghe ngay tức thì 🎧
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Top Workspace Header */}
       <div className="card-pastel p-4 sm:p-5 mb-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBackToUpload}
-              className="p-2.5 rounded-xl bg-[#FFF8E3] hover:bg-[#FADADD]/60 border border-[#EFE2D2] text-[#5C4033] shrink-0 transition-colors"
-              title="Quay lại trang tải tài liệu"
-            >
-              <ArrowLeft className="w-4 h-4" />
-            </button>
+            {!isStudentMode && (
+              <button
+                type="button"
+                onClick={onBackToUpload}
+                className="p-2.5 rounded-xl bg-[#FFF8E3] hover:bg-[#FADADD]/60 border border-[#EFE2D2] text-[#5C4033] shrink-0 transition-colors"
+                title="Quay lại trang tải tài liệu"
+              >
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 mb-1">
                 <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
                   {worksheet.subject || 'Tổng hợp'}
                 </span>
-                {documentRecord.isDemo && (
+                {isStudentMode && (
+                  <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
+                    Bài tập giáo viên giao
+                  </span>
+                )}
+                {documentRecord.isDemo && !isStudentMode && (
                   <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
                     Đề Mẫu Tương Tác
                   </span>
                 )}
-                {documentRecord.isRemix && (
+                {documentRecord.isRemix && !isStudentMode && (
                   <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
                     Biến hóa vô tận ✨
                   </span>
@@ -1103,6 +1761,56 @@ export default function InteractiveExercise({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Compact Audio Controls on Top Toolbar (hidden player by default until MP3 added or AI Read triggered) */}
+            {!hasLocalAudio && (
+              <button
+                type="button"
+                disabled={savingQuickAudio}
+                onClick={() => quickAudioInputRef.current?.click()}
+                className="btn-butter px-3 py-2 text-xs sm:text-sm"
+                title="Chọn hoặc kéo thả file MP3/M4A/WAV trực tiếp vào màn hình bài làm"
+              >
+                {savingQuickAudio ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <span>🎧</span>
+                )}
+                <span>Thêm Audio (MP3)</span>
+              </button>
+            )}
+
+            {!hasLocalAudio && aiReadText.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setIsAiReadOpen((v) => !v)}
+                className={`px-3 py-2 text-xs sm:text-sm ${
+                  isAiReadOpen ? 'btn-sage' : 'btn-cream'
+                }`}
+                title="Dùng giọng AI tiếng Anh chuẩn (en-US / en-GB) đọc trực tiếp bài học để luyện nghe"
+              >
+                <span>{isAiReadOpen ? '🔊 Đang đọc bài' : '🎙️ AI Đọc bài'}</span>
+              </button>
+            )}
+
+            {!isStudentMode && (
+              <button
+                type="button"
+                onClick={handleShareQuiz}
+                className={`px-3.5 py-2 text-xs sm:text-sm ${
+                  copiedShareLink ? 'btn-sage' : 'btn-pink'
+                }`}
+                title="Tạo đường link nén bài tập để gửi trực tiếp cho học sinh làm ngay"
+              >
+                {copiedShareLink ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    Đã copy link bài tập!
+                  </>
+                ) : (
+                  <span>🔗 Chia sẻ cho học sinh</span>
+                )}
+              </button>
+            )}
             {hasSourcePreview && (
               <button
                 type="button"
@@ -1124,6 +1832,29 @@ export default function InteractiveExercise({
             </button>
           </div>
         </div>
+
+        {/* Student Name Input Box when opened via shared ?quiz= link */}
+        {isStudentMode && (
+          <div className="mt-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-[#FFF8E3] to-[#FCE8EA]/70 border-2 border-[#EFE0B9] flex flex-col sm:flex-row sm:items-center gap-3">
+            <label
+              htmlFor="mavis-student-name"
+              className="inline-flex items-center gap-2 text-sm font-extrabold text-[#5C4033] shrink-0"
+            >
+              <span className="w-8 h-8 rounded-xl bg-white border border-[#E8B4BA] flex items-center justify-center">
+                <UserRound className="w-4 h-4 text-[#D97A87]" />
+              </span>
+              Tên học sinh:
+            </label>
+            <input
+              id="mavis-student-name"
+              type="text"
+              value={studentName}
+              onChange={(e) => handleStudentNameChange(e.target.value)}
+              placeholder="Nhập họ và tên của bạn (VD: Nguyễn Minh Anh)..."
+              className="flex-1 px-4 py-2.5 rounded-xl border-2 border-[#E5D4C0] bg-white text-sm sm:text-base font-bold text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:border-[#E88D99]"
+            />
+          </div>
+        )}
 
         {/* Gamified Progress Bar */}
         <div className="mt-4 flex items-center gap-3">
@@ -1148,7 +1879,8 @@ export default function InteractiveExercise({
         <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8C6D5D]">
           <span className="inline-flex items-center gap-1.5">
             <Sparkles className="w-3.5 h-3.5 text-[#D97A87]" />
-            Mẹo: <strong>Bôi đen bất kỳ từ hoặc câu nào</strong> bên dưới để giải thích nhanh & lưu Thẻ ghi nhớ!
+            Mẹo: <strong>Quét chọn bất kỳ từ hoặc cụm từ nào</strong> trên bài đọc/giải thích để bấm{' '}
+            <span className="font-extrabold text-[#5C4033]">✨ Thêm vào Thẻ ghi nhớ</span>!
           </span>
           {mcItems.length > 0 && !gradedResult && (
             <span className="hidden sm:inline-flex items-center gap-1.5">
@@ -1175,6 +1907,12 @@ export default function InteractiveExercise({
               className="shrink-0"
             />
             <div>
+              {isStudentMode && studentName.trim() && (
+                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1 rounded-full bg-white border border-[#E8B4BA] text-[#5C4033] mb-1.5">
+                  <UserRound className="w-3.5 h-3.5 text-[#D97A87]" />
+                  Học sinh: {studentName.trim()}
+                </div>
+              )}
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-display text-xl sm:text-2xl font-bold text-[#5C4033]">
                   {gradedResult.percent >= 80
@@ -1213,6 +1951,59 @@ export default function InteractiveExercise({
         </div>
       )}
 
+      {/* Sticky Pastel Audio Player (hidden by default; expands when MP3 added/dropped OR "AI Đọc bài" clicked) */}
+      <ListeningAudioPlayer
+        documentId={documentRecord?.id}
+        audioAttachment={documentRecord?.audioAttachment || null}
+        aiReadText={aiReadText}
+        isAiReadOpen={isAiReadOpen}
+        onCloseAiRead={() => setIsAiReadOpen(false)}
+        onAttachAudio={handleAttachAudioToDoc}
+        onRemoveAudio={hasLocalAudio ? handleRemoveAudioFromDoc : null}
+        onNotify={onNotify}
+      />
+
+      {/* Smart Detected Vocabulary Banner ("Phát hiện [N] từ vựng trong tài liệu! Lưu để học ngay?") */}
+      {!isStudentMode && detectedVocabCandidates.length > 0 && !dismissVocabBanner && (
+        <div
+          data-no-vocab-highlight="true"
+          className="mb-5 rounded-2xl bg-gradient-to-r from-[#FFF3CC] via-[#FFFDF5] to-[#FADADD]/85 border-2 border-[#E8B4BA] px-4 py-3.5 shadow-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pop-in"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-10 h-10 rounded-2xl bg-white border-2 border-[#E8B4BA] flex items-center justify-center shrink-0 text-lg">
+              ✨
+            </span>
+            <div className="min-w-0">
+              <div className="font-display font-bold text-sm sm:text-base text-[#5C4033] leading-snug">
+                Phát hiện {detectedVocabCandidates.length} từ vựng trong tài liệu! Lưu để học ngay?
+              </div>
+              <p className="text-xs text-[#7D5D4E] font-semibold mt-0.5">
+                Chọn lọc từ muốn học, tự dịch nghĩa + phiên âm và xếp vào Từ vựng hàng ngày hoặc Bộ thẻ riêng.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 justify-end">
+            <button
+              type="button"
+              onClick={() => setShowSaveVocabModal(true)}
+              className="btn-pink px-4 py-2 text-xs sm:text-sm"
+            >
+              <BookmarkPlus className="w-4 h-4" />
+              Lưu từ vựng
+            </button>
+            <button
+              type="button"
+              onClick={() => setDismissVocabBanner(true)}
+              className="p-2 rounded-xl hover:bg-white/70 text-[#8C6D5D]"
+              title="Ẩn thông báo này"
+            >
+              <XCircle className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Split-Screen X-Ray Workspace */}
       <div
         className={`grid gap-5 items-start ${
@@ -1221,80 +2012,303 @@ export default function InteractiveExercise({
             : 'grid-cols-1 max-w-4xl mx-auto'
         }`}
       >
-        {/* LEFT PANEL: Original Document Viewer */}
+        {/* LEFT PANEL: Upgraded Reading Text + Key Vocabulary / Original PDF Image Switcher */}
         {showSourcePanel && hasSourcePreview && (
-          <aside className="lg:col-span-5 lg:sticky lg:top-20 card-pastel p-4 overflow-hidden">
-            <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-[#EFE2D2]">
-              <div className="flex items-center gap-2 min-w-0">
-                <BookOpen className="w-4 h-4 text-[#D97A87] shrink-0" />
-                <span className="text-xs sm:text-sm font-extrabold text-[#5C4033] truncate">
-                  Tài liệu gốc: {sourcePreview.fileName || 'Bài tập'}
-                </span>
+          <aside className="lg:col-span-5 lg:sticky lg:top-20 card-pastel p-4 overflow-hidden flex flex-col max-h-[82vh]">
+            {/* 2-Tab Switcher Header */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-[#EFE2D2] shrink-0">
+              <div className="inline-flex bg-[#FFF8E3] p-1 rounded-2xl border border-[#EFE2D2]">
+                <button
+                  type="button"
+                  onClick={() => setLeftPanelTab('reading')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all inline-flex items-center gap-1.5 ${
+                    leftPanelTab === 'reading'
+                      ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                      : 'text-[#7D5D4E] hover:text-[#5C4033]'
+                  }`}
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  Văn bản bài đọc
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLeftPanelTab('original')}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all inline-flex items-center gap-1.5 ${
+                    leftPanelTab === 'original'
+                      ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                      : 'text-[#7D5D4E] hover:text-[#5C4033]'
+                  }`}
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Ảnh PDF gốc
+                </button>
               </div>
 
-              {sourcePreview.images?.length > 0 && (
-                <div className="flex items-center gap-1 shrink-0">
+              {/* Controls depending on active left tab */}
+              {leftPanelTab === 'reading' ? (
+                <div className="flex items-center gap-1 shrink-0" title="Chỉnh cỡ chữ bài đọc">
                   <button
                     type="button"
-                    onClick={() => setImageZoom((z) => Math.max(80, z - 25))}
-                    className="p-1.5 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/50 text-[#5C4033]"
-                    title="Thu nhỏ"
+                    onClick={() => setReadingFontSize((s) => Math.max(14, s - 1))}
+                    className="px-2 py-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/50 text-xs font-black text-[#5C4033]"
                   >
-                    <ZoomOut className="w-3.5 h-3.5" />
+                    A-
                   </button>
-                  <span className="text-[11px] font-bold text-[#8C6D5D] w-10 text-center">
-                    {imageZoom}%
+                  <span className="text-[11px] font-bold text-[#8C6D5D] w-8 text-center">
+                    {readingFontSize}px
                   </span>
                   <button
                     type="button"
-                    onClick={() => setImageZoom((z) => Math.min(200, z + 25))}
-                    className="p-1.5 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/50 text-[#5C4033]"
-                    title="Phóng to"
+                    onClick={() => setReadingFontSize((s) => Math.min(21, s + 1))}
+                    className="px-2 py-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/50 text-xs font-black text-[#5C4033]"
                   >
-                    <ZoomIn className="w-3.5 h-3.5" />
+                    A+
                   </button>
                 </div>
+              ) : (
+                hasOriginalImages && (
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setImageZoom((z) => Math.max(80, z - 25))}
+                      className="p-1.5 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/50 text-[#5C4033]"
+                      title="Thu nhỏ"
+                    >
+                      <ZoomOut className="w-3.5 h-3.5" />
+                    </button>
+                    <span className="text-[11px] font-bold text-[#8C6D5D] w-10 text-center">
+                      {imageZoom}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setImageZoom((z) => Math.min(200, z + 25))}
+                      className="p-1.5 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/50 text-[#5C4033]"
+                      title="Phóng to"
+                    >
+                      <ZoomIn className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )
               )}
             </div>
 
-            {sourcePreview.images?.length > 0 ? (
-              <div>
-                {sourcePreview.images.length > 1 && (
-                  <div className="flex gap-1.5 mb-3 overflow-x-auto pb-1">
-                    {sourcePreview.images.map((_, idx) => (
-                      <button
-                        key={idx}
-                        type="button"
-                        onClick={() => setActiveImageIdx(idx)}
-                        className={`px-3 py-1 rounded-xl text-xs font-extrabold border shrink-0 transition-all ${
-                          activeImageIdx === idx
-                            ? 'bg-[#FADADD] border-[#E08A95] text-[#5C4033]'
-                            : 'bg-[#FFFDF5] border-[#E5D4C0] text-[#8C6D5D]'
-                        }`}
-                      >
-                        Trang {idx + 1}
-                      </button>
-                    ))}
+            {/* LEFT TAB 1: VĂN BẢN BÀI ĐỌC + HỘP TỪ VỰNG CẦN HỌC */}
+            {leftPanelTab === 'reading' ? (
+              <div className="overflow-y-auto pr-1 space-y-4 flex-1">
+                {/* Selectable Reading Passage */}
+                {hasReadableText ? (
+                  <div className="rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] p-4 sm:p-5">
+                    <div className="mb-3 px-3 py-1.5 rounded-xl bg-[#FCE8EA]/70 border border-[#F3C8CE] text-[11px] font-extrabold text-[#7D5D4E] flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-[#D97A87] shrink-0" />
+                      Bôi đen bất kỳ từ/cụm từ nào để hiện nút &ldquo;Lưu vào Flashcard + Giải thích&rdquo;
+                    </div>
+
+                    <article
+                      style={{ fontSize: `${readingFontSize}px` }}
+                      className="text-[#5C4033] leading-[1.88] space-y-3.5 select-text"
+                    >
+                      {(readingPassageText || sourcePreview?.text || '')
+                        .split(/\n{2,}/)
+                        .map((block) => block.trim())
+                        .filter(Boolean)
+                        .map((block, bIdx) => {
+                          const isHeading =
+                            bIdx === 0 &&
+                            block.length <= 95 &&
+                            !block.includes('\n') &&
+                            !/[.!?]$/.test(block);
+                          if (isHeading) {
+                            return (
+                              <h3
+                                key={bIdx}
+                                className="font-display font-bold text-lg sm:text-xl text-[#5C4033] pb-2 border-b-2 border-[#FADADD] leading-snug"
+                              >
+                                {block}
+                              </h3>
+                            );
+                          }
+                          return (
+                            <p key={bIdx} className="whitespace-pre-line font-medium">
+                              {block}
+                            </p>
+                          );
+                        })}
+                    </article>
+                  </div>
+                ) : (
+                  <div className="rounded-2xl bg-[#FFF8E3]/70 border border-[#EFE0B9] p-5 text-center text-xs sm:text-sm text-[#7D5D4E]">
+                    Tài liệu này chưa có đoạn văn đọc hiểu riêng — bạn có thể bấm sang tab{' '}
+                    <button
+                      type="button"
+                      onClick={() => setLeftPanelTab('original')}
+                      className="font-extrabold text-[#5C4033] underline"
+                    >
+                      Ảnh PDF gốc
+                    </button>{' '}
+                    để đối chiếu hình ảnh nhé!
                   </div>
                 )}
 
-                <div className="max-h-[68vh] overflow-auto rounded-xl border border-[#EFE2D2] bg-[#FFF8E3]/40 p-2">
-                  <img
-                    src={sourcePreview.images[activeImageIdx] || sourcePreview.images[0]}
-                    alt="Tài liệu gốc"
-                    style={{ width: `${imageZoom}%`, maxWidth: 'none' }}
-                    className="rounded-lg shadow-sm mx-auto transition-all"
-                  />
-                </div>
+                {/* HỘP TỪ VỰNG CẦN HỌC (key_vocabulary) */}
+                {keyVocabulary.length > 0 && (
+                  <div
+                    data-no-vocab-highlight="true"
+                    className="rounded-2xl bg-gradient-to-br from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA]/70 border-2 border-[#EED9B7] p-4 space-y-3"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="font-display font-bold text-sm sm:text-base text-[#5C4033] flex items-center gap-1.5">
+                          🌟 Từ vựng cần học ({keyVocabulary.length})
+                        </h4>
+                        <p className="text-[11px] font-semibold text-[#8C6D5D]">
+                          Từ khóa quan trọng nhất rút ra từ bài đọc này
+                        </p>
+                      </div>
+
+                      {(() => {
+                        const allSaved = keyVocabulary.every((v) =>
+                          savedTermsSet.has(v.term.trim().toLowerCase())
+                        );
+                        return (
+                          <button
+                            type="button"
+                            onClick={handleSaveAllKeyVocab}
+                            className={`px-3 py-1.5 text-xs ${
+                              allSaved ? 'btn-sage' : 'btn-pink'
+                            }`}
+                          >
+                            {allSaved ? (
+                              <>
+                                <BookmarkCheck className="w-3.5 h-3.5" />
+                                Đã lưu tất cả
+                              </>
+                            ) : (
+                              <>
+                                <BookmarkPlus className="w-3.5 h-3.5" />+ Lưu tất cả vào Flashcard
+                              </>
+                            )}
+                          </button>
+                        );
+                      })()}
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {keyVocabulary.map((vocab, vIdx) => {
+                        const isSaved = savedTermsSet.has(vocab.term.trim().toLowerCase());
+                        return (
+                          <div
+                            key={`${vocab.term}_${vIdx}`}
+                            className="p-3 rounded-xl bg-white/95 border border-[#EFE2D2] space-y-1.5"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="font-display font-bold text-sm sm:text-base text-[#5C4033]">
+                                    {vocab.term}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => speakVocabulary(vocab.term)}
+                                    className="p-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/70 text-[#5C4033]"
+                                    title="Nghe phát âm"
+                                  >
+                                    <Volume2 className="w-3.5 h-3.5" />
+                                  </button>
+                                  {vocab.phonetic && (
+                                    <span className="text-xs font-mono text-[#8C6D5D]">
+                                      {vocab.phonetic}
+                                    </span>
+                                  )}
+                                  {vocab.part_of_speech && (
+                                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#FCE8EA] text-[#5C4033]">
+                                      {vocab.part_of_speech}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="text-xs sm:text-sm font-extrabold text-[#265C46] mt-0.5">
+                                  {vocab.meaning_vi}
+                                </div>
+                              </div>
+
+                              <button
+                                type="button"
+                                onClick={() => handleSaveKeyVocabItem(vocab)}
+                                className={`shrink-0 px-2.5 py-1 rounded-xl text-[11px] font-extrabold border transition-all inline-flex items-center gap-1 ${
+                                  isSaved
+                                    ? 'bg-[#D4F5E6] text-[#265C46] border-[#8ADAB9]'
+                                    : 'bg-[#FFFDF5] hover:bg-[#FADADD]/70 text-[#5C4033] border-[#E5D4C0]'
+                                }`}
+                              >
+                                {isSaved ? (
+                                  <>
+                                    <Check className="w-3 h-3" /> Đã lưu
+                                  </>
+                                ) : (
+                                  <>
+                                    <Plus className="w-3 h-3" /> Lưu từ
+                                  </>
+                                )}
+                              </button>
+                            </div>
+
+                            {vocab.example_sentence && (
+                              <div className="text-[11px] sm:text-xs text-[#5C4033] bg-[#FFFDF5] px-2.5 py-1.5 rounded-lg border border-[#F3EAE0] leading-relaxed">
+                                <span className="font-semibold">💬 {vocab.example_sentence}</span>
+                                {vocab.example_vi && (
+                                  <div className="text-[#8C6D5D] mt-0.5">→ {vocab.example_vi}</div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
-              <div className="max-h-[68vh] overflow-y-auto rounded-xl bg-[#FFFDF5] border border-[#EFE2D2] p-4">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#8C6D5D] mb-2">
-                  <FileText className="w-3.5 h-3.5" /> Nội dung văn bản gốc
-                </div>
-                <pre className="text-xs sm:text-sm text-[#5C4033] whitespace-pre-wrap font-sans leading-relaxed">
-                  {sourcePreview.text}
-                </pre>
+              /* LEFT TAB 2: ẢNH PDF GỐC (giữ nguyên trình xem ảnh PDF & phóng to/thu nhỏ) */
+              <div className="flex-1 overflow-hidden flex flex-col">
+                {hasOriginalImages ? (
+                  <>
+                    {sourcePreview.images.length > 1 && (
+                      <div className="flex gap-1.5 mb-3 overflow-x-auto pb-1 shrink-0">
+                        {sourcePreview.images.map((_, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={() => setActiveImageIdx(idx)}
+                            className={`px-3 py-1 rounded-xl text-xs font-extrabold border shrink-0 transition-all ${
+                              activeImageIdx === idx
+                                ? 'bg-[#FADADD] border-[#E08A95] text-[#5C4033]'
+                                : 'bg-[#FFFDF5] border-[#E5D4C0] text-[#8C6D5D]'
+                            }`}
+                          >
+                            Trang {idx + 1}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="flex-1 overflow-auto rounded-xl border border-[#EFE2D2] bg-[#FFF8E3]/40 p-2">
+                      <img
+                        src={sourcePreview.images[activeImageIdx] || sourcePreview.images[0]}
+                        alt="Tài liệu gốc"
+                        style={{ width: `${imageZoom}%`, maxWidth: 'none' }}
+                        className="rounded-lg shadow-sm mx-auto transition-all"
+                      />
+                    </div>
+                  </>
+                ) : (
+                  <div className="flex-1 overflow-y-auto rounded-xl bg-[#FFFDF5] border border-[#EFE2D2] p-4">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#8C6D5D] mb-2">
+                      <FileText className="w-3.5 h-3.5" /> Tài liệu này được nhập từ văn bản/Word (không có ảnh PDF)
+                    </div>
+                    <pre className="text-xs sm:text-sm text-[#5C4033] whitespace-pre-wrap font-sans leading-relaxed">
+                      {sourcePreview?.text || readingPassageText}
+                    </pre>
+                  </div>
+                )}
               </div>
             )}
           </aside>
@@ -1305,17 +2319,6 @@ export default function InteractiveExercise({
           ref={canvasRef}
           className={showSourcePanel && hasSourcePreview ? 'lg:col-span-7 space-y-5' : 'space-y-5'}
         >
-          <HighlightTooltip
-            containerRef={canvasRef}
-            apiKey={apiKey}
-            isAiReady={isAiReady}
-            model={model}
-            worksheetTitle={worksheet.title}
-            onSaveFlashcard={onSaveFlashcard}
-            onOpenApiKeyModal={onOpenApiKeyModal}
-            onNotify={onNotify}
-          />
-
           {worksheet.sections.map((section, sIdx) => {
             const typeMeta = EXERCISE_TYPE_LABELS[section.exercise_type] || EXERCISE_TYPE_LABELS.short_answer;
 
@@ -1337,7 +2340,11 @@ export default function InteractiveExercise({
                   {section.instruction}
                 </h3>
 
-                {section.exercise_type === 'fill_in_blanks' && renderFillInBlanksSection(section)}
+                {section.exercise_type === 'fill_in_blanks' &&
+                  renderFillInBlanksSection(
+                    section,
+                    worksheet.sections.findIndex((s) => s.exercise_type === 'fill_in_blanks') === sIdx
+                  )}
                 {section.exercise_type === 'multiple_choice' && renderMultipleChoiceSection(section)}
                 {(section.exercise_type === 'translation' || section.exercise_type === 'short_answer') &&
                   renderOpenOrShortSection(section)}
@@ -1369,7 +2376,7 @@ export default function InteractiveExercise({
               {isGrading ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  Mavis đang chấm điểm...
+                  {gradingStatusText || 'Mavis đang chấm điểm...'}
                 </>
               ) : (
                 <>
@@ -1380,65 +2387,92 @@ export default function InteractiveExercise({
             </button>
           </div>
 
-          {/* Infinite Practice Mode ("Biến hóa đề tương tự") */}
-          <div className="rounded-3xl bg-gradient-to-br from-[#FCE8EA] via-[#FFFDF5] to-[#FFF3CC] border-2 border-[#F2C8CE] p-5 sm:p-6 shadow-soft">
-            <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-              <div>
-                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-white text-[#5C4033] border border-[#EFE2D2] mb-2">
-                  <Wand2 className="w-3.5 h-3.5 text-[#D97A87]" />
-                  CHẾ ĐỘ LUYỆN TẬP VÔ TẬN
-                </div>
-                <h3 className="font-display text-lg sm:text-xl font-bold text-[#5C4033]">
-                  Biến hóa đề tương tự với bối cảnh truyện cực cuốn!
-                </h3>
-                <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1 max-w-xl">
-                  Giữ nguyên 100% kiến thức ngữ pháp / từ vựng / dạng toán của bài này nhưng biến tấu thành 6–8 câu hỏi hoàn toàn mới.
-                </p>
+          {/* Infinite Practice Mode ("Biến hóa đề tương tự") — hidden in focused shared student or roadmap view */}
+          {!isStudentMode && onGenerateRemix && (
+            <div className="rounded-3xl bg-gradient-to-br from-[#FCE8EA] via-[#FFFDF5] to-[#FFF3CC] border-2 border-[#F2C8CE] p-5 sm:p-6 shadow-soft">
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                <div>
+                  <div className="inline-flex items-center gap-1.5 text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-white text-[#5C4033] border border-[#EFE2D2] mb-2">
+                    <Wand2 className="w-3.5 h-3.5 text-[#D97A87]" />
+                    CHẾ ĐỘ LUYỆN TẬP VÔ TẬN
+                  </div>
+                  <h3 className="font-display text-lg sm:text-xl font-bold text-[#5C4033]">
+                    Biến hóa đề tương tự với bối cảnh truyện cực cuốn!
+                  </h3>
+                  <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1 max-w-xl">
+                    Giữ nguyên 100% kiến thức ngữ pháp / từ vựng / dạng toán của bài này nhưng biến tấu thành 6–8 câu hỏi hoàn toàn mới.
+                  </p>
 
-                <div className="flex flex-wrap gap-2 mt-3">
-                  {[
-                    { id: 'detective', label: '🕵️ Vụ án trinh thám' },
-                    { id: 'adventure', label: '🧭 Phiêu lưu kỳ thú' },
-                    { id: 'daily_story', label: '☕ Chuyện đời thường' },
-                  ].map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => setRemixTheme(t.id)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 transition-all ${
-                        remixTheme === t.id
-                          ? 'bg-[#5C4033] text-[#FFFDF5] border-[#5C4033]'
-                          : 'bg-white text-[#5C4033] border-[#E5D4C0] hover:bg-[#FFF8E3]'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
+                  <div className="flex flex-wrap gap-2 mt-3">
+                    {[
+                      { id: 'detective', label: '🕵️ Vụ án trinh thám' },
+                      { id: 'adventure', label: '🧭 Phiêu lưu kỳ thú' },
+                      { id: 'daily_story', label: '☕ Chuyện đời thường' },
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => setRemixTheme(t.id)}
+                        className={`px-3 py-1.5 rounded-xl text-xs font-extrabold border-2 transition-all ${
+                          remixTheme === t.id
+                            ? 'bg-[#5C4033] text-[#FFFDF5] border-[#5C4033]'
+                            : 'bg-white text-[#5C4033] border-[#E5D4C0] hover:bg-[#FFF8E3]'
+                        }`}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => onGenerateRemix?.(worksheet, remixTheme)}
+                  disabled={isRemixing}
+                  className="btn-pink px-5 py-3.5 text-sm w-full md:w-auto shrink-0"
+                >
+                  {isRemixing ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Đang biến hóa đề mới...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="w-4 h-4" />
+                      Biến hóa đề tương tự ✨
+                    </>
+                  )}
+                </button>
               </div>
-
-              <button
-                type="button"
-                onClick={() => onGenerateRemix?.(worksheet, remixTheme)}
-                disabled={isRemixing}
-                className="btn-pink px-5 py-3.5 text-sm w-full md:w-auto shrink-0"
-              >
-                {isRemixing ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Đang biến hóa đề mới...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="w-4 h-4" />
-                    Biến hóa đề tương tự ✨
-                  </>
-                )}
-              </button>
             </div>
-          </div>
+          )}
         </section>
       </div>
+
+      {/* Save Detected Vocabulary Modal (Word Bank / Key Vocabulary -> Daily or Project Deck) */}
+      <SaveVocabModal
+        isOpen={showSaveVocabModal}
+        candidates={detectedVocabCandidates}
+        existingFlashcards={flashcards}
+        existingDecks={flashcardDecks}
+        defaultDeckName={worksheet.title}
+        worksheetContext={
+          readingPassageText ||
+          (worksheet.sections || []).map((s) => s.passage_or_content || '').join('\n')
+        }
+        apiKey={apiKey}
+        model={model}
+        onConfirmSave={({ newDeck, cards }) => {
+          if (onSaveVocabBatch) {
+            onSaveVocabBatch({ newDeck, cards });
+          } else {
+            cards.forEach((c) => onSaveFlashcard?.(c));
+          }
+          setDismissVocabBanner(true);
+        }}
+        onClose={() => setShowSaveVocabModal(false)}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

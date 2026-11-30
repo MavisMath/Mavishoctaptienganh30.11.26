@@ -37,7 +37,7 @@ export function formatGeminiError(err) {
     return 'Không thể kết nối tới máy chủ /api/gemini. Hãy kiểm tra kết nối mạng hoặc đảm bảo server đang chạy nhé!';
   }
   if (lower.includes('model') && lower.includes('not found')) {
-    return 'Model AI hiện tại chưa khả dụng. Bạn thử chuyển sang model gemini-2.5-flash trong mục Cài đặt nhé!';
+    return 'Model AI hiện tại chưa khả dụng. Bạn thử chuyển sang model gemini-3.5-flash-lite hoặc gemini-3.1-flash-lite trong mục Cài đặt nhé!';
   }
   if (lower.includes('safety') || lower.includes('blocked')) {
     return 'Nội dung bị bộ lọc an toàn của AI chặn. Bạn thử cắt gọn vùng bài tập rõ nét hơn và gửi lại nhé!';
@@ -139,6 +139,39 @@ const WORKSHEET_SCHEMA = {
       description:
         'Subject name in Vietnamese (e.g., Tiếng Anh, Toán học, Tiếng Trung, Ngữ văn, Khoa học, Tổng hợp)',
     },
+    reading_passage_text: {
+      type: SCHEMA_TYPE.STRING,
+      description:
+        'Full original reading passage text extracted cleanly from the image/PDF/document, preserving original title, paragraph labels (A, B, C...) and blank lines between paragraphs (\\n\\n). Empty string only if the worksheet has no reading passage at all.',
+    },
+    word_bank: {
+      type: SCHEMA_TYPE.ARRAY,
+      description:
+        'List of given words/phrases from any "List of Words", "Word Bank", or vocabulary box printed in the document (empty array if none exists).',
+      items: { type: SCHEMA_TYPE.STRING },
+    },
+    key_vocabulary: {
+      type: SCHEMA_TYPE.ARRAY,
+      description: '5 to 8 most important vocabulary words or phrases from the reading passage/exercises',
+      items: {
+        type: SCHEMA_TYPE.OBJECT,
+        properties: {
+          term: { type: SCHEMA_TYPE.STRING },
+          phonetic: {
+            type: SCHEMA_TYPE.STRING,
+            description: 'IPA pronunciation (English) or Pinyin with tone marks (Chinese)',
+          },
+          part_of_speech: {
+            type: SCHEMA_TYPE.STRING,
+            description: 'Part of speech in Vietnamese (e.g., Động từ (v), Tính từ (adj), Cụm từ)',
+          },
+          meaning_vi: { type: SCHEMA_TYPE.STRING, description: 'Natural Vietnamese meaning in context' },
+          example_sentence: { type: SCHEMA_TYPE.STRING, description: 'Short natural example or quote from the passage' },
+          example_vi: { type: SCHEMA_TYPE.STRING, description: 'Vietnamese translation of the example' },
+        },
+        required: ['term', 'phonetic', 'part_of_speech', 'meaning_vi', 'example_sentence', 'example_vi'],
+      },
+    },
     sections: {
       type: SCHEMA_TYPE.ARRAY,
       items: {
@@ -154,6 +187,17 @@ const WORKSHEET_SCHEMA = {
             type: SCHEMA_TYPE.STRING,
             description:
               'For fill_in_blanks, exact passage/sentences with inline {{blank_1}}, {{blank_2}} markers matching item_id. For other types, optional reading passage or context.',
+          },
+          passage_translation_vi: {
+            type: SCHEMA_TYPE.STRING,
+            description:
+              'Complete natural Vietnamese translation of the entire passage_or_content (if present), with answer vocabulary bolded alongside the original English term in parentheses using **nghĩa tiếng Việt** (English word) format. Empty string if there is no passage.',
+          },
+          word_bank: {
+            type: SCHEMA_TYPE.ARRAY,
+            description:
+              'List of given words/phrases in the Word Bank / List of Words box specifically for this section (empty array if none).',
+            items: { type: SCHEMA_TYPE.STRING },
           },
           items: {
             type: SCHEMA_TYPE.ARRAY,
@@ -176,6 +220,20 @@ const WORKSHEET_SCHEMA = {
                   items: { type: SCHEMA_TYPE.STRING },
                 },
                 explanation_vi: { type: SCHEMA_TYPE.STRING },
+                context_en: {
+                  type: SCHEMA_TYPE.STRING,
+                  description:
+                    'Complete sentence after filling in the correct answer, wrapping the answer word/phrase in **bold** markdown (e.g., "She **usually goes** to school.").',
+                },
+                context_vi: {
+                  type: SCHEMA_TYPE.STRING,
+                  description: 'Natural Vietnamese translation of context_en.',
+                },
+                analysis: {
+                  type: SCHEMA_TYPE.STRING,
+                  description:
+                    'Detailed step-by-step Vietnamese reasoning: point out contrast/discourse connectors (e.g., "yet", "however", "although"), required part of speech or grammar rule, and quote matching sentences/synonyms from the original passage or PDF answer key if present.',
+                },
               },
               required: [
                 'item_id',
@@ -185,15 +243,26 @@ const WORKSHEET_SCHEMA = {
                 'acceptable_variants',
                 'hints',
                 'explanation_vi',
+                'context_en',
+                'context_vi',
+                'analysis',
               ],
             },
           },
         },
-        required: ['section_id', 'instruction', 'exercise_type', 'passage_or_content', 'items'],
+        required: [
+          'section_id',
+          'instruction',
+          'exercise_type',
+          'passage_or_content',
+          'passage_translation_vi',
+          'word_bank',
+          'items',
+        ],
       },
     },
   },
-  required: ['title', 'subject', 'sections'],
+  required: ['title', 'subject', 'reading_passage_text', 'word_bank', 'key_vocabulary', 'sections'],
 };
 
 function buildFallbackHints(item) {
@@ -245,6 +314,20 @@ export function normalizeWorksheet(raw) {
         const fallback = buildFallbackHints({ correct_answer: correctAnswer });
         const hints = [rawHints[0] || fallback[0], rawHints[1] || fallback[1]];
 
+        const explanationVi =
+          String(it?.explanation_vi || '').trim() ||
+          String(it?.analysis || '').trim() ||
+          `Đáp án đúng là "${correctAnswer}". Hãy ghi nhớ cấu trúc này để lần sau làm thật chuẩn nhé!`;
+
+        const fallbackContextEn = (() => {
+          const qt = String(it?.question_text || '').trim();
+          if (!qt) return correctAnswer ? `**${correctAnswer}**` : '';
+          if (/\{\{[^}]+\}\}|_{2,}/.test(qt)) {
+            return qt.replace(/\{\{[^}]+\}\}|_{2,}/, `**${correctAnswer}**`);
+          }
+          return `${qt} → **${correctAnswer}**`;
+        })();
+
         return {
           item_id: itemId,
           question_text: String(it?.question_text || '').trim(),
@@ -252,9 +335,10 @@ export function normalizeWorksheet(raw) {
           correct_answer: correctAnswer,
           acceptable_variants: acceptableVariants,
           hints,
-          explanation_vi:
-            String(it?.explanation_vi || '').trim() ||
-            `Đáp án đúng là "${correctAnswer}". Hãy ghi nhớ cấu trúc này để lần sau làm thật chuẩn nhé!`,
+          explanation_vi: explanationVi,
+          context_en: String(it?.context_en || '').trim() || fallbackContextEn,
+          context_vi: String(it?.context_vi || '').trim(),
+          analysis: String(it?.analysis || '').trim() || explanationVi,
         };
       });
 
@@ -284,19 +368,57 @@ export function normalizeWorksheet(raw) {
         }
       }
 
+      const secWordBank = Array.isArray(sec?.word_bank)
+        ? sec.word_bank.map((w) => String(w || '').trim()).filter(Boolean)
+        : [];
+
       return {
         section_id: sectionId,
         instruction: String(sec?.instruction || `Phần ${sIdx + 1}`).trim(),
         exercise_type: exerciseType,
         passage_or_content: passage,
+        passage_translation_vi: String(sec?.passage_translation_vi || '').trim(),
+        word_bank: secWordBank,
         items,
       };
     })
     .filter((s) => s.items.length > 0);
 
+  const rawWordBank = Array.isArray(raw?.word_bank)
+    ? raw.word_bank.map((w) => String(w || '').trim()).filter(Boolean)
+    : [];
+  const mergedWordBank = [];
+  const seenWb = new Set();
+  for (const w of [
+    ...rawWordBank,
+    ...normalizedSections.flatMap((s) => s.word_bank || []),
+  ]) {
+    const k = w.toLowerCase();
+    if (!seenWb.has(k)) {
+      seenWb.add(k);
+      mergedWordBank.push(w);
+    }
+  }
+
+  const rawKeyVocab = Array.isArray(raw?.key_vocabulary) ? raw.key_vocabulary : [];
+  const keyVocabulary = rawKeyVocab
+    .map((v) => ({
+      term: String(v?.term || '').trim(),
+      phonetic: String(v?.phonetic || '').trim(),
+      part_of_speech: String(v?.part_of_speech || '').trim(),
+      meaning_vi: String(v?.meaning_vi || '').trim(),
+      example_sentence: String(v?.example_sentence || '').trim(),
+      example_vi: String(v?.example_vi || '').trim(),
+    }))
+    .filter((v) => v.term && v.meaning_vi)
+    .slice(0, 10);
+
   return {
     title: String(raw?.title || 'Bài học tương tác mới').trim(),
     subject: String(raw?.subject || 'Tổng hợp').trim(),
+    reading_passage_text: String(raw?.reading_passage_text || '').trim(),
+    word_bank: mergedWordBank,
+    key_vocabulary: keyVocabulary,
     sections: normalizedSections,
   };
 }
@@ -319,31 +441,43 @@ export async function parseDocumentToWorksheet({
   textContent = '',
   answerKeyImages = [],
   answerKeyText = '',
+  ragContext = null,
 }) {
-  const systemPrompt = `Bạn là Mavis — chuyên gia chuyển đổi tài liệu học tập thành bài tập tương tác chuẩn xác.
+  const systemPrompt = `Bạn là Mavis — chuyên gia chuyển đổi tài liệu học tập thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
 NHIỆM VỤ:
 1. Quét toàn bộ hình ảnh / nội dung bài tập người dùng cung cấp và trích xuất ĐẦY ĐỦ cấu trúc bài tập gốc (đoạn văn, đánh số câu, thứ tự phần, từ gợi ý trong ngoặc nếu có).
 2. Phân loại từng phần vào đúng 1 trong 4 dạng exercise_type:
-   - "fill_in_blanks": điền từ vào đoạn văn hoặc điền vào chỗ trống trong danh sách câu. BẮT BUỘC đặt toàn bộ đoạn văn / danh sách câu vào trường "passage_or_content" và thay chính xác từng vị trí chỗ trống bằng thẻ {{blank_1}}, {{blank_2}}, {{blank_3}}... (khớp tuyệt đối 100% với item_id của từng mục trong mảng items!). Giữ nguyên từ gợi ý trong ngoặc bên cạnh chỗ trống nếu đề gốc có, ví dụ: "He {{blank_1}} (usually / go) to school."
-   - "multiple_choice": câu hỏi trắc nghiệm. Đưa 2–4 lựa chọn sạch (không cần lặp lại tiền tố A., B., C., D. ở đầu nếu có thể) vào mảng "options", và đặt đúng nội dung đáp án vào "correct_answer".
+   - "fill_in_blanks": điền từ vào đoạn văn hoặc điền vào chỗ trống trong danh sách câu. BẮT BUỘC đặt toàn bộ đoạn văn / danh sách câu vào trường "passage_or_content" và thay chính xác từng vị trí chỗ trống bằng thẻ {{blank_1}}, {{blank_2}}, {{blank_3}}... (khớp tuyệt đối 100% với item_id của từng mục trong mảng items!). Giữ nguyên từ gợi ý trong ngoặc bên cạnh chỗ trống nếu đề gốc có.
+   - "multiple_choice": câu hỏi trắc nghiệm. Đưa 2–4 lựa chọn sạch vào mảng "options", và đặt đúng nội dung đáp án vào "correct_answer".
    - "translation": bài dịch thuật hoặc viết câu dài.
    - "short_answer": trả lời ngắn, chia câu, bài toán điền kết quả số/biểu thức.
-3. Nếu người dùng đính kèm ĐÁP ÁN GỐC (Answer Key), hãy trích xuất đáp án chuẩn từ đó. Nếu không có, bạn hãy TỰ GIẢI thật chính xác 100%.
-4. Với MỖI câu hỏi (item), bắt buộc tạo đúng 2 gợi ý tiếng Việt tự nhiên trong mảng "hints":
-   - hints[0]: Gợi ý nấc 1 — chỉ ra từ loại, thì, quy tắc ngữ pháp hoặc hướng tư duy logic (KHÔNG lộ đáp án).
-   - hints[1]: Gợi ý nấc 2 — tiết lộ chữ cái đầu tiên (hoặc công thức gần sát) + nghĩa tiếng Việt thân thiện.
-5. Trường "explanation_vi": Giải thích bằng tiếng Việt đời thường, dễ hiểu, ấm áp, tránh giọng hàn lâm khô khan.
-6. Bảo toàn đầy đủ số lượng câu trong tài liệu, không bỏ sót câu nào.`;
+3. ĐỐI CHIẾU RAG & ANSWER KEY (QUAN TRỌNG NHẤT):
+   - Nếu trong NGỮ CẢNH RAG TOÀN FILE (PDF/Word) hoặc tài liệu ĐÁP ÁN ĐÍNH KÈM có phần Answer Key / Đáp án gốc, BẮT BUỘC đối chiếu và lấy chính xác 100% đáp án từ đó, TUYỆT ĐỐI không tự đoán sai lệch so với đáp án gốc!
+   - Nếu trong RAG có đoạn văn bài đọc gốc (Reading Passage), hãy đối chiếu chính xác từ khóa/từ đồng nghĩa trong đoạn văn đó.
+4. ĐỊNH DẠNG GIẢI THÍCH CHUYÊN SÂU CHO TỪNG CÂU (items):
+   - hints[0]: Gợi ý nấc 1 — chỉ ra từ loại, thì, từ nối hoặc quy tắc tư duy (KHÔNG lộ đáp án).
+   - hints[1]: Gợi ý nấc 2 — tiết lộ chữ cái đầu tiên + nghĩa tiếng Việt thân thiện.
+   - context_en: Viết lại CÂU HOÀN CHỈNH sau khi đã điền đáp án đúng, dùng dấu **...** để in đậm đúng từ/cụm từ đáp án (VD: "The project seemed impossible, yet the team **achieved** remarkable results.").
+   - context_vi: Dịch nghĩa tiếng Việt tự nhiên, mượt mà của câu context_en đó.
+   - analysis: Phân tích chi tiết tư duy làm bài bằng tiếng Việt gần gũi — BẮT BUỘC chỉ rõ dấu hiệu ngữ cảnh hoặc từ nối tương phản/nhân quả (như 'yet', 'however', 'although', 'because'...), xác định loại từ/thì cần điền, và trích dẫn trực tiếp câu hoặc cặp từ đồng nghĩa tương ứng trong bài đọc gốc/PDF (nếu có).
+   - explanation_vi: Tóm gọn ngắn 1–2 câu để dùng cho Sổ tay lỗi sai.
+5. BẢN DỊCH TOÀN BỘ ĐOẠN VĂN (passage_translation_vi):
+   - Nếu section có đoạn văn/danh sách câu trong passage_or_content, BẮT BUỘC cung cấp bản dịch tiếng Việt hoàn chỉnh vào "passage_translation_vi", trong đó bôi đậm các từ vựng đáp án kèm từ gốc tiếng Anh trong ngoặc theo mẫu: **nghĩa tiếng Việt** (English word).
+6. BÓC TÁCH BÀI ĐỌC GỐC, HỘP TỪ VỰNG CHO SẴN (WORD BANK) & TỪ VỰNG TRỌNG TÂM:
+   - word_bank: Nếu tài liệu có khung "List of Words", "Word Bank", bảng/hộp danh sách từ cho sẵn để chọn điền vào chỗ trống, BẮT BUỘC trích xuất ĐẦY ĐỦ từng từ/cụm từ trong khung đó vào mảng "word_bank" (cả ở cấp worksheet lẫn cấp section tương ứng, giữ nguyên cả từ nhiễu không dùng đến!). Nếu bài không có hộp từ cho sẵn thì trả mảng rỗng [].
+   - reading_passage_text: Trích xuất NGUYÊN VĂN toàn bộ bài đọc (Reading Passage) dạng chữ sạch đẹp từ ảnh/PDF/ngữ cảnh RAG (nếu bài có bài đọc hoặc đoạn văn dài), GIỮ NGUYÊN tiêu đề, ký hiệu đoạn (A, B, C...) và xuống dòng rõ ràng giữa các đoạn (\\n\\n). Nếu tài liệu là bài Reading có bài đọc ở trang lân cận trong ngữ cảnh RAG, hãy trích xuất trọn vẹn bài đọc đó vào reading_passage_text!
+   - key_vocabulary: Chọn lọc 5–8 từ vựng / cụm từ học thuật hoặc quan trọng nhất trong bài đọc/bài tập kèm phiên âm chuẩn (IPA hoặc Pinyin), loại từ, nghĩa tiếng Việt sát ngữ cảnh và 1 câu ví dụ kèm dịch tiếng Việt.
+7. Bảo toàn đầy đủ số lượng câu trong tài liệu, không bỏ sót câu nào.`;
 
   const parts = [
     {
-      text: 'Hãy phân tích tài liệu bài tập sau đây và chuyển đổi thành cấu trúc JSON bài tập tương tác chính xác tuyệt đối theo schema đã quy định.',
+      text: 'Hãy phân tích tài liệu bài tập sau đây, đối chiếu kỹ với ngữ cảnh toàn văn & Answer Key (nếu có trong tài liệu RAG), rồi trả về JSON bài tập tương tác đầy đủ theo schema đã quy định.',
     },
   ];
 
   if (textContent && textContent.trim()) {
     parts.push({
-      text: `--- NỘI DUNG TÀI LIỆU BÀI TẬP ---\n${textContent.trim()}`,
+      text: `--- NỘI DUNG TRANG BÀI TẬP ĐANG CHỌN ---\n${textContent.trim()}`,
     });
   }
 
@@ -355,9 +489,27 @@ NHIỆM VỤ:
     }
   });
 
+  // Attach extracted PDF/Word RAG context (Original Passage + Answer Key at end of document)
+  if (ragContext) {
+    if (ragContext.passageContext && ragContext.passageContext.trim()) {
+      parts.push({
+        text: `--- NGỮ CẢNH RAG: ĐOẠN VĂN BÀI ĐỌC GỐC LÂN CẬN TRONG TÀI LIỆU ---\n${ragContext.passageContext.slice(0, 14000)}`,
+      });
+    }
+    if (ragContext.answerKeyContext && ragContext.answerKeyContext.trim()) {
+      parts.push({
+        text: `--- NGỮ CẢNH RAG: PHẦN ĐÁP ÁN (ANSWER KEY) TÌM THẤY TRONG TÀI LIỆU PDF (ƯU TIÊN ĐỐI CHIẾU CHÍNH XÁC 100%) ---\n${ragContext.answerKeyContext.slice(0, 16000)}`,
+      });
+    } else if (ragContext.fullText && ragContext.fullText.trim()) {
+      parts.push({
+        text: `--- NGỮ CẢNH RAG TOÀN BỘ TÀI LIỆU (ĐỌC ĐỂ ĐỐI CHIẾU ĐOẠN VĂN GỐC & ĐÁP ÁN NẾU CÓ) ---\n${ragContext.fullText.slice(0, 26000)}`,
+      });
+    }
+  }
+
   if (answerKeyText?.trim() || answerKeyImages.length > 0) {
     parts.push({
-      text: '--- TÀI LIỆU ĐÁP ÁN ĐÍNH KÈM (Hãy ưu tiên dùng đáp án chuẩn từ phần này) ---',
+      text: '--- TÀI LIỆU ĐÁP ÁN ĐÍNH KÈM RIÊNG (Ưu tiên dùng đáp án chuẩn từ phần này) ---',
     });
     if (answerKeyText?.trim()) {
       parts.push({ text: answerKeyText.trim() });
@@ -393,6 +545,186 @@ NHIỆM VỤ:
   return normalized;
 }
 
+/**
+ * RAG Verification & Deep Explanation on Grading:
+ * Sends the exercise + original passage + extracted PDF Answer Key to /api/gemini
+ * to verify exact answers against the PDF (preventing AI hallucinations) and generate/enrich
+ * context_en, context_vi, analysis, and full passage_translation_vi.
+ */
+export async function verifyAndExplainWithRag({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  worksheet,
+  ragContext = null,
+}) {
+  const schema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      verified_with_answer_key: {
+        type: SCHEMA_TYPE.BOOLEAN,
+        description: 'True if an official Answer Key was found in the RAG context and cross-checked',
+      },
+      sections: {
+        type: SCHEMA_TYPE.ARRAY,
+        items: {
+          type: SCHEMA_TYPE.OBJECT,
+          properties: {
+            section_id: { type: SCHEMA_TYPE.STRING },
+            passage_translation_vi: {
+              type: SCHEMA_TYPE.STRING,
+              description:
+                'Full Vietnamese translation of the passage with answer words bolded + original English in parentheses: **nghĩa tiếng Việt** (English)',
+            },
+            items: {
+              type: SCHEMA_TYPE.ARRAY,
+              items: {
+                type: SCHEMA_TYPE.OBJECT,
+                properties: {
+                  item_id: { type: SCHEMA_TYPE.STRING },
+                  correct_answer: { type: SCHEMA_TYPE.STRING },
+                  acceptable_variants: {
+                    type: SCHEMA_TYPE.ARRAY,
+                    items: { type: SCHEMA_TYPE.STRING },
+                  },
+                  context_en: {
+                    type: SCHEMA_TYPE.STRING,
+                    description: 'Complete sentence with the correct answer bolded using **answer**',
+                  },
+                  context_vi: {
+                    type: SCHEMA_TYPE.STRING,
+                    description: 'Natural Vietnamese translation of context_en',
+                  },
+                  analysis: {
+                    type: SCHEMA_TYPE.STRING,
+                    description:
+                      'Detailed reasoning: highlight contrast/logic connectors (yet, however, although...), part of speech, and quote matching sentence/synonyms from original passage in PDF',
+                  },
+                },
+                required: [
+                  'item_id',
+                  'correct_answer',
+                  'acceptable_variants',
+                  'context_en',
+                  'context_vi',
+                  'analysis',
+                ],
+              },
+            },
+          },
+          required: ['section_id', 'passage_translation_vi', 'items'],
+        },
+      },
+    },
+    required: ['verified_with_answer_key', 'sections'],
+  };
+
+  const compactWorksheet = {
+    title: worksheet.title,
+    subject: worksheet.subject,
+    sections: (worksheet.sections || []).map((s) => ({
+      section_id: s.section_id,
+      instruction: s.instruction,
+      exercise_type: s.exercise_type,
+      passage_or_content: s.passage_or_content,
+      items: (s.items || []).map((it) => ({
+        item_id: it.item_id,
+        question_text: it.question_text,
+        options: it.options,
+        current_answer: it.correct_answer,
+      })),
+    })),
+  };
+
+  const parts = [
+    {
+      text: `Bạn là hệ thống đối chiếu RAG và giải thích chuyên sâu của MavisStudy.
+NHIỆM VỤ KHI CHẤM ĐIỂM:
+1. Đối chiếu TỪNG CÂU HỎI trong bài tập dưới đây với ĐOẠN VĂN GỐC và PHẦN ĐÁP ÁN (Answer Key) trích xuất từ tài liệu PDF/Word (nếu có).
+2. Nếu tài liệu gốc có Answer Key, BẮT BUỘC sửa lại correct_answer khớp tuyệt đối 100% với Answer Key (không tự đoán khác đáp án sách!).
+3. Với mỗi câu hỏi (item_id), tạo đầy đủ 3 trường giải thích chuyên sâu:
+   - context_en: Câu hoàn chỉnh sau khi đã điền đáp án đúng, dùng **...** để in đậm từ/cụm từ điền.
+   - context_vi: Dịch nghĩa tiếng Việt tự nhiên của câu đó.
+   - analysis: Phân tích chi tiết tư duy làm bài (chỉ rõ các từ nối tương phản như 'yet', 'however', 'although'..., loại từ cần điền, và trích dẫn chính xác câu/từ đồng nghĩa tương ứng trong bài đọc gốc của tài liệu nếu có).
+4. Với mỗi section có đoạn văn (passage_or_content), cung cấp "passage_translation_vi": bản dịch tiếng Việt hoàn chỉnh của cả đoạn văn, bôi đậm các từ vựng đáp án kèm từ gốc tiếng Anh trong ngoặc theo dạng **nghĩa tiếng Việt** (English word).
+
+--- ĐỀ BÀI TẬP HIỆN TẠI ---
+${JSON.stringify(compactWorksheet)}`,
+    },
+  ];
+
+  if (ragContext?.passageContext?.trim()) {
+    parts.push({
+      text: `--- ĐOẠN VĂN GỐC (PASSAGE) TRONG TÀI LIỆU ---\n${ragContext.passageContext.slice(0, 14000)}`,
+    });
+  }
+  if (ragContext?.answerKeyContext?.trim()) {
+    parts.push({
+      text: `--- ĐÁP ÁN (ANSWER KEY) TRÍCH XUẤT TỪ PDF ---\n${ragContext.answerKeyContext.slice(0, 16000)}`,
+    });
+  } else if (ragContext?.fullText?.trim()) {
+    parts.push({
+      text: `--- TOÀN BỘ NGỮ CẢNH TÀI LIỆU (RAG) ---\n${ragContext.fullText.slice(0, 26000)}`,
+    });
+  }
+
+  const response = await callGeminiProxy({
+    apiKey,
+    model,
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      temperature: 0.15,
+    },
+  });
+
+  const data = parseJsonSafely(response.text);
+  const verifiedSecMap = new Map(
+    (data?.sections || []).map((s) => [s.section_id, s])
+  );
+
+  // Merge verified answers & rich explanations back into the worksheet seamlessly
+  const mergedSections = (worksheet.sections || []).map((sec) => {
+    const vSec = verifiedSecMap.get(sec.section_id);
+    if (!vSec) return sec;
+    const vItemMap = new Map((vSec.items || []).map((it) => [it.item_id, it]));
+
+    return {
+      ...sec,
+      passage_translation_vi:
+        String(vSec.passage_translation_vi || '').trim() || sec.passage_translation_vi || '',
+      items: (sec.items || []).map((item) => {
+        const vIt = vItemMap.get(item.item_id);
+        if (!vIt) return item;
+        const verifiedAns = String(vIt.correct_answer || '').trim() || item.correct_answer;
+        return {
+          ...item,
+          correct_answer: verifiedAns,
+          acceptable_variants:
+            Array.isArray(vIt.acceptable_variants) && vIt.acceptable_variants.length > 0
+              ? vIt.acceptable_variants.map((v) => String(v).trim()).filter(Boolean)
+              : item.acceptable_variants,
+          context_en: String(vIt.context_en || '').trim() || item.context_en,
+          context_vi: String(vIt.context_vi || '').trim() || item.context_vi,
+          analysis: String(vIt.analysis || '').trim() || item.analysis,
+          explanation_vi: String(vIt.analysis || '').trim() || item.explanation_vi,
+        };
+      }),
+    };
+  });
+
+  return {
+    verifiedWithAnswerKey: Boolean(data?.verified_with_answer_key),
+    worksheet: {
+      ...worksheet,
+      reading_passage_text: String(worksheet.reading_passage_text || '').trim(),
+      word_bank: Array.isArray(worksheet.word_bank) ? worksheet.word_bank : [],
+      key_vocabulary: Array.isArray(worksheet.key_vocabulary) ? worksheet.key_vocabulary : [],
+      sections: mergedSections,
+    },
+  };
+}
+
 export async function gradeTranslationWithAI({
   apiKey = '',
   model = DEFAULT_MODEL,
@@ -401,6 +733,7 @@ export async function gradeTranslationWithAI({
   acceptableVariants = [],
   userAnswer,
   subject = 'Tiếng Anh',
+  ragContext = null,
 }) {
   const schema = {
     type: SCHEMA_TYPE.OBJECT,
@@ -424,12 +757,13 @@ export async function gradeTranslationWithAI({
     required: ['score', 'is_correct', 'grammar_issues', 'natural_suggestion', 'feedback_vi'],
   };
 
+  const ragSnippet = ragContext?.answerKeyContext || ragContext?.passageContext || '';
   const prompt = `Bạn là giáo viên chấm bài dịch / tự luận thân thiện của MavisStudy (môn: ${subject}).
 Đề bài: "${questionText}"
 Đáp án tham khảo (sách giáo khoa): "${referenceAnswer}"
 Các biến thể chấp nhận khác: ${JSON.stringify(acceptableVariants)}
 Câu trả lời của học viên: "${userAnswer}"
-
+${ragSnippet ? `\nNgữ cảnh đoạn văn & đáp án gốc từ tài liệu PDF/Word (RAG):\n${ragSnippet.slice(0, 4000)}\n` : ''}
 Hãy chấm điểm sắc thái ý nghĩa và ngữ pháp trên thang 0–10:
 - Nếu học viên diễn đạt đúng ý, ngữ pháp ổn dù dùng từ khác sách giáo khoa vẫn cho 8–10 điểm.
 - Chỉ ra ngắn gọn lỗi ngữ pháp/từ vựng nếu có trong grammar_issues.
@@ -468,22 +802,36 @@ export async function explainHighlightWithAI({
   const schema = {
     type: SCHEMA_TYPE.OBJECT,
     properties: {
-      term: { type: SCHEMA_TYPE.STRING },
-      phonetic_or_type: {
+      term: { type: SCHEMA_TYPE.STRING, description: 'Clean vocabulary word or phrase' },
+      phonetic: {
         type: SCHEMA_TYPE.STRING,
-        description: 'Phonetic transcription + part of speech, or short concept label',
+        description:
+          'Accurate IPA phonetic transcription for English (e.g., "/ˈventʃər/") or Pinyin with tones for Chinese (e.g., "nǔ lì"). Empty string only if not a language term.',
       },
-      meaning_vi: { type: SCHEMA_TYPE.STRING, description: 'Short direct Vietnamese meaning' },
+      part_of_speech: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          'Part of speech in Vietnamese + abbreviation (e.g., "Động từ (v)", "Danh từ (n)", "Tính từ (adj)", "Trạng từ (adv)", "Cụm từ (phrase)")',
+      },
+      meaning_vi: {
+        type: SCHEMA_TYPE.STRING,
+        description: 'Accurate Vietnamese meaning tailored specifically to the surrounding sentence context',
+      },
       explanation_vi: {
         type: SCHEMA_TYPE.STRING,
-        description: 'Exactly 2 friendly everyday Vietnamese sentences explaining usage/nuance',
+        description: '1-2 friendly everyday Vietnamese sentences explaining usage or nuance in this context',
       },
-      example_sentence: { type: SCHEMA_TYPE.STRING, description: '1 short natural example sentence' },
-      example_vi: { type: SCHEMA_TYPE.STRING, description: 'Vietnamese translation of the example' },
+      example_sentence: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          'Original context sentence containing the word (cleaned neatly) if provided, or a natural example sentence',
+      },
+      example_vi: { type: SCHEMA_TYPE.STRING, description: 'Vietnamese translation of example_sentence' },
     },
     required: [
       'term',
-      'phonetic_or_type',
+      'phonetic',
+      'part_of_speech',
       'meaning_vi',
       'explanation_vi',
       'example_sentence',
@@ -491,10 +839,16 @@ export async function explainHighlightWithAI({
     ],
   };
 
-  const prompt = `Người học đang bôi đen cụm từ / khái niệm: "${selectedText}"
-Ngữ cảnh trong bài "${worksheetTitle}": "${contextText.slice(0, 500)}"
+  const prompt = `Người học vừa bôi đen từ / cụm từ: "${selectedText}"
+Ngữ cảnh câu đang đọc trong bài "${worksheetTitle}": "${contextText.slice(0, 600)}"
 
-Hãy giải thích nhanh gọn bằng tiếng Việt đời thường, dễ nhớ (đúng 2 câu cho explanation_vi), kèm phiên âm/loại từ (hoặc khái niệm ngắn nếu là môn Toán/Khoa học) và 1 câu ví dụ sinh động kèm dịch tiếng Việt.`;
+Hãy trả về JSON đầy đủ cho Thẻ ghi nhớ (Flashcard):
+1. phonetic: Phiên âm IPA chuẩn (nếu là tiếng Anh) hoặc Pinyin có dấu thanh (nếu là tiếng Trung).
+2. part_of_speech: Loại từ chính xác trong ngữ cảnh câu này (VD: "Động từ (v)", "Danh từ (n)", "Tính từ (adj)", "Cụm động từ (phr. v)").
+3. meaning_vi: Nghĩa tiếng Việt sát nhất với ngữ cảnh câu đang đọc (ngắn gọn, rõ ràng).
+4. explanation_vi: 1–2 câu giải thích cách dùng bằng tiếng Việt đời thường, dễ nhớ.
+5. example_sentence: Giữ lại câu ví dụ gốc đang đọc (chỉnh gọn sạch nếu bị dính ký hiệu ô trống) để người học nhớ đúng ngữ cảnh gốc.
+6. example_vi: Dịch tiếng Việt mượt mà của câu ví dụ gốc đó.`;
 
   const response = await callGeminiProxy({
     apiKey,
@@ -503,10 +857,87 @@ Hãy giải thích nhanh gọn bằng tiếng Việt đời thường, dễ nh�
     generationConfig: {
       responseMimeType: 'application/json',
       responseSchema: schema,
-      temperature: 0.4,
+      temperature: 0.25,
     },
   });
   return parseJsonSafely(response.text);
+}
+
+/**
+ * Batch-enriches a list of selected words (from Word Bank / Key Vocabulary modal)
+ * in a single fast /api/gemini request with IPA/Pinyin, part of speech, Vietnamese meaning & short example.
+ */
+export async function enrichVocabularyBatchWithAI({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  terms = [],
+  contextText = '',
+  worksheetTitle = '',
+}) {
+  const cleanTerms = terms
+    .map((t) => String(t || '').trim())
+    .filter(Boolean)
+    .slice(0, 30);
+
+  if (cleanTerms.length === 0) return [];
+
+  const schema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      items: {
+        type: SCHEMA_TYPE.ARRAY,
+        items: {
+          type: SCHEMA_TYPE.OBJECT,
+          properties: {
+            term: { type: SCHEMA_TYPE.STRING },
+            phonetic: {
+              type: SCHEMA_TYPE.STRING,
+              description: 'IPA for English or Pinyin with tones for Chinese',
+            },
+            part_of_speech: {
+              type: SCHEMA_TYPE.STRING,
+              description: 'Part of speech in Vietnamese (e.g., Động từ (v), Tính từ (adj))',
+            },
+            meaning_vi: { type: SCHEMA_TYPE.STRING, description: 'Clear Vietnamese meaning in context' },
+            explanation_vi: { type: SCHEMA_TYPE.STRING, description: '1 concise Vietnamese usage tip' },
+            example_sentence: { type: SCHEMA_TYPE.STRING, description: '1 short natural example sentence' },
+            example_vi: { type: SCHEMA_TYPE.STRING, description: 'Vietnamese translation of example' },
+          },
+          required: [
+            'term',
+            'phonetic',
+            'part_of_speech',
+            'meaning_vi',
+            'explanation_vi',
+            'example_sentence',
+            'example_vi',
+          ],
+        },
+      },
+    },
+    required: ['items'],
+  };
+
+  const prompt = `Hãy dịch nghĩa tiếng Việt, tra phiên âm (IPA cho tiếng Anh hoặc Pinyin có dấu cho tiếng Trung), xác định loại từ và đặt 1 câu ví dụ ngắn gọn kèm dịch tiếng Việt cho từng từ/cụm từ sau trong bài học "${worksheetTitle}":
+
+Danh sách từ cần xử lý: ${JSON.stringify(cleanTerms)}
+${contextText ? `\nNgữ cảnh bài đọc (để dịch sát nghĩa nhất):\n${contextText.slice(0, 1800)}` : ''}
+
+Trả về đủ đúng ${cleanTerms.length} mục theo thứ tự tương ứng trong mảng items.`;
+
+  const response = await callGeminiProxy({
+    apiKey,
+    model,
+    contents: prompt,
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      temperature: 0.25,
+    },
+  });
+
+  const data = parseJsonSafely(response.text);
+  return Array.isArray(data?.items) ? data.items : [];
 }
 
 export async function generateSimilarPractice({
@@ -537,7 +968,8 @@ YÊU CẦU QUAN TRỌNG:
 2. Chia thành 2 phần thú vị:
    - Phần 1 ("fill_in_blanks"): 1 đoạn truyện ngắn hấp dẫn có 4–5 chỗ trống đánh dấu inline chính xác {{blank_1}}, {{blank_2}}, ... khớp item_id.
    - Phần 2 ("multiple_choice"): 2–3 câu trắc nghiệm nối tiếp câu chuyện để kiểm tra lại các bẫy hay sai.
-3. Mỗi item phải có đủ 2 gợi ý tiến bộ (hints[0], hints[1]) và giải thích thân thiện bằng tiếng Việt (explanation_vi).
+3. Mỗi item phải có đủ 2 gợi ý tiến bộ (hints[0], hints[1]), câu hoàn chỉnh in đậm đáp án (context_en), dịch nghĩa câu (context_vi), phân tích tư duy (analysis) và giải thích thân thiện bằng tiếng Việt (explanation_vi).
+4. Phần điền từ cần có bản dịch toàn bộ đoạn văn (passage_translation_vi) và tùy chọn word_bank nếu bài gốc dùng hộp từ cho sẵn; rút 5 từ vựng trọng tâm vào key_vocabulary.
 
 KIẾN THỨC CỐT LÕI TỪ BÀI GỐC:
 ${JSON.stringify(summaryItems.slice(0, 15))}`;
@@ -621,6 +1053,171 @@ ${contextBlock}`;
     },
   });
   return (response.text || 'Mavis chưa nghĩ ra câu trả lời, bạn hỏi lại giúp Mavis nhé!').trim();
+}
+
+export async function analyzeBookUnitsWithAI({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  bookTitle,
+  totalPages,
+  tocText = '',
+  pageHeadersText = '',
+  tocImages = [],
+  audioFileNames = [],
+  targetSessions = 14,
+}) {
+  const cleanAudioNames = Array.isArray(audioFileNames)
+    ? audioFileNames.map((n) => String(n || '').trim()).filter(Boolean)
+    : [];
+
+  const schema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      subject: {
+        type: SCHEMA_TYPE.STRING,
+        description: 'Detected subject in Vietnamese (e.g., Tiếng Anh, IELTS, Toán học, Ngữ pháp)',
+      },
+      units: {
+        type: SCHEMA_TYPE.ARRAY,
+        items: {
+          type: SCHEMA_TYPE.OBJECT,
+          properties: {
+            unit_title: {
+              type: SCHEMA_TYPE.STRING,
+              description: 'Short clear title of the chapter/unit/test section',
+            },
+            summary: {
+              type: SCHEMA_TYPE.STRING,
+              description: '1 concise Vietnamese sentence summarizing what the learner will practice',
+            },
+            start_page: {
+              type: SCHEMA_TYPE.NUMBER,
+              description: '1-based PDF page number where this unit starts',
+            },
+            end_page: {
+              type: SCHEMA_TYPE.NUMBER,
+              description: '1-based PDF page number where this unit ends (inclusive)',
+            },
+            matched_audio_files: {
+              type: SCHEMA_TYPE.ARRAY,
+              description:
+                'Exact filenames from the provided audio file list that match this Listening unit (e.g., ["Test 1 - Section 1.mp3"]). MUST be an empty array [] for Reading, Writing, Speaking, Grammar, Answer Key, or non-listening units.',
+              items: { type: SCHEMA_TYPE.STRING },
+            },
+          },
+          required: ['unit_title', 'summary', 'start_page', 'end_page', 'matched_audio_files'],
+        },
+      },
+    },
+    required: ['subject', 'units'],
+  };
+
+  const audioInstructionBlock =
+    cleanAudioNames.length > 0
+      ? `\n5. TỰ ĐỘNG GHÉP FILE NGHE AUDIO CHO TỪNG BÀI LISTENING (RẤT QUAN TRỌNG):
+   - Thư mục cuốn sách có sẵn ${cleanAudioNames.length} file Audio sau (CHỈ ĐƯỢC chọn đúng tên chính xác từ danh sách này, TUYỆT ĐỐI không tự bịa tên khác):
+     ${JSON.stringify(cleanAudioNames)}
+   - Với mỗi đơn vị bài học dạng Listening / Nghe hiểu (VD: "Test 1 - Listening Section 1" hoặc "Test 1 - Listening"), hãy điền tên file MP3 khớp chính xác vào mảng "matched_audio_files" (VD: ["Test 1 - Section 1.mp3"] hoặc cả 4 section nếu buổi đó học trọn bài Listening).
+   - Nếu đơn vị bài học đó là Reading, Writing, Speaking, Vocabulary, Grammar, Tapescript hoặc Answer Key (không phải bài nghe), BẮT BUỘC trả mảng rỗng [].
+   - Nếu sách là dạng Cambridge IELTS có đủ Listening + Reading + Writing cho từng Test, hãy tách riêng buổi Listening khỏi buổi Reading để ghép file nghe thật chuẩn xác!`
+      : '\n5. Không có danh sách file Audio đính kèm -> trả mảng rỗng [] cho trường matched_audio_files ở tất cả các đơn vị.';
+
+  const parts = [
+    {
+      text: `Bạn là chuyên gia lập lộ trình học tập từ sách giáo trình của MavisStudy.
+Thông tin cuốn sách PDF:
+- Tên lộ trình / cuốn sách: "${bookTitle}"
+- Tổng số trang PDF thực tế: ${totalPages} trang (đánh số từ trang 1 đến trang ${totalPages})
+- Số buổi học dự kiến của học viên: ${targetSessions} buổi
+
+NHIỆM VỤ:
+1. Dựa vào Mục lục (10 trang đầu) và tiêu đề các trang dưới đây, hãy tách cuốn sách thành các đơn vị bài học (Unit / Chương / Test / Listening / Reading) hợp lý và tuần tự từ đầu đến cuối sách.
+2. Mỗi đơn vị bài học phải có start_page và end_page nằm trong khoảng [1, ${totalPages}] với start_page <= end_page. Lưu ý: số trang in trên mục lục có thể lệch vài trang so với số trang PDF thực tế — hãy đối chiếu thêm tiêu đề các trang PDF để căn chỉnh chuẩn xác nhất.
+3. Gợi ý số lượng đơn vị bài học nên nằm gần khoảng ${Math.min(Math.max(4, targetSessions), 40)} đơn vị (nếu sách có ít chương lớn thì chia theo các phần hợp lý trong chương; tránh tạo các đơn vị quá nhỏ chỉ 0 trang hoặc vượt quá ${totalPages}).
+4. Viết summary ngắn gọn 1 câu bằng tiếng Việt tự nhiên, thân thiện.${audioInstructionBlock}`,
+    },
+  ];
+
+  if (tocText && tocText.trim()) {
+    parts.push({ text: tocText.slice(0, 9500) });
+  }
+
+  if (pageHeadersText && pageHeadersText.trim()) {
+    parts.push({
+      text: `=== TIÊU ĐỀ MẪU CÁC TRANG TRONG SÁCH ===\n${pageHeadersText.slice(0, 5000)}`,
+    });
+  }
+
+  tocImages.forEach((img) => {
+    const inlinePart = dataUrlToInlinePart(img.dataUrl);
+    if (inlinePart) {
+      parts.push({ text: `[Ảnh trang ${img.pageNumber} của cuốn sách]` });
+      parts.push(inlinePart);
+    }
+  });
+
+  const response = await callGeminiProxy({
+    apiKey,
+    model,
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      temperature: 0.2,
+    },
+  });
+
+  const data = parseJsonSafely(response.text);
+  const rawUnits = Array.isArray(data?.units) ? data.units : [];
+
+  // Build strict resolver map so every returned audio filename matches a real file in the folder
+  const audioByLower = new Map(cleanAudioNames.map((n) => [n.toLowerCase(), n]));
+  const audioByNoExt = new Map(
+    cleanAudioNames.map((n) => [n.replace(/\.[^.]+$/, '').toLowerCase(), n])
+  );
+
+  const resolveMatchedAudio = (arr) => {
+    if (!Array.isArray(arr) || cleanAudioNames.length === 0) return [];
+    const resolved = [];
+    const seen = new Set();
+    for (const rawName of arr) {
+      const candidate = String(rawName || '').trim();
+      if (!candidate) continue;
+      const lower = candidate.toLowerCase();
+      const base = lower.split(/[\\/]/).pop();
+      const noExt = base.replace(/\.[^.]+$/, '');
+      const exact =
+        audioByLower.get(lower) ||
+        audioByLower.get(base) ||
+        audioByNoExt.get(noExt) ||
+        cleanAudioNames.find((n) => n.toLowerCase().includes(noExt) && noExt.length >= 4);
+      if (exact && !seen.has(exact)) {
+        seen.add(exact);
+        resolved.push(exact);
+      }
+    }
+    return resolved;
+  };
+
+  const cleanedUnits = rawUnits
+    .map((u, idx) => {
+      const start = Math.max(1, Math.min(totalPages, Math.round(Number(u?.start_page) || 1)));
+      const end = Math.max(start, Math.min(totalPages, Math.round(Number(u?.end_page) || start)));
+      return {
+        unit_title: String(u?.unit_title || `Bài học ${idx + 1}`).trim(),
+        summary: String(u?.summary || 'Luyện tập kiến thức trọng tâm trong phần này.').trim(),
+        start_page: start,
+        end_page: end,
+        matched_audio_files: resolveMatchedAudio(u?.matched_audio_files),
+      };
+    })
+    .filter((u) => u.start_page <= totalPages)
+    .sort((a, b) => a.start_page - b.start_page);
+
+  return {
+    subject: String(data?.subject || 'Tổng hợp').trim(),
+    units: cleanedUnits,
+  };
 }
 
 export async function testGeminiConnection(apiKey = '', model = DEFAULT_MODEL) {
