@@ -2077,7 +2077,7 @@ export default function FlashcardDeck({
                     </div>
 
                     <div className="text-center text-[11px] font-bold text-[#9B7B6B] pt-2">
-                      Chọn mức độ nhớ bên dưới để Thamie tự xếp lịch ôn SRS nhé!
+                      Chọn mức độ nhớ bên dưới để Trợ lý Mavis AI tự xếp lịch ôn SRS nhé!
                     </div>
                   </div>
                 </div>

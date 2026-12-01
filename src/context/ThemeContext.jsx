@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { computeCelestialArcs } from '../utils/skyAtmosphere';
 
 const STORAGE_THEME_KEY = 'mavis_theme_mode_v1';
+const STORAGE_BG_STYLE_KEY = 'mavis_bg_style_v1';
 const STORAGE_EFFECTS_KEY = 'mavis_ambient_effects_v1';
 
 /**
@@ -23,6 +24,7 @@ export const THEME_TIME_PRESETS = [
 
 const PRESET_MAP = new Map(THEME_TIME_PRESETS.map((p) => [p.id, p]));
 const VALID_MODES = new Set(['auto', ...THEME_TIME_PRESETS.map((p) => p.id)]);
+const VALID_BG_STYLES = new Set(['scenic', 'minimal']);
 
 function normalizeThemeMode(raw) {
   const cleaned = String(raw || '').trim().toLowerCase();
@@ -30,6 +32,11 @@ function normalizeThemeMode(raw) {
   if (cleaned === 'day') return 'noon';
   if (VALID_MODES.has(cleaned)) return cleaned;
   return 'auto';
+}
+
+function normalizeBackgroundStyle(raw) {
+  const cleaned = String(raw || '').trim().toLowerCase();
+  return VALID_BG_STYLES.has(cleaned) ? cleaned : 'scenic';
 }
 
 function readInitialThemeMode() {
@@ -40,9 +47,17 @@ function readInitialThemeMode() {
   }
 }
 
+function readInitialBackgroundStyle() {
+  try {
+    return normalizeBackgroundStyle(localStorage.getItem(STORAGE_BG_STYLE_KEY));
+  } catch {
+    return 'scenic';
+  }
+}
+
 function readInitialEffectsEnabled() {
   // Always open ON by default whenever the user visits the app;
-  // user can click the Effects toggle anytime during their session to turn everything OFF.
+  // user can toggle individual effects (Click / Ambient) or turn both OFF anytime.
   return true;
 }
 
@@ -134,10 +149,25 @@ export function getThemeModeIcon(themeMode) {
 
 const ThemeContext = createContext({
   themeMode: 'auto',
+  backgroundStyle: 'scenic',
+  bgMotionEnabled: true,
+  minimalWavesEnabled: true,
   effectiveTheme: 'day',
   skyPhase: 'midday',
   effectiveDecimalHour: 11.0,
   effectsEnabled: true,
+  ambientEffectsEnabled: true,
+  clickEffectsEnabled: true,
+  setBackgroundStyle: () => {},
+  setBgMotionEnabled: () => {},
+  toggleBgMotion: () => {},
+  setMinimalWavesEnabled: () => {},
+  toggleMinimalWaves: () => {},
+  setAmbientEffectsEnabled: () => {},
+  setClickEffectsEnabled: () => {},
+  toggleAmbientEffects: () => {},
+  toggleClickEffects: () => {},
+  setAllEffects: () => {},
   setEffectsEnabled: () => {},
   toggleEffectsEnabled: () => {},
   setThemeMode: () => {},
@@ -147,7 +177,15 @@ const ThemeContext = createContext({
 
 export function ThemeProvider({ children }) {
   const [themeMode, setThemeModeState] = useState(readInitialThemeMode);
-  const [effectsEnabled, setEffectsEnabledState] = useState(readInitialEffectsEnabled);
+  const [backgroundStyle, setBackgroundStyleState] = useState(readInitialBackgroundStyle);
+  const [bgMotionEnabled, setBgMotionEnabledState] = useState(readInitialEffectsEnabled);
+  const [minimalWavesEnabled, setMinimalWavesEnabledState] = useState(readInitialEffectsEnabled);
+  const [ambientEffectsEnabled, setAmbientEffectsEnabledState] = useState(
+    readInitialEffectsEnabled
+  );
+  const [clickEffectsEnabled, setClickEffectsEnabledState] = useState(
+    readInitialEffectsEnabled
+  );
   const [now, setNow] = useState(() => new Date());
 
   // Real-time 1-second clock tick powering both the Navbar live clock & Auto time-based Sky/Theme
@@ -168,9 +206,52 @@ export function ThemeProvider({ children }) {
     }
   }, []);
 
-  const setEffectsEnabled = useCallback((nextValue) => {
+  const setBackgroundStyle = useCallback((nextStyle) => {
+    const normalized = normalizeBackgroundStyle(nextStyle);
+    setBackgroundStyleState(normalized);
+    try {
+      localStorage.setItem(STORAGE_BG_STYLE_KEY, normalized);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const setBgMotionEnabled = useCallback((nextValue) => {
+    setBgMotionEnabledState(Boolean(nextValue));
+  }, []);
+
+  const toggleBgMotion = useCallback(() => {
+    setBgMotionEnabledState((prev) => !prev);
+  }, []);
+
+  const setMinimalWavesEnabled = useCallback((nextValue) => {
+    setMinimalWavesEnabledState(Boolean(nextValue));
+  }, []);
+
+  const toggleMinimalWaves = useCallback(() => {
+    setMinimalWavesEnabledState((prev) => !prev);
+  }, []);
+
+  const setAmbientEffectsEnabled = useCallback((nextValue) => {
+    setAmbientEffectsEnabledState(Boolean(nextValue));
+  }, []);
+
+  const setClickEffectsEnabled = useCallback((nextValue) => {
+    setClickEffectsEnabledState(Boolean(nextValue));
+  }, []);
+
+  const toggleAmbientEffects = useCallback(() => {
+    setAmbientEffectsEnabledState((prev) => !prev);
+  }, []);
+
+  const toggleClickEffects = useCallback(() => {
+    setClickEffectsEnabledState((prev) => !prev);
+  }, []);
+
+  const setAllEffects = useCallback((nextValue) => {
     const enabled = Boolean(nextValue);
-    setEffectsEnabledState(enabled);
+    setAmbientEffectsEnabledState(enabled);
+    setClickEffectsEnabledState(enabled);
     try {
       localStorage.setItem(STORAGE_EFFECTS_KEY, enabled ? 'true' : 'false');
     } catch {
@@ -178,17 +259,12 @@ export function ThemeProvider({ children }) {
     }
   }, []);
 
+  const effectsEnabled = ambientEffectsEnabled || clickEffectsEnabled;
+
   const toggleEffectsEnabled = useCallback(() => {
-    setEffectsEnabledState((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(STORAGE_EFFECTS_KEY, next ? 'true' : 'false');
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  }, []);
+    const next = !(ambientEffectsEnabled || clickEffectsEnabled);
+    setAllEffects(next);
+  }, [ambientEffectsEnabled, clickEffectsEnabled, setAllEffects]);
 
   const timeMeta = useMemo(() => getTimeOfDayMeta(now), [now]);
   const effectiveTheme = useMemo(
@@ -204,22 +280,38 @@ export function ThemeProvider({ children }) {
     [themeMode, now]
   );
 
-  // Apply data-theme & data-sky-phase cleanly on <html>
+  // Apply data-theme, data-sky-phase & data-bg-style cleanly on <html>
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', effectiveTheme);
       document.documentElement.setAttribute('data-sky-phase', skyPhase);
+      document.documentElement.setAttribute('data-bg-style', backgroundStyle);
     }
-  }, [effectiveTheme, skyPhase]);
+  }, [effectiveTheme, skyPhase, backgroundStyle]);
 
   const value = useMemo(
     () => ({
       themeMode,
+      backgroundStyle,
+      bgMotionEnabled,
+      minimalWavesEnabled,
       effectiveTheme,
       skyPhase,
       effectiveDecimalHour,
       effectsEnabled,
-      setEffectsEnabled,
+      ambientEffectsEnabled,
+      clickEffectsEnabled,
+      setBackgroundStyle,
+      setBgMotionEnabled,
+      toggleBgMotion,
+      setMinimalWavesEnabled,
+      toggleMinimalWaves,
+      setAmbientEffectsEnabled,
+      setClickEffectsEnabled,
+      toggleAmbientEffects,
+      toggleClickEffects,
+      setAllEffects,
+      setEffectsEnabled: setAllEffects,
       toggleEffectsEnabled,
       setThemeMode,
       now,
@@ -227,11 +319,25 @@ export function ThemeProvider({ children }) {
     }),
     [
       themeMode,
+      backgroundStyle,
+      bgMotionEnabled,
+      minimalWavesEnabled,
       effectiveTheme,
       skyPhase,
       effectiveDecimalHour,
       effectsEnabled,
-      setEffectsEnabled,
+      ambientEffectsEnabled,
+      clickEffectsEnabled,
+      setBackgroundStyle,
+      setBgMotionEnabled,
+      toggleBgMotion,
+      setMinimalWavesEnabled,
+      toggleMinimalWaves,
+      setAmbientEffectsEnabled,
+      setClickEffectsEnabled,
+      toggleAmbientEffects,
+      toggleClickEffects,
+      setAllEffects,
       toggleEffectsEnabled,
       setThemeMode,
       now,

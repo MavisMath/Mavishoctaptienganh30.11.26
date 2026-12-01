@@ -124,19 +124,19 @@ function drawGlowingOrb(ctx, p, timeSec, alpha) {
  *                expanding wide and slowly dissolving cleanly.
  */
 export default function ClickBurstOverlay() {
-  const { effectiveDecimalHour, effectsEnabled } = useTheme();
+  const { effectiveDecimalHour, clickEffectsEnabled } = useTheme();
   const canvasRef = useRef(null);
   const stateRef = useRef({
     decimalHour: effectiveDecimalHour ?? 10.0,
-    effectsEnabled: Boolean(effectsEnabled),
+    clickEffectsEnabled: Boolean(clickEffectsEnabled),
   });
 
   useEffect(() => {
     stateRef.current = {
       decimalHour: effectiveDecimalHour ?? 10.0,
-      effectsEnabled: Boolean(effectsEnabled),
+      clickEffectsEnabled: Boolean(clickEffectsEnabled),
     };
-  }, [effectiveDecimalHour, effectsEnabled]);
+  }, [effectiveDecimalHour, clickEffectsEnabled]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -168,7 +168,7 @@ export default function ClickBurstOverlay() {
     let dirty = false;
 
     const spawnBurst = (x, y) => {
-      if (!stateRef.current.effectsEnabled) return;
+      if (!stateRef.current.clickEffectsEnabled) return;
       const atmo = getAtmosphereAtHour(stateRef.current.decimalHour);
 
       // Wide concentric water-bubble ripples (both Day & Night!)
@@ -225,7 +225,7 @@ export default function ClickBurstOverlay() {
           });
         }
 
-        // 2. 4–5 BIG 5-Petal Sakura Blossoms fanning out in a wide ring (28px – 46px!)
+        // 2. 4–5 BIG 5-Petal Sakura Blossoms fanning out in a wide ring (32px – 52px!)
         const blossomCount = Math.random() < 0.5 ? 5 : 4;
         const blossomBase = rand(0, Math.PI * 2);
         for (let i = 0; i < blossomCount; i++) {
@@ -237,7 +237,7 @@ export default function ClickBurstOverlay() {
             y: y + Math.sin(angle) * 8,
             vx: Math.cos(angle) * speed,
             vy: Math.sin(angle) * speed - rand(12, 30),
-            size: rand(28, 46),
+            size: rand(32, 52),
             rot: rand(0, Math.PI * 2),
             rotSpeed: rand(-2.0, 2.0),
             tiltPhase: rand(0, Math.PI * 2),
@@ -250,7 +250,7 @@ export default function ClickBurstOverlay() {
           });
         }
 
-        // 3. 3–4 Large Airy Sakura Petals drifting wide (20px – 32px)
+        // 3. 4 Large Airy Sakura Petals drifting wide (28px – 42px)
         const petalCount = 4;
         for (let i = 0; i < petalCount; i++) {
           const angle = rand(0, Math.PI * 2);
@@ -261,7 +261,7 @@ export default function ClickBurstOverlay() {
             y: y + rand(-6, 6),
             vx: Math.cos(angle) * speed,
             vy: Math.sin(angle) * speed - rand(10, 24),
-            size: rand(20, 32),
+            size: rand(28, 42),
             rot: rand(0, Math.PI * 2),
             rotSpeed: rand(-2.4, 2.4),
             tiltPhase: rand(0, Math.PI * 2),
@@ -381,8 +381,8 @@ export default function ClickBurstOverlay() {
       lastFrameMs = nowMs;
       const timeSec = nowMs / 1000;
 
-      // Clear immediately if user toggled all effects OFF
-      if (!stateRef.current.effectsEnabled) {
+      // Clear immediately if user toggled click effects OFF
+      if (!stateRef.current.clickEffectsEnabled) {
         if (particles.length > 0 || dirty) {
           particles.length = 0;
           ctx.clearRect(0, 0, width, height);

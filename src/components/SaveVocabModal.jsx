@@ -210,7 +210,7 @@ export default function SaveVocabModal({
                 Lưu từ vựng vào Thẻ ghi nhớ
               </h3>
               <p className="text-xs text-[#7D5D4E]">
-                Chọn từ cần học — Thamie AI sẽ tự tra phiên âm, dịch nghĩa &amp; tạo ví dụ!
+                Chọn từ cần học — Trợ lý Mavis AI sẽ tự tra phiên âm, dịch nghĩa &amp; tạo ví dụ!
               </p>
             </div>
           </div>
@@ -421,7 +421,7 @@ export default function SaveVocabModal({
             {isSaving ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Thamie AI đang dịch &amp; tạo thẻ...
+                Trợ lý Mavis AI đang dịch &amp; tạo thẻ...
               </>
             ) : (
               <>

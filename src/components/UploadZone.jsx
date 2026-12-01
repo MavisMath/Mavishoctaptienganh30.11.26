@@ -40,8 +40,8 @@ import {
 } from '../utils/fileParser';
 
 const SCAN_MESSAGES = [
-  'Thamie đang quét tài liệu & trích xuất ngữ cảnh bài đọc...',
-  'Đang đối chiếu đoạn văn gốc và tìm phần Đáp án (Answer Key) trong tài liệu...',
+  'Trợ lý Mavis AI đang quét tài liệu & trích xuất ngữ cảnh bài đọc...',
+  'Trợ lý Mavis AI đang đối chiếu đoạn văn gốc và tìm phần Đáp án (Answer Key)...',
   'Đang tạo các ô điền từ tương tác, phân tích chi tiết & bản dịch chuẩn xác...',
   'Sắp xong rồi! Đang hoàn thiện giao diện bài tập...',
 ];

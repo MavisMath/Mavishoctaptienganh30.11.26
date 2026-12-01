@@ -505,7 +505,7 @@ export async function parseDocumentToWorksheet({
   answerKeyText = '',
   ragContext = null,
 }) {
-  const systemPrompt = `Bạn là Thamie — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
+  const systemPrompt = `Bạn là Trợ lý Mavis AI của Thamie Study — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
 NHIỆM VỤ:
 0. TỰ ĐỘNG NHẬN DIỆN NGÔN NGỮ TÀI LIỆU ("detected_language": "en" | "zh" | "fr") & XỬ LÝ CHUYÊN SÂU THEO TỪNG NGÔN NGỮ:
    - Nếu là TIẾNG PHÁP ("fr" — DELF/DALF, giáo trình ngữ pháp, tiếng Pháp thương mại):
@@ -615,7 +615,7 @@ NHIỆM VỤ:
   const normalized = normalizeWorksheet(parsed);
   if (!normalized.sections.length) {
     throw new Error(
-      'Thamie không tìm thấy câu hỏi bài tập rõ ràng trong tài liệu này. Bạn thử chụp rõ nét hơn hoặc dán thêm văn bản nhé!'
+      'Trợ lý Mavis AI không tìm thấy câu hỏi bài tập rõ ràng trong tài liệu này. Bạn thử chụp rõ nét hơn hoặc dán thêm văn bản nhé!'
     );
   }
   return normalized;
@@ -1223,7 +1223,7 @@ ${JSON.stringify(summaryItems.slice(0, 15))}`;
     contents: prompt,
     generationConfig: {
       systemInstruction:
-        'Bạn là Thamie — người kể chuyện sáng tạo tạo đề luyện tập tương tự theo đúng JSON schema, giọng văn vui tươi và dễ hiểu.',
+        'Bạn là Trợ lý Mavis AI — người kể chuyện sáng tạo tạo đề luyện tập tương tự theo đúng JSON schema, giọng văn vui tươi và dễ hiểu.',
       responseMimeType: 'application/json',
       responseSchema: WORKSHEET_SCHEMA,
       temperature: 0.7,
@@ -1268,9 +1268,9 @@ Chi tiết câu hỏi & bài làm của người học:
 ${JSON.stringify(compactSections)}`;
   }
 
-  const systemInstruction = `Bạn là "Trợ lý Thamie" — một bạn sao nhỏ dễ thương, ấm áp và thông minh đồng hành cùng học viên trong ứng dụng MavisStudy.
+  const systemInstruction = `Bạn là "Trợ lý Mavis AI" — một bạn sao nhỏ dễ thương, ấm áp và thông minh đồng hành cùng học viên trong ứng dụng MavisStudy.
 PHONG CÁCH TRẢ LỜI:
-- Luôn dùng tiếng Việt tự nhiên, gần gũi, xưng "Thamie" và gọi người học là "bạn".
+- Luôn dùng tiếng Việt tự nhiên, gần gũi, xưng "Trợ lý Mavis AI" và gọi người học là "bạn".
 - Giải thích ngắn gọn, dùng ví dụ đời thường dễ hình dung, tránh lý thuyết học thuật khô khan.
 - Nếu bài đang làm chưa nộp và người học chỉ hỏi gợi ý, hãy hướng dẫn tư duy trước thay vì tuôn đáp án ngay (trừ khi bạn ấy yêu cầu xem đáp án rõ ràng).
 - Dùng gạch đầu dòng ngắn gọn và emoji tinh tế (✨, 💡, 🌟) để dễ đọc trong khung chat nhỏ.
@@ -1295,7 +1295,7 @@ ${contextBlock}`;
       temperature: 0.6,
     },
   });
-  return (response.text || 'Thamie chưa nghĩ ra câu trả lời, bạn hỏi lại giúp Thamie nhé!').trim();
+  return (response.text || 'Trợ lý Mavis AI chưa nghĩ ra câu trả lời, bạn hỏi lại giúp mình nhé!').trim();
 }
 
 export async function analyzeBookUnitsWithAI({
@@ -1676,7 +1676,7 @@ export async function testGeminiConnection(apiKey = '', model = DEFAULT_MODEL) {
     const response = await callGeminiProxy({
       apiKey,
       model,
-      contents: 'Trả lời đúng 1 câu tiếng Việt ngắn gọn: "Thamie đã sẵn sàng đồng hành cùng bạn!"',
+      contents: 'Trả lời đúng 1 câu tiếng Việt ngắn gọn: "Trợ lý Mavis AI đã sẵn sàng đồng hành cùng bạn!"',
     });
     const sourceLabel =
       response.keySource === 'user'

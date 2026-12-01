@@ -267,6 +267,10 @@ html[data-theme='night'] .bg-black\/\[0\.08\] {
   background-color: rgba(255, 255, 255, 0.06) !important;
 }
 
+html[data-theme='night'] .bg-black\/15 {
+  background-color: rgba(255, 255, 255, 0.18) !important;
+}
+
 html[data-theme='night'] .border-black\/\[0\.06\],
 html[data-theme='night'] .border-black\/\[0\.08\],
 html[data-theme='night'] .border-black\/\[0\.14\] {
@@ -510,4 +514,130 @@ html[data-theme='night'] .info-tip-btn:hover {
 
 .animate-spin-slow {
   animation: spinSlow 5.5s linear infinite;
+}
+
+/* ==========================================================================
+   MINIMALIST CLEAN BACKDROP MODE (`data-bg-style="minimal"`)
+   Inspired by Mavis Portfolio (https://mavisportfolio252.vercel.app/):
+   - Light (`data-theme="day"`): Warm Ivory #FFFBF5, pure #FFFFFF cards, #EFE3D4 hairlines
+   - Dark (`data-theme="night"`): Cozy Deep Espresso #1C1513, #261D1A surfaces, #3D2E29 borders
+   ========================================================================== */
+html[data-bg-style='minimal'][data-theme='day'],
+html[data-bg-style='minimal'][data-theme='day'] body {
+  background-color: #FFFBF5;
+  color: #3E2723;
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .card-pastel,
+html[data-bg-style='minimal'][data-theme='day'] .page-header-glass {
+  background-color: #FFFFFF !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #EFE3D4 !important;
+  box-shadow: 0 2px 12px rgba(62, 39, 35, 0.05), 0 1px 3px rgba(62, 39, 35, 0.03) !important;
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .nav-glass-bar {
+  background-color: rgba(255, 251, 245, 0.92) !important;
+  border-bottom: 1px solid #EFE3D4 !important;
+  box-shadow: 0 1px 8px rgba(62, 39, 35, 0.04) !important;
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .nav-tab-bar {
+  background-color: #F7EFE6;
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .nav-control-btn {
+  background-color: #F7EFE6;
+  color: #3E2723;
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .nav-control-btn:hover {
+  background-color: #EFE3D4;
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .glass-inset {
+  background-color: #FBF5EE;
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .glass-pill-btn,
+html[data-bg-style='minimal'][data-theme='day'] .glass-pill-badge {
+  background-color: #FFFFFF;
+  border-color: #EFE3D4;
+}
+
+html[data-bg-style='minimal'][data-theme='night'],
+html[data-bg-style='minimal'][data-theme='night'] body {
+  background-color: #1C1513 !important;
+  color: #FDF8F3 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .card-pastel,
+html[data-bg-style='minimal'][data-theme='night'] .page-header-glass {
+  background-color: #261D1A !important;
+  background-image: none !important;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid #3D2E29 !important;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35) !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .nav-glass-bar,
+html[data-bg-style='minimal'][data-theme='night'] header {
+  background-color: rgba(28, 21, 19, 0.92) !important;
+  border-color: #3D2E29 !important;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.32) !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .nav-tab-bar {
+  background-color: #2F2420 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .nav-control-btn {
+  background-color: #2F2420 !important;
+  color: #FDF8F3 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .nav-control-btn:hover {
+  background-color: #3D2E29 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .glass-inset {
+  background-color: #2F2420 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .bg-white,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/95,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/90,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/85,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/80,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/75,
+html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\],
+html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/95 {
+  background-color: #2F2420 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .text-\[\#7D5D4E\],
+html[data-bg-style='minimal'][data-theme='night'] .text-\[\#8C6D5D\],
+html[data-bg-style='minimal'][data-theme='night'] .text-\[\#9B7B6B\] {
+  color: #C8B6A6 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] input,
+html[data-bg-style='minimal'][data-theme='night'] textarea,
+html[data-bg-style='minimal'][data-theme='night'] select {
+  background-color: #201715 !important;
+  border-color: #3D2E29 !important;
+  color: #FDF8F3 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .glass-pill-btn,
+html[data-bg-style='minimal'][data-theme='night'] .glass-pill-badge {
+  background-color: #261D1A !important;
+  border-color: #3D2E29 !important;
+  color: #FDF8F3 !important;
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .glass-pill-btn:hover {
+  background-color: #312622 !important;
 }

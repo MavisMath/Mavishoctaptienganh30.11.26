@@ -212,25 +212,29 @@ function createLayer2Entities(w, h) {
     hue: idx % 3 === 0 ? '#FFF6A8' : '#DCFF78',
   }));
 
-  // 6. Delicate 3D Falling Sakura Petals (opacity 0.60 – 0.80)
-  const sakuraPetals = Array.from({ length: 22 }, (_, idx) => ({
-    x: rand(-40, w + 40),
-    y: rand(-40, h),
-    size: rand(13, 22),
-    vxBase: rand(18, 36),
-    vyBase: rand(22, 42),
-    swayAmp: rand(14, 28),
-    swayFreq: rand(0.75, 1.45),
-    swayPhase: rand(0, Math.PI * 2),
-    rot: rand(0, Math.PI * 2),
-    rotSpeed: rand(-1.4, 1.4),
-    tiltXPhase: rand(0, Math.PI * 2),
-    tiltXSpeed: rand(1.6, 3.0),
-    tiltYPhase: rand(0, Math.PI * 2),
-    tiltYSpeed: rand(1.1, 2.2),
-    variantIdx: idx % 2,
-    opacity: rand(0.6, 0.8),
-  }));
+  // 6. BIG Lush 3D Falling Sakura Petals & 5-Petal Blossoms (26–42px petals, 34–52px blossoms)
+  const sakuraPetals = Array.from({ length: 16 }, (_, idx) => {
+    const isBlossom = idx % 4 === 0;
+    return {
+      x: rand(-50, w + 50),
+      y: rand(-50, h),
+      isBlossom,
+      size: isBlossom ? rand(34, 52) : rand(26, 42),
+      vxBase: rand(14, 28),
+      vyBase: rand(16, 30),
+      swayAmp: rand(16, 32),
+      swayFreq: rand(0.65, 1.25),
+      swayPhase: rand(0, Math.PI * 2),
+      rot: rand(0, Math.PI * 2),
+      rotSpeed: rand(-1.05, 1.05),
+      tiltXPhase: rand(0, Math.PI * 2),
+      tiltXSpeed: rand(1.2, 2.3),
+      tiltYPhase: rand(0, Math.PI * 2),
+      tiltYSpeed: rand(0.9, 1.8),
+      variantIdx: idx % 2,
+      opacity: rand(0.68, 0.88),
+    };
+  });
 
   // 7. 4 Big Lush Ghibli Butterflies (68–88px matching the painted meadow butterflies, slow & gentle flight + perching!)
   const variantOrder = [0, 1, 2, 0];
@@ -573,16 +577,126 @@ function drawSakuraPetal3D(ctx, p, sprite, dayWeight) {
   ctx.restore();
 }
 
+const MINIMAL_WATER_WAVES = [
+  {
+    baseYRatio: 0.18,
+    thickness: 76,
+    amp1: 18,
+    amp2: 12,
+    freq1: 0.0022,
+    freq2: 0.0044,
+    speed1: 0.0006,
+    speed2: 0.0009,
+    dayC1: 'rgba(242, 156, 163, 0.13)',
+    dayC2: 'rgba(246, 196, 83, 0.10)',
+    nightC1: 'rgba(242, 156, 163, 0.09)',
+    nightC2: 'rgba(246, 196, 83, 0.07)',
+  },
+  {
+    baseYRatio: 0.42,
+    thickness: 90,
+    amp1: 22,
+    amp2: 14,
+    freq1: 0.0018,
+    freq2: 0.0036,
+    speed1: -0.0007,
+    speed2: 0.0008,
+    dayC1: 'rgba(246, 196, 83, 0.11)',
+    dayC2: 'rgba(242, 156, 163, 0.12)',
+    nightC1: 'rgba(246, 196, 83, 0.075)',
+    nightC2: 'rgba(242, 156, 163, 0.085)',
+  },
+  {
+    baseYRatio: 0.66,
+    thickness: 82,
+    amp1: 20,
+    amp2: 13,
+    freq1: 0.0023,
+    freq2: 0.0042,
+    speed1: 0.0008,
+    speed2: -0.0006,
+    dayC1: 'rgba(242, 156, 163, 0.14)',
+    dayC2: 'rgba(246, 196, 83, 0.11)',
+    nightC1: 'rgba(242, 156, 163, 0.095)',
+    nightC2: 'rgba(246, 196, 83, 0.075)',
+  },
+  {
+    baseYRatio: 0.88,
+    thickness: 96,
+    amp1: 24,
+    amp2: 15,
+    freq1: 0.0016,
+    freq2: 0.0034,
+    speed1: -0.0006,
+    speed2: 0.0007,
+    dayC1: 'rgba(246, 196, 83, 0.12)',
+    dayC2: 'rgba(242, 156, 163, 0.10)',
+    nightC1: 'rgba(246, 196, 83, 0.08)',
+    nightC2: 'rgba(242, 156, 163, 0.065)',
+  },
+];
+
+/**
+ * Mavis Portfolio-inspired flowing silk-water wave ribbons for Minimalist backdrop mode.
+ */
+function drawMinimalWaterWaves(ctx, width, height, timeMs, isNight) {
+  const step = 22;
+  for (let i = 0; i < MINIMAL_WATER_WAVES.length; i++) {
+    const wave = MINIMAL_WATER_WAVES[i];
+    const baseY = height * wave.baseYRatio;
+
+    ctx.save();
+    ctx.beginPath();
+    for (let x = 0; x <= width + step; x += step) {
+      const y =
+        baseY +
+        Math.sin(x * wave.freq1 + timeMs * wave.speed1) * wave.amp1 +
+        Math.cos(x * wave.freq2 + timeMs * wave.speed2) * wave.amp2;
+      if (x === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    for (let x = width + step; x >= -step; x -= step) {
+      const y =
+        baseY +
+        wave.thickness +
+        Math.sin(x * wave.freq1 + timeMs * wave.speed1 + 0.35) * wave.amp1 +
+        Math.cos(x * wave.freq2 + timeMs * wave.speed2 + 0.25) * wave.amp2;
+      ctx.lineTo(x, y);
+    }
+    ctx.closePath();
+
+    const c1 = isNight ? wave.nightC1 : wave.dayC1;
+    const c2 = isNight ? wave.nightC2 : wave.dayC2;
+    const grad = ctx.createLinearGradient(0, baseY - 20, width, baseY + wave.thickness + 20);
+    grad.addColorStop(0, c1);
+    grad.addColorStop(0.5, c2);
+    grad.addColorStop(1, c1);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
 export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effectsProp }) {
   const {
     themeMode,
+    backgroundStyle,
+    bgMotionEnabled,
+    minimalWavesEnabled,
+    effectiveTheme,
     effectiveDecimalHour,
-    effectsEnabled: contextEffectsEnabled,
+    ambientEffectsEnabled: contextAmbientEnabled,
   } = useTheme();
 
-  // Connects cleanly to app's `effectsEnabled` toggle (prop takes priority, falls back to ThemeContext)
+  // Strictly separated layer controls:
+  // - isBgMotionOn (Layer 1 Scenic): `.mp4` video playback & swaying meadow grass/flowers fallback
+  // - isMinimalWavesOn (Layer 1 Minimal): flowing pastel silk-water wave ribbons (Mavis Portfolio style)
+  // - effectsEnabled (Layer 2): top-layer butterflies, large sakura petals/blossoms, sun/moon, stars & fireflies
+  const isMinimalBg = backgroundStyle === 'minimal';
+  const isBgMotionOn = !isMinimalBg && Boolean(bgMotionEnabled);
+  const isMinimalWavesOn = isMinimalBg && Boolean(minimalWavesEnabled);
   const effectsEnabled =
-    typeof effectsProp === 'boolean' ? effectsProp : Boolean(contextEffectsEnabled);
+    typeof effectsProp === 'boolean' ? effectsProp : Boolean(contextAmbientEnabled);
 
   // Layer 1 video refs + Multi-Layer Meadow fallback canvas ref
   const videoRefs = useRef({});
@@ -599,19 +713,24 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
     [themeMode, effectiveDecimalHour]
   );
 
-  // Instant matching sky gradient behind media (zero white flash on first paint)
+  // Instant matching backdrop behind media (cozy minimal ivory/espresso in minimal mode; sky gradient in scenic mode)
   const fallbackBackdrop = useMemo(() => {
+    if (isMinimalBg) {
+      return effectiveTheme === 'night'
+        ? 'radial-gradient(ellipse at 50% -10%, rgba(242, 156, 163, 0.08) 0%, rgba(28, 21, 19, 0) 62%), #1C1513'
+        : 'radial-gradient(ellipse at 50% -10%, rgba(250, 218, 221, 0.28) 0%, rgba(255, 251, 245, 0) 62%), #FFFBF5';
+    }
     const a = getAtmosphereAtHour(effectiveDecimalHour ?? 11.0);
     return `linear-gradient(180deg, ${rgbToCss(a.skyTop)} 0%, ${rgbToCss(a.skyMid)} 55%, ${rgbToCss(a.skyHorizon)} 100%)`;
-  }, [effectiveDecimalHour]);
+  }, [isMinimalBg, effectiveTheme, effectiveDecimalHour]);
 
   const handleVideoError = useCallback((slotId) => {
     setFailedVideos((prev) => (prev[slotId] ? prev : { ...prev, [slotId]: true }));
   }, []);
 
-  const syncSingleVideoPlayback = useCallback((el, slotOpacity, isLayer2On) => {
+  const syncSingleVideoPlayback = useCallback((el, slotOpacity, shouldRunBgMotion) => {
     if (!el) return;
-    if (shouldPlayLayer1Video(isLayer2On, slotOpacity)) {
+    if (shouldPlayLayer1Video(shouldRunBgMotion, slotOpacity)) {
       const maybePromise = el.play?.();
       if (maybePromise && typeof maybePromise.catch === 'function') {
         maybePromise.catch(() => {});
@@ -622,9 +741,9 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
   }, []);
 
   // =========================================================================
-  // UNIFIED EFFECT CONTROL:
-  // - effectsEnabled === true  (Default ON)  -> videoRef.current?.play() (Layer 1 + Layer 2 both ON!)
-  // - effectsEnabled === false (All OFF)     -> videoRef.current?.pause() (EVERYTHING stops!)
+  // LAYER 1 VIDEO CONTROL (Independent from Layer 2 top effects!):
+  // - Scenic + bgMotionEnabled === true  -> Layer 1 `.mp4` plays smoothly
+  // - Minimal OR bgMotionEnabled === false -> Layer 1 `.mp4` pauses (static photo)
   // =========================================================================
   useEffect(() => {
     let dominantId = null;
@@ -638,7 +757,7 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
     }
     videoRef.current = dominantId ? videoRefs.current[dominantId] : null;
 
-    if (!effectsEnabled) {
+    if (!isBgMotionOn) {
       videoRef.current?.pause?.();
       for (const layer of BACKGROUND_LAYERS) {
         videoRefs.current[layer.id]?.pause?.();
@@ -654,11 +773,15 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         syncSingleVideoPlayback(el, op, true);
       }
     }
-  }, [effectsEnabled, layerOpacities, failedVideos, syncSingleVideoPlayback]);
+  }, [isBgMotionOn, layerOpacities, failedVideos, syncSingleVideoPlayback]);
 
   // Keep latest reactive values in ref for the 60fps animation loop
   const stateRef = useRef({
     themeMode,
+    isMinimalBg,
+    isBgMotionOn,
+    isMinimalWavesOn,
+    isNightTheme: effectiveTheme === 'night',
     decimalHour: effectiveDecimalHour ?? 11.0,
     layerOpacities,
     failedVideos,
@@ -669,13 +792,28 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
   useEffect(() => {
     stateRef.current = {
       themeMode,
+      isMinimalBg,
+      isBgMotionOn,
+      isMinimalWavesOn,
+      isNightTheme: effectiveTheme === 'night',
       decimalHour: effectiveDecimalHour ?? 11.0,
       layerOpacities,
       failedVideos,
       zenMode: Boolean(zenMode),
       effectsEnabled,
     };
-  }, [themeMode, effectiveDecimalHour, layerOpacities, failedVideos, zenMode, effectsEnabled]);
+  }, [
+    themeMode,
+    isMinimalBg,
+    isBgMotionOn,
+    isMinimalWavesOn,
+    effectiveTheme,
+    effectiveDecimalHour,
+    layerOpacities,
+    failedVideos,
+    zenMode,
+    effectsEnabled,
+  ]);
 
   // =========================================================================
   // UNIFIED 60FPS ANIMATION LOOP:
@@ -767,7 +905,8 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
 
     let rafId = 0;
     let lastFrameMs = performance.now();
-    let clearedWhenDisabled = false;
+    let clearedMeadow = false;
+    let clearedLayer2 = false;
 
     const triggerStartle = (b) => {
       b.state = 'startled';
@@ -816,6 +955,10 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
 
       const {
         themeMode: curThemeMode,
+        isMinimalBg: curMinimalBg,
+        isBgMotionOn: curBgMotionOn,
+        isMinimalWavesOn: curMinimalWavesOn,
+        isNightTheme: curNightTheme,
         decimalHour,
         layerOpacities: ops,
         failedVideos: failedMap,
@@ -834,26 +977,40 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         }
       }
 
-      // When effects are OFF (or reduced motion): STOP & CLEAR EVERYTHING (100% static!)
+      // ===================================================================
+      // LAYER 1 (INDEPENDENT):
+      // - Scenic mode + curBgMotionOn: Multi-Layer Meadow grass/flowers/stream motion
+      // - Minimal mode + curMinimalWavesOn: Flowing silk-water ribbons (Mavis Portfolio style)
+      // ===================================================================
+      const meadowActive = !reducedMotion && curBgMotionOn && Boolean(failedMap[dominantSlot]);
+      const minimalWavesActive = !reducedMotion && curMinimalWavesOn;
+      if (minimalWavesActive) {
+        meadowCtx.clearRect(0, 0, width, height);
+        drawMinimalWaterWaves(meadowCtx, width, height, nowMs, curNightTheme);
+        clearedMeadow = false;
+      } else if (meadowActive) {
+        meadowCtx.clearRect(0, 0, width, height);
+        drawMeadowLayer1Motion(meadowCtx, meadowEntities, width, height, dominantSlot, timeSec);
+        clearedMeadow = false;
+      } else if (!clearedMeadow) {
+        meadowCtx.clearRect(0, 0, width, height);
+        clearedMeadow = true;
+      }
+
+      // ===================================================================
+      // LAYER 2 (INDEPENDENT): Top-layer Butterflies, Petals, Stars & Fireflies
+      // Driven STRICTLY by `isLayer2On` (from Effects ✨ menu)!
+      // ===================================================================
       if (!isLayer2On || reducedMotion) {
-        if (!clearedWhenDisabled) {
-          meadowCtx.clearRect(0, 0, width, height);
+        if (!clearedLayer2) {
           lightCtx.clearRect(0, 0, width, height);
           livingCtx.clearRect(0, 0, width, height);
-          clearedWhenDisabled = true;
+          clearedLayer2 = true;
         }
         rafId = window.requestAnimationFrame(renderFrame);
         return;
       }
-      clearedWhenDisabled = false;
-
-      // Effects are ON:
-      // 1) Layer 1: If active slot uses `.jpg` fallback (no `.mp4` yet), animate the Multi-Layer Meadow!
-      meadowCtx.clearRect(0, 0, width, height);
-      const meadowActive = Boolean(failedMap[dominantSlot]);
-      if (meadowActive) {
-        drawMeadowLayer1Motion(meadowCtx, meadowEntities, width, height, dominantSlot, timeSec);
-      }
+      clearedLayer2 = false;
 
       const atmo = getAtmosphereAtHour(decimalHour);
       const dayWeight = clamp01((ops.dawn || 0) + (ops.noon || 0) + (ops.sunset || 0));
@@ -875,13 +1032,13 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
       // ===================================================================
       lightCtx.clearRect(0, 0, width, height);
 
-      // Stream shimmer (skip duplicate ripples when Layer 1 Meadow renderer is already drawing them)
-      if (!meadowActive) {
+      // Stream shimmer (scenic mode only — skipped in minimal mode or when meadow draws ripples)
+      if (!curMinimalBg && !meadowActive) {
         drawWaterShimmer(lightCtx, entities.waterRibbons, width, height, ops, timeSec, dt);
       }
 
-      // Daytime: Luminous Sun + Volumetric Light Rays + Sun Pollen
-      if (dayWeight > 0.03) {
+      // Daytime: Luminous Sun + Volumetric Light Rays + Sun Pollen (scenic mode only)
+      if (!curMinimalBg && dayWeight > 0.03) {
         const sunPos = computeCelestialScreenPos(width, height, {
           themeMode: curThemeMode,
           isDay: true,
@@ -912,19 +1069,22 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         }
       }
 
-      // Twilight & Night: Luminous Moon + 52 Twinkling 4-Point Stars (✦) + Falling/Shooting Stars + 26 Fireflies
+      // Twilight & Night: Luminous Moon (scenic) + Twinkling 4-Point Stars (✦) + Shooting Stars + Fireflies
       if (nightWeight > 0.03) {
-        const moonPos = computeCelestialScreenPos(width, height, {
-          themeMode: curThemeMode,
-          isDay: false,
-          sunProgress: atmo.sunProgress,
-          moonProgress: atmo.moonProgress,
-        });
-        drawLuminousMoon(lightCtx, moonPos.x, moonPos.y, nightWeight, sprites.moon, timeSec);
+        if (!curMinimalBg) {
+          const moonPos = computeCelestialScreenPos(width, height, {
+            themeMode: curThemeMode,
+            isDay: false,
+            sunProgress: atmo.sunProgress,
+            moonProgress: atmo.moonProgress,
+          });
+          drawLuminousMoon(lightCtx, moonPos.x, moonPos.y, nightWeight, sprites.moon, timeSec);
+        }
 
+        const starScale = curMinimalBg ? 0.65 : 1.0;
         for (const st of entities.stars) {
           const twinkle = Math.pow(0.5 + 0.5 * Math.sin(timeSec * st.speed + st.phase), 2.2);
-          const alpha = (0.14 + 0.86 * twinkle) * nightWeight;
+          const alpha = (0.14 + 0.86 * twinkle) * nightWeight * starScale;
           if (alpha < 0.06) continue;
           const sx = st.xNorm * width;
           const sy = st.yNorm * height;
@@ -967,17 +1127,18 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
           }
           if (f.x < -22) f.x = width + 18;
           if (f.x > width + 22) f.x = -18;
-          drawFirefly(lightCtx, f, timeSec, nightWeight);
+          drawFirefly(lightCtx, f, timeSec, nightWeight * (curMinimalBg ? 0.72 : 1.0));
         }
       }
 
       // ===================================================================
-      // LAYER 2B: FOREGROUND 3D FALLING SAKURA PETALS & 7 SMART PERCHING BUTTERFLIES
+      // LAYER 2B: DAYTIME ONLY — 3D FALLING SAKURA PETALS & 4 SMART BUTTERFLIES
+      // (Nighttime has NO butterflies — strictly Moon, Stars, Shooting Stars & Fireflies!)
       // ===================================================================
       livingCtx.clearRect(0, 0, width, height);
 
       if (dayWeight > 0.05) {
-        const petalCount = isZen ? entities.sakuraPetals.length : 18;
+        const petalCount = isZen ? entities.sakuraPetals.length : curMinimalBg ? 12 : 16;
         for (let i = 0; i < petalCount; i++) {
           const p = entities.sakuraPetals[i];
           p.x += (p.vxBase + Math.sin(timeSec * p.swayFreq + p.swayPhase) * p.swayAmp) * dt;
@@ -986,147 +1147,148 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
           p.tiltXPhase += p.tiltXSpeed * dt;
           p.tiltYPhase += p.tiltYSpeed * dt;
 
-          if (p.y > height + 28) {
-            p.y = -24;
+          if (p.y > height + 40) {
+            p.y = -36;
             p.x = rand(-60, width * 0.95);
           }
-          if (p.x > width + 36) {
-            p.x = -24;
+          if (p.x > width + 44) {
+            p.x = -36;
             p.y = rand(-20, height * 0.7);
           }
-          drawSakuraPetal3D(livingCtx, p, sprites.thinPetals[p.variantIdx], dayWeight);
+          const sprite = p.isBlossom
+            ? sprites.blossoms[p.variantIdx % sprites.blossoms.length]
+            : sprites.thinPetals[p.variantIdx % sprites.thinPetals.length];
+          drawSakuraPetal3D(livingCtx, p, sprite, dayWeight);
         }
-      }
 
-      const nightDimFactor = lerp(1.0, 0.72, nightWeight);
+        for (const b of entities.butterflies) {
+          const distToMouse = Math.hypot(pointer.x - b.x, pointer.y - b.y);
 
-      for (const b of entities.butterflies) {
-        const distToMouse = Math.hypot(pointer.x - b.x, pointer.y - b.y);
-
-        if (b.state === 'perched') {
-          if (distToMouse < STARTLE_RADIUS_PX) {
-            triggerStartle(b);
-          } else {
-            b.perchTimer -= dt;
-            // Ultra-calm slow rhythmic resting wing breath while perched
-            b.flapPhase += 1.85 * dt;
-            if (b.perchTimer <= 0 || isZen) {
-              b.state = 'flying';
-              const takeOffAngle = -Math.PI * 0.5 + rand(-0.85, 0.85);
-              b.targetAngle = takeOffAngle;
-              b.vx = Math.cos(takeOffAngle) * (b.cruiseSpeed * 1.15);
-              b.vy = Math.sin(takeOffAngle) * (b.cruiseSpeed * 1.15);
-              b.perchCooldown = rand(6.5, 13.0);
-            }
-          }
-        } else if (b.state === 'approaching') {
-          if (distToMouse < STARTLE_RADIUS_PX) {
-            triggerStartle(b);
-          } else if (isZen) {
-            b.state = 'flying';
-            b.perchCooldown = rand(5.0, 9.5);
-          } else {
-            const dx = b.perchX - b.x;
-            const dy = b.perchY - b.y;
-            const dist = Math.hypot(dx, dy);
-            if (dist < 8) {
-              b.x = b.perchX;
-              b.y = b.perchY;
-              b.vx = 0;
-              b.vy = 0;
-              b.state = 'perched';
-              b.perchTimer = rand(4.0, 6.5); // Rest serenely 4–6.5s on card/Navbar top rim
-              b.perchHeading = rand(-0.28, 0.28);
+          if (b.state === 'perched') {
+            if (distToMouse < STARTLE_RADIUS_PX) {
+              triggerStartle(b);
             } else {
-              const desiredSpeed = Math.min(b.cruiseSpeed * 1.1, Math.max(14, dist * 0.85));
-              const dirX = dx / dist;
-              const dirY = dy / dist;
-              b.vx += (dirX * desiredSpeed - b.vx) * Math.min(1, dt * 2.8);
-              b.vy += (dirY * desiredSpeed - b.vy) * Math.min(1, dt * 2.8);
-              b.x += b.vx * dt;
-              b.y += b.vy * dt;
-              b.flapPhase += b.flapSpeed * (dist < 42 ? 1.05 : 0.9) * dt;
+              b.perchTimer -= dt;
+              // Ultra-calm slow rhythmic resting wing breath while perched
+              b.flapPhase += 1.85 * dt;
+              if (b.perchTimer <= 0 || isZen) {
+                b.state = 'flying';
+                const takeOffAngle = -Math.PI * 0.5 + rand(-0.85, 0.85);
+                b.targetAngle = takeOffAngle;
+                b.vx = Math.cos(takeOffAngle) * (b.cruiseSpeed * 1.15);
+                b.vy = Math.sin(takeOffAngle) * (b.cruiseSpeed * 1.15);
+                b.perchCooldown = rand(6.5, 13.0);
+              }
             }
-          }
-        } else if (b.state === 'startled') {
-          b.startleTimer -= dt;
-          const drag = Math.pow(0.42, dt);
-          b.vx *= drag;
-          b.vy *= drag;
-          b.x += b.vx * dt;
-          b.y += b.vy * dt;
-          b.flapPhase += 11.5 * dt;
-          if (b.startleTimer <= 0) {
-            b.state = 'flying';
-            b.targetAngle = Math.atan2(b.vy, b.vx);
-          }
-        } else {
-          b.turnTimer -= dt;
-          if (b.turnTimer <= 0) {
-            b.turnTimer = rand(2.2, 4.8);
-            b.targetAngle += rand(-0.85, 0.85);
-          }
-
-          const margin = 80;
-          if (b.x < margin) b.targetAngle = rand(-0.55, 0.55);
-          else if (b.x > width - margin) b.targetAngle = Math.PI + rand(-0.55, 0.55);
-          if (b.y < margin) b.targetAngle = Math.PI * 0.5 + rand(-0.6, 0.6);
-          else if (b.y > height - margin) b.targetAngle = -Math.PI * 0.5 + rand(-0.6, 0.6);
-
-          if (distToMouse < STARTLE_RADIUS_PX) {
-            b.targetAngle = Math.atan2(b.y - pointer.y, b.x - pointer.x);
-          }
-
-          const desiredVx = Math.cos(b.targetAngle) * b.cruiseSpeed;
-          const desiredVy = Math.sin(b.targetAngle) * b.cruiseSpeed * 0.62;
-          b.vx += (desiredVx - b.vx) * Math.min(1, dt * 1.4);
-          b.vy += (desiredVy - b.vy) * Math.min(1, dt * 1.4);
-          b.x += b.vx * dt;
-          b.y += (b.vy + Math.sin(timeSec * 1.55 + b.bobPhase) * 7.5) * dt;
-          b.flapPhase += b.flapSpeed * dt;
-
-          if (!isZen && perchTargets.length > 0) {
-            b.perchCooldown -= dt;
-            const currentlyPerchingCount = entities.butterflies.filter(
-              (item) => item.state === 'perched' || item.state === 'approaching'
-            ).length;
-            if (b.perchCooldown <= 0 && currentlyPerchingCount < 2) {
-              const spot = pickFreePerchTarget(b.id);
-              if (spot) {
-                b.perchX = spot.x;
-                b.perchY = spot.y;
-                b.state = 'approaching';
+          } else if (b.state === 'approaching') {
+            if (distToMouse < STARTLE_RADIUS_PX) {
+              triggerStartle(b);
+            } else if (isZen) {
+              b.state = 'flying';
+              b.perchCooldown = rand(5.0, 9.5);
+            } else {
+              const dx = b.perchX - b.x;
+              const dy = b.perchY - b.y;
+              const dist = Math.hypot(dx, dy);
+              if (dist < 8) {
+                b.x = b.perchX;
+                b.y = b.perchY;
+                b.vx = 0;
+                b.vy = 0;
+                b.state = 'perched';
+                b.perchTimer = rand(4.0, 6.5); // Rest serenely 4–6.5s on card/Navbar top rim
+                b.perchHeading = rand(-0.28, 0.28);
               } else {
-                b.perchCooldown = rand(3.0, 6.0);
+                const desiredSpeed = Math.min(b.cruiseSpeed * 1.1, Math.max(14, dist * 0.85));
+                const dirX = dx / dist;
+                const dirY = dy / dist;
+                b.vx += (dirX * desiredSpeed - b.vx) * Math.min(1, dt * 2.8);
+                b.vy += (dirY * desiredSpeed - b.vy) * Math.min(1, dt * 2.8);
+                b.x += b.vx * dt;
+                b.y += b.vy * dt;
+                b.flapPhase += b.flapSpeed * (dist < 42 ? 1.05 : 0.9) * dt;
+              }
+            }
+          } else if (b.state === 'startled') {
+            b.startleTimer -= dt;
+            const drag = Math.pow(0.42, dt);
+            b.vx *= drag;
+            b.vy *= drag;
+            b.x += b.vx * dt;
+            b.y += b.vy * dt;
+            b.flapPhase += 11.5 * dt;
+            if (b.startleTimer <= 0) {
+              b.state = 'flying';
+              b.targetAngle = Math.atan2(b.vy, b.vx);
+            }
+          } else {
+            b.turnTimer -= dt;
+            if (b.turnTimer <= 0) {
+              b.turnTimer = rand(2.2, 4.8);
+              b.targetAngle += rand(-0.85, 0.85);
+            }
+
+            const margin = 80;
+            if (b.x < margin) b.targetAngle = rand(-0.55, 0.55);
+            else if (b.x > width - margin) b.targetAngle = Math.PI + rand(-0.55, 0.55);
+            if (b.y < margin) b.targetAngle = Math.PI * 0.5 + rand(-0.6, 0.6);
+            else if (b.y > height - margin) b.targetAngle = -Math.PI * 0.5 + rand(-0.6, 0.6);
+
+            if (distToMouse < STARTLE_RADIUS_PX) {
+              b.targetAngle = Math.atan2(b.y - pointer.y, b.x - pointer.x);
+            }
+
+            const desiredVx = Math.cos(b.targetAngle) * b.cruiseSpeed;
+            const desiredVy = Math.sin(b.targetAngle) * b.cruiseSpeed * 0.62;
+            b.vx += (desiredVx - b.vx) * Math.min(1, dt * 1.4);
+            b.vy += (desiredVy - b.vy) * Math.min(1, dt * 1.4);
+            b.x += b.vx * dt;
+            b.y += (b.vy + Math.sin(timeSec * 1.55 + b.bobPhase) * 7.5) * dt;
+            b.flapPhase += b.flapSpeed * dt;
+
+            if (!isZen && perchTargets.length > 0) {
+              b.perchCooldown -= dt;
+              const currentlyPerchingCount = entities.butterflies.filter(
+                (item) => item.state === 'perched' || item.state === 'approaching'
+              ).length;
+              if (b.perchCooldown <= 0 && currentlyPerchingCount < 2) {
+                const spot = pickFreePerchTarget(b.id);
+                if (spot) {
+                  b.perchX = spot.x;
+                  b.perchY = spot.y;
+                  b.state = 'approaching';
+                } else {
+                  b.perchCooldown = rand(3.0, 6.0);
+                }
               }
             }
           }
+
+          const heading =
+            b.state === 'perched'
+              ? b.perchHeading
+              : Math.atan2(b.vy, b.vx) + Math.PI / 2;
+
+          if (b.state === 'perched') {
+            livingCtx.save();
+            livingCtx.fillStyle = 'rgba(15, 23, 42, 0.14)';
+            livingCtx.beginPath();
+            livingCtx.ellipse(b.x, b.y + 4, b.wingspan * 0.22, 2.6, 0, 0, Math.PI * 2);
+            livingCtx.fill();
+            livingCtx.restore();
+          }
+
+          drawFairyButterfly(
+            livingCtx,
+            b.x,
+            b.y,
+            b.wingspan,
+            heading,
+            b.flapPhase,
+            b.opacity * dayWeight,
+            sprites.butterflies[b.variantIdx]
+          );
         }
-
-        const heading =
-          b.state === 'perched'
-            ? b.perchHeading
-            : Math.atan2(b.vy, b.vx) + Math.PI / 2;
-
-        if (b.state === 'perched') {
-          livingCtx.save();
-          livingCtx.fillStyle = 'rgba(15, 23, 42, 0.14)';
-          livingCtx.beginPath();
-          livingCtx.ellipse(b.x, b.y + 4, b.wingspan * 0.22, 2.6, 0, 0, Math.PI * 2);
-          livingCtx.fill();
-          livingCtx.restore();
-        }
-
-        drawFairyButterfly(
-          livingCtx,
-          b.x,
-          b.y,
-          b.wingspan,
-          heading,
-          b.flapPhase,
-          b.opacity * nightDimFactor,
-          sprites.butterflies[b.variantIdx]
-        );
       }
 
       rafId = window.requestAnimationFrame(renderFrame);
@@ -1150,23 +1312,54 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
       {/* Zero zoom, zero pan, zero parallax, zero drawn mountains/grass/trees!  */}
       {/* =================================================================== */}
       <div
-        className="fixed inset-0 z-0 pointer-events-none overflow-hidden select-none"
+        className="fixed inset-0 z-0 pointer-events-none overflow-hidden select-none transition-colors duration-500"
         style={{ background: fallbackBackdrop }}
         aria-hidden="true"
       >
-        {BACKGROUND_LAYERS.map((layer) => {
-          const opacity = layerOpacities[layer.id] ?? 0;
-          const useStaticImage = Boolean(failedVideos[layer.id]);
+        {!isMinimalBg &&
+          BACKGROUND_LAYERS.map((layer) => {
+            const opacity = layerOpacities[layer.id] ?? 0;
+            const useStaticImage = Boolean(failedVideos[layer.id]);
 
-          if (useStaticImage) {
+            if (useStaticImage) {
+              return (
+                <img
+                  key={layer.id}
+                  src={layer.fallbackSrc}
+                  alt=""
+                  decoding="async"
+                  loading="eager"
+                  draggable={false}
+                  style={{
+                    opacity,
+                    transition: 'opacity 1200ms ease-in-out',
+                    willChange: 'opacity',
+                  }}
+                  className="fixed inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
+                />
+              );
+            }
+
             return (
-              <img
+              <video
                 key={layer.id}
-                src={layer.fallbackSrc}
-                alt=""
-                decoding="async"
-                loading="eager"
-                draggable={false}
+                ref={(el) => {
+                  if (el) videoRefs.current[layer.id] = el;
+                  else delete videoRefs.current[layer.id];
+                }}
+                src={layer.videoSrc}
+                poster={layer.fallbackSrc}
+                loop
+                muted
+                playsInline
+                preload="auto"
+                onError={() => handleVideoError(layer.id)}
+                onLoadedData={(e) =>
+                  syncSingleVideoPlayback(e.currentTarget, opacity, isBgMotionOn)
+                }
+                onCanPlay={(e) =>
+                  syncSingleVideoPlayback(e.currentTarget, opacity, isBgMotionOn)
+                }
                 style={{
                   opacity,
                   transition: 'opacity 1200ms ease-in-out',
@@ -1175,43 +1368,13 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
                 className="fixed inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
               />
             );
-          }
+          })}
 
-          return (
-            <video
-              key={layer.id}
-              ref={(el) => {
-                if (el) videoRefs.current[layer.id] = el;
-                else delete videoRefs.current[layer.id];
-              }}
-              src={layer.videoSrc}
-              poster={layer.fallbackSrc}
-              loop
-              muted
-              playsInline
-              preload="auto"
-              onError={() => handleVideoError(layer.id)}
-              onLoadedData={(e) =>
-                syncSingleVideoPlayback(e.currentTarget, opacity, effectsEnabled)
-              }
-              onCanPlay={(e) =>
-                syncSingleVideoPlayback(e.currentTarget, opacity, effectsEnabled)
-              }
-              style={{
-                opacity,
-                transition: 'opacity 1200ms ease-in-out',
-                willChange: 'opacity',
-              }}
-              className="fixed inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
-            />
-          );
-        })}
-
-        {/* LAYER 1 MULTI-LAYER MEADOW CANVAS (runs smoothly together with Layer 2 when effects are ON & using `.jpg` fallback!) */}
+        {/* LAYER 1 CANVAS: Scenic Multi-Layer Meadow OR Minimal Flowing Silk-Water Waves */}
         <canvas
           ref={meadowCanvasRef}
           className={`fixed inset-0 z-[1] block w-full h-full pointer-events-none transition-opacity duration-500 ${
-            effectsEnabled ? 'opacity-100' : 'opacity-0'
+            isBgMotionOn || isMinimalWavesOn ? 'opacity-100' : 'opacity-0'
           }`}
         />
 

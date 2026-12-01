@@ -808,8 +808,8 @@ export default function StudyRoadmap({
 
       setCreatingStep(
         folderAudioFiles.length > 0
-          ? `Bước 2/2: Thamie AI đang tách bài học theo Mục lục & tự động ghép ${folderAudioFiles.length} file MP3 vào đúng ngày Listening...`
-          : 'Bước 2/2: Thamie AI đang tách cuốn sách thành các bài học kèm trang bắt đầu – kết thúc...'
+          ? `Bước 2/2: Trợ lý Mavis AI đang tách bài học theo Mục lục & tự động ghép ${folderAudioFiles.length} file MP3 vào đúng ngày Listening...`
+          : 'Bước 2/2: Trợ lý Mavis AI đang tách cuốn sách thành các bài học kèm trang bắt đầu – kết thúc...'
       );
       let aiUnits = [];
       let detectedSubject = 'Tổng hợp';
@@ -833,7 +833,7 @@ export default function StudyRoadmap({
       } catch (aiErr) {
         console.warn('[StudyRoadmap] AI TOC split fallback to even split:', aiErr);
         onNotify?.(
-          'Thamie tạm chia đều số trang do chưa đọc được mục lục qua AI — bạn có thể xem trước bảng lịch ngay bên dưới!',
+          'Trợ lý Mavis AI tạm chia đều số trang do chưa đọc được mục lục qua AI — bạn có thể xem trước bảng lịch ngay bên dưới!',
           'info'
         );
       }
@@ -1406,7 +1406,7 @@ export default function StudyRoadmap({
       ]);
 
       setLoadingSessionMessage(
-        `Thamie AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
+        `Trợ lý Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
       );
       const worksheet = await parseDocumentToWorksheet({
         apiKey,
@@ -2530,7 +2530,7 @@ export default function StudyRoadmap({
                 Bạn chưa có lộ trình nào đang học!
               </h3>
               <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
-                Hãy tải lên một cuốn sách PDF mới để Thamie AI tự đọc mục lục và chia lịch học theo ngày cho bạn nhé.
+                Hãy tải lên một cuốn sách PDF mới để Trợ lý Mavis AI tự đọc mục lục và chia lịch học theo ngày cho bạn nhé.
               </p>
               <button
                 type="button"
@@ -2556,7 +2556,7 @@ export default function StudyRoadmap({
                 <div className="absolute inset-0 z-20 rounded-2xl bg-[#FFFDF5]/94 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-pop-in">
                   <MavisMascot size={86} mood="thinking" className="animate-wiggle mb-3" />
                   <h3 className="font-display text-xl font-bold text-[#5C4033] mb-2">
-                    Thamie đang phân tích cuốn sách của bạn...
+                    Trợ lý Mavis AI đang phân tích cuốn sách của bạn...
                   </h3>
                   <p className="text-sm font-bold text-[#7D5D4E] max-w-md">{creatingStep}</p>
                   <div className="mt-4 inline-flex items-center gap-2 text-xs font-extrabold text-[#265C46] bg-[#EEFAF5] px-4 py-2 rounded-full border border-[#A8E6CF]">
@@ -3022,7 +3022,7 @@ export default function StudyRoadmap({
                   <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] mb-1.5">
                     <Sparkles className="w-3.5 h-3.5" />
                     {draftPreview.usedAiSplit
-                      ? 'Thamie AI đã tách theo Mục lục sách'
+                      ? 'Trợ lý Mavis AI đã tách theo Mục lục sách'
                       : 'Lịch chia trang dự kiến'}
                   </div>
                   <h2 className="font-display text-xl sm:text-2xl font-bold text-[#5C4033]">

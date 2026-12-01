@@ -16,7 +16,7 @@ export default function FloatingAssistant({
     {
       id: 'welcome',
       role: 'model',
-      text: 'Chào bạn! Mình là Trợ lý Thamie ✨ Bạn đang thắc mắc câu nào hay muốn giải thích lại ngữ pháp bằng ví dụ đời thường thì cứ hỏi mình nhé!',
+      text: 'Chào bạn! Mình là Trợ lý Mavis AI ✨ Bạn đang thắc mắc câu nào hay muốn giải thích lại ngữ pháp bằng ví dụ đời thường thì cứ hỏi mình nhé!',
     },
   ]);
 
@@ -129,7 +129,7 @@ export default function FloatingAssistant({
         {
           id: `err_${Date.now()}`,
           role: 'model',
-          text: `Ối, Thamie gặp chút trục trặc: ${err.message}`,
+          text: `Ối, Trợ lý Mavis AI gặp chút trục trặc: ${err.message}`,
         },
       ]);
     } finally {
@@ -145,12 +145,10 @@ export default function FloatingAssistant({
           {/* Header */}
           <div className="px-4 py-3.5 glass-inset rounded-none flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-9 h-9 rounded-xl bg-black/[0.04] text-[#5C4033] flex items-center justify-center shrink-0">
-                <ThamieLogo size={24} />
-              </span>
+              <ThamieLogo size={32} className="shrink-0" />
               <div className="min-w-0">
                 <h3 className="font-display font-bold text-sm text-[#5C4033] leading-tight flex items-center gap-1.5">
-                  Trợ lý Thamie
+                  Trợ lý Mavis AI
                   <Sparkles className="w-3.5 h-3.5 text-[#E07A8B]" strokeWidth={1.75} />
                 </h3>
                 <p className="text-[11px] font-semibold text-[#7D5D4E] truncate">
@@ -169,7 +167,7 @@ export default function FloatingAssistant({
                     {
                       id: 'welcome',
                       role: 'model',
-                      text: 'Mình đã làm mới khung chat rồi! Bạn cần Thamie hỗ trợ câu nào tiếp theo nhé? ✨',
+                      text: 'Mình đã làm mới khung chat rồi! Bạn cần Trợ lý Mavis AI hỗ trợ câu nào tiếp theo nhé? ✨',
                     },
                   ])
                 }
@@ -227,7 +225,7 @@ export default function FloatingAssistant({
               <div className="flex justify-start">
                 <div className="glass-inset rounded-2xl rounded-bl-md px-3.5 py-2.5 text-xs font-bold text-[#8C6D5D] inline-flex items-center gap-2">
                   <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E07A8B]" strokeWidth={1.75} />
-                  Thamie đang suy nghĩ...
+                  Trợ lý Mavis AI đang suy nghĩ...
                 </div>
               </div>
             )}
@@ -262,7 +260,7 @@ export default function FloatingAssistant({
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Hỏi Thamie bất kỳ câu nào trong bài..."
+              placeholder="Hỏi Trợ lý Mavis AI bất kỳ câu nào trong bài..."
               className="flex-1 px-3.5 py-2.5 rounded-2xl border border-black/[0.08] bg-white/80 text-xs sm:text-sm text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
             />
             <button
@@ -296,7 +294,7 @@ export default function FloatingAssistant({
               setIsOpen((v) => !v);
             }
           }}
-          aria-label="Trợ lý Thamie"
+          aria-label="Trợ lý Mavis AI"
           className="group relative w-12 h-12 rounded-2xl card-pastel hover:scale-105 active:scale-95 transition-all cursor-grab active:cursor-grabbing flex items-center justify-center text-[#5C4033]"
         >
           {/* Hover-only frosted tooltip */}
@@ -306,13 +304,13 @@ export default function FloatingAssistant({
               className="pointer-events-none select-none hidden sm:block absolute right-full top-1/2 -translate-y-1/2 mr-2.5 whitespace-nowrap px-3 py-1.5 rounded-xl bg-slate-900/90 text-white border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-bold opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
             >
               {gradedResult && gradedResult.percent >= 80
-                ? 'Hỏi Thamie phân tích thêm ✨'
+                ? 'Hỏi Trợ lý Mavis AI phân tích thêm ✨'
                 : activeWorksheet
-                  ? 'Hỏi Trợ lý Thamie về bài này'
-                  : 'Hỏi Trợ lý Thamie ✨'}
+                  ? 'Hỏi Trợ lý Mavis AI về bài này'
+                  : 'Hỏi Trợ lý Mavis AI ✨'}
             </span>
           )}
-          <ThamieLogo size={26} />
+          <ThamieLogo size={34} />
           <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-white/90 border border-black/10 flex items-center justify-center text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity">
             <GripHorizontal className="w-2.5 h-2.5" strokeWidth={1.75} />
           </span>

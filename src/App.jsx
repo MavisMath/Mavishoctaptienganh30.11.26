@@ -24,9 +24,21 @@ import {
   Calculator,
   Heart,
   Moon,
+  Sun,
+  Clock,
+  Image,
+  Palette,
+  Film,
+  Waves,
+  MousePointerClick,
+  EyeOff,
   Volume2,
   VolumeX,
   Sparkles,
+  LayoutDashboard,
+  GraduationCap,
+  Globe,
+  ExternalLink,
 } from 'lucide-react';
 import ThamieLogo from './components/ThamieLogo';
 import UploadZone from './components/UploadZone';
@@ -132,10 +144,20 @@ export default function App() {
   const { lang, setLang, t, languages } = useLanguage();
   const {
     themeMode,
+    backgroundStyle,
+    bgMotionEnabled,
+    minimalWavesEnabled,
     effectiveTheme,
     setThemeMode,
+    setBackgroundStyle,
+    toggleBgMotion,
+    toggleMinimalWaves,
     effectsEnabled,
-    toggleEffectsEnabled,
+    ambientEffectsEnabled,
+    clickEffectsEnabled,
+    toggleAmbientEffects,
+    toggleClickEffects,
+    setAllEffects,
     now,
     timeMeta,
   } = useTheme();
@@ -168,7 +190,12 @@ export default function App() {
     };
   }, [openNavMenu]);
 
-  const activeThemeIcon = getThemeModeIcon(themeMode);
+  const activeThemeIcon =
+    backgroundStyle === 'minimal'
+      ? effectiveTheme === 'night'
+        ? '🌙'
+        : '☀️'
+      : getThemeModeIcon(themeMode);
 
   const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'study' | 'roadmap' | 'library' | 'mistakes' | 'flashcards'
   const [lastQuickView, setLastQuickView] = useState('upload'); // remembers whether Tab 1 ("Làm bài nhanh") is on upload or active exercise
@@ -1806,7 +1833,7 @@ export default function App() {
   if (isUserBanned) {
     return (
       <div className="min-h-screen relative flex items-center justify-center p-4">
-        <AmbientSkyCanvas effectsEnabled={effectsEnabled} />
+        <AmbientSkyCanvas effectsEnabled={ambientEffectsEnabled} />
         <ClickBurstOverlay />
         <div className="relative z-10 w-full max-w-lg rounded-3xl bg-[#FFFDF5]/95 backdrop-blur-md border-2 border-[#FF8B94] shadow-float overflow-hidden animate-pop-in">
           <div className="px-6 py-7 sm:px-8 bg-gradient-to-r from-[#FFE3E6] via-[#FFFDF5] to-[#FFF3CC] border-b-2 border-[#F2D3D6] text-center">
@@ -1854,8 +1881,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen relative flex flex-col">
-      {/* Layer 1 Video/Photo Backdrop + Layer 2 Living Sky & Nature Effects */}
-      <AmbientSkyCanvas zenMode={isZenMode} effectsEnabled={effectsEnabled} />
+      {/* Layer 1 Video/Photo or Minimal Backdrop + Layer 2 Living Sky & Nature Effects */}
+      <AmbientSkyCanvas zenMode={isZenMode} effectsEnabled={ambientEffectsEnabled} />
       {/* Top-most Full-Screen Click-Burst Overlay (z-[9999] — fires everywhere on pointerdown!) */}
       <ClickBurstOverlay />
 
@@ -1863,7 +1890,7 @@ export default function App() {
       {!isZenMode && (
       <header ref={navDropdownRef} className="sticky top-0 z-40 nav-glass-bar">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
-          {/* LEFT: Minimalist Thamie SVG Brand Mark + Thamie Study + 9-Dot Ecosystem App Switcher */}
+          {/* LEFT: Minimalist Thamie SVG Logo + Thamie Study + 9-Dot Ecosystem App Switcher */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
             <button
               type="button"
@@ -1874,15 +1901,15 @@ export default function App() {
               className="flex items-center gap-2 shrink-0 group text-left pr-1"
             >
               <ThamieLogo
-                size={26}
-                className="text-[#5C4033] group-hover:scale-105 transition-transform shrink-0"
+                size={32}
+                className="group-hover:scale-105 transition-transform shrink-0"
               />
-              <span className="font-display font-bold text-[17px] sm:text-lg tracking-tight text-[#5C4033] leading-none">
+              <span className="font-display font-bold text-[16px] sm:text-[17px] tracking-tight text-[#5C4033] leading-none">
                 Thamie<span className="font-semibold text-[#D97A87] ml-1">Study</span>
               </span>
             </button>
 
-            {/* Compact 9-Dot Ecosystem App Switcher */}
+            {/* Compact 9-Dot Ecosystem App Switcher (7 Live Thamie × Mavis Apps) */}
             <div className="relative">
               <button
                 type="button"
@@ -1921,10 +1948,12 @@ export default function App() {
               {openNavMenu === 'apps' && (
                 <div
                   role="menu"
-                  className="absolute left-0 mt-2 w-[304px] rounded-2xl card-pastel p-3 z-50 animate-pop-in"
+                  className="absolute left-0 mt-2 w-[332px] sm:w-[364px] max-w-[92vw] max-h-[82vh] overflow-y-auto rounded-2xl card-pastel p-3 z-50 animate-pop-in"
                 >
-                  <div className="px-1 pb-2 text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
-                    {t('apps.title')}
+                  <div className="px-1 pb-2.5">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
+                      {t('apps.title')}
+                    </span>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     {[
@@ -1932,84 +1961,164 @@ export default function App() {
                         id: 'study',
                         name: 'Thamie Study',
                         desc: t('apps.studyDesc'),
+                        href: null,
                         icon: BookOpenCheck,
-                        accent: 'text-[#D97A87] bg-[#FCE8EA]/70',
+                        accent: 'text-[#D97A87] bg-[#FCE8EA]/85',
                         active: true,
                       },
                       {
-                        id: 'math',
-                        name: 'Thamie Math',
-                        desc: t('apps.mathDesc'),
+                        id: 'math9',
+                        name: 'Thamie Math 9',
+                        desc: t('apps.math9Desc'),
+                        href: 'https://toan9-1.onrender.com/',
                         icon: Calculator,
-                        accent: 'text-sky-600 bg-sky-500/10',
+                        accent: 'text-sky-600 bg-sky-500/15',
+                        active: false,
+                      },
+                      {
+                        id: 'board',
+                        name: 'Thamie Board',
+                        desc: t('apps.boardDesc'),
+                        href: 'https://mavischamhoc.onrender.com/',
+                        icon: LayoutDashboard,
+                        accent: 'text-amber-600 bg-amber-500/15',
                         active: false,
                       },
                       {
                         id: 'life',
                         name: 'Thamie Life',
                         desc: t('apps.lifeDesc'),
+                        href: 'https://mavisagentquanlycuocsong-252.streamlit.app/',
                         icon: Heart,
-                        accent: 'text-emerald-600 bg-emerald-500/10',
+                        accent: 'text-emerald-600 bg-emerald-500/15',
                         active: false,
                       },
                       {
                         id: 'sleep',
                         name: 'Thamie Sleep',
                         desc: t('apps.sleepDesc'),
+                        href: 'https://chucbanngungon-2.onrender.com/',
                         icon: Moon,
-                        accent: 'text-indigo-500 bg-indigo-500/10',
+                        accent: 'text-indigo-500 bg-indigo-500/15',
                         active: false,
+                      },
+                      {
+                        id: 'prep',
+                        name: 'Thamie Prep',
+                        desc: t('apps.prepDesc'),
+                        href: 'https://mavisonthi.vercel.app/',
+                        icon: GraduationCap,
+                        accent: 'text-violet-600 bg-violet-500/15',
+                        active: false,
+                      },
+                      {
+                        id: 'portfolio',
+                        name: 'Thamie Portfolio',
+                        desc: t('apps.portfolioDesc'),
+                        href: 'https://mavisportfolio252.vercel.app/',
+                        icon: Globe,
+                        accent: 'text-teal-600 bg-teal-500/15',
+                        active: false,
+                        fullRow: true,
                       },
                     ].map((appItem) => {
                       const AppIcon = appItem.icon;
-                      return (
-                        <button
-                          key={appItem.id}
-                          type="button"
-                          role="menuitem"
-                          onClick={() => {
-                            setOpenNavMenu(null);
-                            if (appItem.active) {
+
+                      if (appItem.active) {
+                        return (
+                          <button
+                            key={appItem.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              setOpenNavMenu(null);
                               if (!isStudentMode) setLastQuickView('upload');
                               setActiveTab(isStudentMode ? 'study' : 'upload');
-                            } else {
-                              notify(
-                                t('apps.comingSoonToast', { name: appItem.name }),
-                                'info'
-                              );
-                            }
-                          }}
-                          className={`group text-left p-2.5 rounded-xl transition-all flex flex-col gap-1.5 ${
-                            appItem.active
-                              ? 'bg-black/[0.06] ring-1 ring-[#E07A8B]/40'
-                              : 'glass-inset hover:bg-black/[0.06]'
+                            }}
+                            className="group text-left p-2.5 rounded-xl transition-all flex flex-col gap-1.5 bg-black/[0.06] ring-1 ring-[#E07A8B]/45"
+                          >
+                            <div className="flex items-center justify-between gap-1">
+                              <span
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${appItem.accent}`}
+                              >
+                                <AppIcon className="w-4 h-4" strokeWidth={1.75} />
+                              </span>
+                              <span className="text-[9.5px] font-bold px-2 py-0.5 rounded-full leading-none bg-[#E07A8B]/15 text-[#B84B5E]">
+                                {t('apps.current')}
+                              </span>
+                            </div>
+                            <div>
+                              <div className="text-xs font-extrabold text-[#5C4033] leading-tight">
+                                {appItem.name}
+                              </div>
+                              <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 line-clamp-2">
+                                {appItem.desc}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      }
+
+                      return (
+                        <a
+                          key={appItem.id}
+                          href={appItem.href}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          role="menuitem"
+                          onClick={() => setOpenNavMenu(null)}
+                          className={`group text-left p-2.5 rounded-xl transition-all glass-inset hover:bg-black/[0.06] ${
+                            appItem.fullRow
+                              ? 'col-span-2 flex items-center justify-between gap-2.5'
+                              : 'flex flex-col gap-1.5'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
-                            <span
-                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${appItem.accent}`}
-                            >
-                              <AppIcon className="w-4 h-4" strokeWidth={1.75} />
-                            </span>
-                            <span
-                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full leading-none ${
-                                appItem.active
-                                  ? 'bg-[#E07A8B]/15 text-[#B84B5E]'
-                                  : 'bg-black/[0.05] text-[#8C6D5D]'
-                              }`}
-                            >
-                              {appItem.active ? t('apps.current') : t('apps.comingSoon')}
-                            </span>
-                          </div>
-                          <div>
-                            <div className="text-xs font-extrabold text-[#5C4033] leading-tight">
-                              {appItem.name}
-                            </div>
-                            <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 line-clamp-2">
-                              {appItem.desc}
-                            </div>
-                          </div>
-                        </button>
+                          {appItem.fullRow ? (
+                            <>
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <span
+                                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${appItem.accent}`}
+                                >
+                                  <AppIcon className="w-4 h-4" strokeWidth={1.75} />
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="text-xs font-extrabold text-[#5C4033] leading-tight truncate">
+                                    {appItem.name}
+                                  </div>
+                                  <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 truncate">
+                                    {appItem.desc}
+                                  </div>
+                                </div>
+                              </div>
+                              <ExternalLink
+                                className="w-3.5 h-3.5 text-[#8C6D5D] opacity-60 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0"
+                                strokeWidth={1.75}
+                              />
+                            </>
+                          ) : (
+                            <>
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${appItem.accent}`}
+                                >
+                                  <AppIcon className="w-4 h-4" strokeWidth={1.75} />
+                                </span>
+                                <ExternalLink
+                                  className="w-3 h-3 text-[#8C6D5D] opacity-40 group-hover:opacity-90 transition-opacity shrink-0"
+                                  strokeWidth={1.75}
+                                />
+                              </div>
+                              <div>
+                                <div className="text-xs font-extrabold text-[#5C4033] leading-tight">
+                                  {appItem.name}
+                                </div>
+                                <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 line-clamp-2">
+                                  {appItem.desc}
+                                </div>
+                              </div>
+                            </>
+                          )}
+                        </a>
                       );
                     })}
                   </div>
@@ -2066,7 +2175,7 @@ export default function App() {
               </button>
             )}
 
-            {/* 1. Compact Live Clock (HH:MM) -> Opens 5-Preset Time-of-Day Theme Menu */}
+            {/* 1. Compact Live Clock (HH:MM) -> Background Style (Scenic / Minimal) & Time/Light-Dark Menu */}
             <div className="relative">
               <button
                 type="button"
@@ -2081,17 +2190,25 @@ export default function App() {
                     : 'nav-control-btn'
                 }`}
                 title={
-                  themeMode === 'auto'
-                    ? t('theme.autoRealTime')
-                    : themeMode === 'dawn'
-                      ? t('theme.dawn')
-                      : themeMode === 'noon'
-                        ? t('theme.noon')
-                        : themeMode === 'sunset'
-                          ? t('theme.sunset')
-                          : themeMode === 'dusk'
-                            ? t('theme.dusk')
-                            : t('theme.deepNight')
+                  backgroundStyle === 'minimal'
+                    ? `${t('theme.bgMinimal')} · ${
+                        themeMode === 'auto'
+                          ? t('theme.autoShort')
+                          : effectiveTheme === 'night'
+                            ? t('theme.darkShort')
+                            : t('theme.lightShort')
+                      }`
+                    : themeMode === 'auto'
+                      ? t('theme.autoShort')
+                      : themeMode === 'dawn'
+                        ? t('theme.dawn')
+                        : themeMode === 'noon'
+                          ? t('theme.noon')
+                          : themeMode === 'sunset'
+                            ? t('theme.sunset')
+                            : themeMode === 'dusk'
+                              ? t('theme.dusk')
+                              : t('theme.deepNight')
                 }
               >
                 <span aria-hidden="true" className="text-xs leading-none">
@@ -2103,131 +2220,344 @@ export default function App() {
               {openNavMenu === 'theme' && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-60 rounded-2xl card-pastel p-1.5 z-50 animate-pop-in"
+                  className="absolute right-0 mt-2 w-56 rounded-2xl card-pastel p-1.5 z-50 animate-pop-in"
                 >
-                  {/* Section 1: Real-time Automatic */}
-                  <button
-                    type="button"
-                    role="menuitemradio"
-                    aria-checked={themeMode === 'auto'}
-                    onClick={() => {
-                      setThemeMode('auto');
-                      setOpenNavMenu(null);
-                    }}
-                    className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
-                      themeMode === 'auto'
-                        ? 'bg-[#FCE8EA] text-[#5C4033]'
-                        : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
-                    }`}
-                  >
-                    <span className="inline-flex items-center gap-2 truncate">
-                      <span className="text-sm leading-none">🕒</span>
-                      <span className="truncate">{t('theme.autoRealTime')}</span>
-                    </span>
-                    {themeMode === 'auto' && (
-                      <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" strokeWidth={1.75} />
-                    )}
-                  </button>
-
-                  <div className="my-1.5 border-t border-black/[0.06]" />
-                  <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#9B7B6B]">
-                    {t('theme.fixedTimeSection')}
+                  {/* Segmented Background Style Switch: Scenic Photo vs Minimal Clean */}
+                  <div className="grid grid-cols-2 gap-1 p-1 rounded-xl glass-inset">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={backgroundStyle === 'scenic'}
+                      onClick={() => setBackgroundStyle('scenic')}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition-all ${
+                        backgroundStyle === 'scenic'
+                          ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                          : 'text-[#7D5D4E] hover:text-[#5C4033]'
+                      }`}
+                    >
+                      <Image className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                      <span className="truncate">{t('theme.bgScenic')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={backgroundStyle === 'minimal'}
+                      onClick={() => setBackgroundStyle('minimal')}
+                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition-all ${
+                        backgroundStyle === 'minimal'
+                          ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                          : 'text-[#7D5D4E] hover:text-[#5C4033]'
+                      }`}
+                    >
+                      <Palette className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                      <span className="truncate">{t('theme.bgMinimal')}</span>
+                    </button>
                   </div>
 
-                  {/* Section 2: 5 Fixed Time-of-Day Presets */}
-                  {[
-                    { id: 'dawn', icon: '🌅', label: t('theme.dawn') },
-                    { id: 'noon', icon: '☀️', label: t('theme.noon') },
-                    { id: 'sunset', icon: '🌇', label: t('theme.sunset') },
-                    { id: 'dusk', icon: '🌆', label: t('theme.dusk') },
-                    { id: 'night', icon: '🌙', label: t('theme.deepNight') },
-                  ].map((opt) => {
-                    const active = themeMode === opt.id;
-                    return (
+                  <div className="my-1.5 border-t border-black/[0.06]" />
+
+                  {backgroundStyle === 'minimal' ? (
+                    /* Minimal Mode (No Wallpaper): Clean 3-Button Light / Dark / Auto + Flowing Water Stream Toggle */
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-3 gap-1">
+                        {[
+                          {
+                            id: 'light',
+                            icon: Sun,
+                            label: t('theme.lightShort'),
+                            active: themeMode !== 'auto' && effectiveTheme === 'day',
+                            onSelect: () => setThemeMode('noon'),
+                          },
+                          {
+                            id: 'dark',
+                            icon: Moon,
+                            label: t('theme.darkShort'),
+                            active: themeMode !== 'auto' && effectiveTheme === 'night',
+                            onSelect: () => setThemeMode('night'),
+                          },
+                          {
+                            id: 'auto',
+                            icon: Clock,
+                            label: t('theme.autoShort'),
+                            active: themeMode === 'auto',
+                            onSelect: () => setThemeMode('auto'),
+                          },
+                        ].map((opt) => {
+                          const OptIcon = opt.icon;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={opt.active}
+                              onClick={() => {
+                                opt.onSelect();
+                                setOpenNavMenu(null);
+                              }}
+                              className={`flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl text-[11px] font-bold transition-all ${
+                                opt.active
+                                  ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40'
+                                  : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
+                              }`}
+                            >
+                              <OptIcon className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                              <span className="truncate max-w-full">{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      <div className="border-t border-black/[0.06]" />
+
+                      {/* Minimal Mode Flowing Silk-Water Stream Toggle (Mavis Portfolio style) */}
                       <button
-                        key={opt.id}
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={minimalWavesEnabled}
+                        onClick={toggleMinimalWaves}
+                        className="w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-2 text-xs font-bold text-[#5C4033] truncate">
+                          <Waves
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              minimalWavesEnabled ? 'text-[#D97A87]' : 'text-[#8C6D5D]'
+                            }`}
+                            strokeWidth={1.75}
+                          />
+                          <span className="truncate">{t('theme.minimalWaves')}</span>
+                        </span>
+                        <span
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                            minimalWavesEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
+                          }`}
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                              minimalWavesEnabled ? 'translate-x-4' : 'translate-x-1'
+                            }`}
+                          />
+                        </span>
+                      </button>
+                    </div>
+                  ) : (
+                    /* Scenic Wallpaper Mode: Auto + 5 Compact Time-of-Day Slots */
+                    <div className="space-y-0.5">
+                      <button
                         type="button"
                         role="menuitemradio"
-                        aria-checked={active}
+                        aria-checked={themeMode === 'auto'}
                         onClick={() => {
-                          setThemeMode(opt.id);
+                          setThemeMode('auto');
                           setOpenNavMenu(null);
                         }}
-                        className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
-                          active
+                        className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
+                          themeMode === 'auto'
                             ? 'bg-[#FCE8EA] text-[#5C4033]'
                             : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
                         }`}
                       >
                         <span className="inline-flex items-center gap-2 truncate">
-                          <span className="text-sm leading-none">{opt.icon}</span>
-                          <span className="truncate">{opt.label}</span>
+                          <span className="text-sm leading-none">🕒</span>
+                          <span className="truncate">{t('theme.autoShort')}</span>
                         </span>
-                        {active && (
-                          <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" strokeWidth={1.75} />
+                        {themeMode === 'auto' && (
+                          <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" strokeWidth={2} />
                         )}
                       </button>
-                    );
-                  })}
 
-                  <div className="my-1.5 border-t border-black/[0.06]" />
-                  {/* Section 3: Toggle Layer 2 Ambient Effects (ON -> pause Layer 1 video, OFF -> play Layer 1 video) */}
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={effectsEnabled}
-                    onClick={toggleEffectsEnabled}
-                    className="w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-[#5C4033] flex items-center gap-1.5">
-                        <Sparkles
-                          className={`w-3.5 h-3.5 shrink-0 ${
-                            effectsEnabled ? 'text-[#D97A87]' : 'text-[#8C6D5D]'
+                      {[
+                        { id: 'dawn', icon: '🌅', label: t('theme.dawnShort'), time: '06:00' },
+                        { id: 'noon', icon: '☀️', label: t('theme.noonShort'), time: '11:00' },
+                        { id: 'sunset', icon: '🌇', label: t('theme.sunsetShort'), time: '17:00' },
+                        { id: 'dusk', icon: '🌆', label: t('theme.duskShort'), time: '18:30' },
+                        { id: 'night', icon: '🌙', label: t('theme.nightShort'), time: '22:00' },
+                      ].map((opt) => {
+                        const active = themeMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            role="menuitemradio"
+                            aria-checked={active}
+                            onClick={() => {
+                              setThemeMode(opt.id);
+                              setOpenNavMenu(null);
+                            }}
+                            className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
+                              active
+                                ? 'bg-[#FCE8EA] text-[#5C4033]'
+                                : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
+                            }`}
+                          >
+                            <span className="inline-flex items-center gap-2 truncate">
+                              <span className="text-sm leading-none">{opt.icon}</span>
+                              <span className="truncate">{opt.label}</span>
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 shrink-0">
+                              <span className="text-[10px] font-mono opacity-60">{opt.time}</span>
+                              {active && (
+                                <Check className="w-3.5 h-3.5 text-[#265C46]" strokeWidth={2} />
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+
+                      <div className="my-1.5 border-t border-black/[0.06]" />
+
+                      {/* Layer 1 Background Motion Switch (MP4 video / swaying meadow — independent from top effects!) */}
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={bgMotionEnabled}
+                        onClick={toggleBgMotion}
+                        className="w-full px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+                      >
+                        <span className="inline-flex items-center gap-2 text-xs font-bold text-[#5C4033] truncate">
+                          <Film
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              bgMotionEnabled ? 'text-[#D97A87]' : 'text-[#8C6D5D]'
+                            }`}
+                            strokeWidth={1.75}
+                          />
+                          <span className="truncate">{t('theme.bgMotion')}</span>
+                        </span>
+                        <span
+                          className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                            bgMotionEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
                           }`}
-                          strokeWidth={1.75}
-                        />
-                        <span className="truncate">{t('theme.effectsLabel')}</span>
-                      </div>
-                      <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 truncate">
-                        {effectsEnabled
-                          ? t('theme.effectsToggleDescOn')
-                          : t('theme.effectsToggleDescOff')}
-                      </div>
+                        >
+                          <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                              bgMotionEnabled ? 'translate-x-4' : 'translate-x-1'
+                            }`}
+                          />
+                        </span>
+                      </button>
                     </div>
-                    <span
-                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                        effectsEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
-                          effectsEnabled ? 'translate-x-4' : 'translate-x-1'
-                        }`}
-                      />
-                    </span>
-                  </button>
+                  )}
                 </div>
               )}
             </div>
 
-            {/* 1B. Quick 1-Tap Toggle for Layer 2 Effects (ON -> Static Layer 1 Video, OFF -> Play Layer 1 Video) */}
-            <button
-              type="button"
-              onClick={toggleEffectsEnabled}
-              aria-pressed={effectsEnabled}
-              aria-label={
-                effectsEnabled ? t('theme.effectsOnHint') : t('theme.effectsOffHint')
-              }
-              title={effectsEnabled ? t('theme.effectsOnHint') : t('theme.effectsOffHint')}
-              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-all ${
-                effectsEnabled
-                  ? 'nav-control-btn text-[#D97A87]'
-                  : 'nav-control-btn opacity-55'
-              }`}
-            >
-              <Sparkles className="w-4 h-4" strokeWidth={1.75} />
-            </button>
+            {/* 1B. Dedicated Effects Popover (Click Burst, Butterflies/Falling Stars, or Turn Both Off) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenNavMenu((prev) => (prev === 'effects' ? null : 'effects'))
+                }
+                aria-haspopup="menu"
+                aria-expanded={openNavMenu === 'effects'}
+                aria-label={t('theme.effectsLabel')}
+                title={t('theme.effectsLabel')}
+                className={`relative inline-flex items-center justify-center w-8 h-8 rounded-xl transition-all ${
+                  openNavMenu === 'effects'
+                    ? 'bg-[#FCE8EA] text-[#5C4033]'
+                    : effectsEnabled
+                      ? 'nav-control-btn text-[#D97A87]'
+                      : 'nav-control-btn opacity-50'
+                }`}
+              >
+                <Sparkles className="w-4 h-4" strokeWidth={1.75} />
+                {effectsEnabled && openNavMenu !== 'effects' && (
+                  <span
+                    className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#E07A8B]"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+
+              {openNavMenu === 'effects' && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-52 rounded-2xl card-pastel p-1.5 z-50 animate-pop-in space-y-0.5"
+                >
+                  {/* Toggle 1: Click Burst Effects */}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={clickEffectsEnabled}
+                    onClick={toggleClickEffects}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2 text-xs font-bold text-[#5C4033] truncate">
+                      <MousePointerClick
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          clickEffectsEnabled ? 'text-[#D97A87]' : 'text-[#8C6D5D]'
+                        }`}
+                        strokeWidth={1.75}
+                      />
+                      <span className="truncate">{t('theme.effectClick')}</span>
+                    </span>
+                    <span
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        clickEffectsEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          clickEffectsEnabled ? 'translate-x-4' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  {/* Toggle 2: Ambient Butterflies (Day) / Falling Stars (Night) */}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={ambientEffectsEnabled}
+                    onClick={toggleAmbientEffects}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2 text-xs font-bold text-[#5C4033] truncate">
+                      <span className="text-sm leading-none shrink-0" aria-hidden="true">
+                        {effectiveTheme === 'day' ? '🦋' : '🌠'}
+                      </span>
+                      <span className="truncate">
+                        {effectiveTheme === 'day'
+                          ? t('theme.effectButterflies')
+                          : t('theme.effectStars')}
+                      </span>
+                    </span>
+                    <span
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        ambientEffectsEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          ambientEffectsEnabled ? 'translate-x-4' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
+
+                  <div className="my-1 border-t border-black/[0.06]" />
+
+                  {/* Quick 1-Tap All OFF / All ON */}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => setAllEffects(!effectsEnabled)}
+                    className="w-full px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 text-[#7D5D4E] hover:bg-black/[0.05] hover:text-[#5C4033] transition-colors"
+                  >
+                    {effectsEnabled ? (
+                      <>
+                        <EyeOff className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        <span>{t('theme.effectsTurnOffAll')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5 text-[#D97A87] shrink-0" strokeWidth={1.75} />
+                        <span>{t('theme.effectsTurnOnAll')}</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              )}
+            </div>
 
             {/* 2. Compact Interactive Sound Effects Button (Thin Lucide Volume) */}
             <button
