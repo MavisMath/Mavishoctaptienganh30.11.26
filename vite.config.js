@@ -117,6 +117,34 @@ function mavisLocalApiPlugin(mode) {
           );
         }
       });
+
+      server.middlewares.use('/api/daily-status', async (req, res) => {
+        try {
+          if (req.method === 'POST') {
+            req.body = await readJsonBody(req, 1024 * 1024);
+          }
+
+          res.status = (code) => {
+            res.statusCode = code;
+            return res;
+          };
+          res.json = (data) => {
+            if (!res.headersSent) {
+              res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            }
+            res.end(JSON.stringify(data));
+            return res;
+          };
+
+          const mod = await server.ssrLoadModule('/api/daily-status.js');
+          const handler = mod.default;
+          await handler(req, res);
+        } catch (err) {
+          res.statusCode = 500;
+          res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+          res.end('LOCKED');
+        }
+      });
     },
   };
 }

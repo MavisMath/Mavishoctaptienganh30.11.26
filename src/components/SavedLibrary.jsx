@@ -10,6 +10,8 @@ import {
   Sparkles,
   PlusCircle,
 } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { InfoTooltip } from './Tooltip';
 
 export default function SavedLibrary({
   documents,
@@ -19,6 +21,7 @@ export default function SavedLibrary({
   onCreateNew,
   onLoadDemo,
 }) {
+  const { t } = useLanguage();
   const [query, setQuery] = useState('');
 
   const filtered = documents.filter((doc) => {
@@ -39,37 +42,33 @@ export default function SavedLibrary({
 
   return (
     <div className="max-w-5xl mx-auto px-4 pb-20 pt-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-        <div>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#5C4033] flex items-center gap-2.5">
-            <span className="w-10 h-10 rounded-2xl bg-[#FFF3CC] border-2 border-[#F2D57E] flex items-center justify-center">
-              <FolderOpen className="w-5 h-5 text-[#5C4033]" />
-            </span>
-            Tủ tài liệu của tôi
+      <div className="page-header-glass px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 mb-5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-9 h-9 rounded-2xl bg-[#FFF3CC] border-2 border-[#F2D57E] flex items-center justify-center shrink-0">
+            <FolderOpen className="w-4 h-4 text-[#5C4033]" />
+          </span>
+          <h2 className="page-header-title font-display text-xl sm:text-2xl truncate">
+            {t('library.title')}
           </h2>
-          <p className="text-sm text-[#8C6D5D] mt-1">
-            Mọi bài tập đã quét đều được lưu tự động trên máy để bạn tiếp tục làm bất cứ lúc nào.
-          </p>
+          <InfoTooltip content={t('library.subtitle')} position="bottom" />
         </div>
 
-        <div className="flex items-center gap-2.5">
-          <button type="button" onClick={onCreateNew} className="btn-pink px-4 py-2.5 text-sm">
-            <PlusCircle className="w-4 h-4" />
-            Tạo bài học mới
-          </button>
-        </div>
+        <button type="button" onClick={onCreateNew} className="btn-pink px-4 py-2 text-xs sm:text-sm shrink-0">
+          <PlusCircle className="w-4 h-4" />
+          {t('library.createNew')}
+        </button>
       </div>
 
       {/* Search bar */}
       {documents.length > 0 && (
         <div className="relative mb-5">
-          <Search className="w-4 h-4 text-[#9B7B6B] absolute left-4 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-slate-500 absolute left-4 top-1/2 -translate-y-1/2 z-10" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Tìm theo tên bài tập hoặc môn học..."
-            className="w-full pl-11 pr-4 py-3 rounded-2xl border-2 border-[#EFE2D2] bg-white text-sm text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:border-[#E8B4BA]"
+            placeholder={t('library.searchPlaceholder')}
+            className="w-full pl-11 pr-4 py-3 rounded-2xl border-2 border-white/75 bg-white/85 backdrop-blur-md text-sm font-semibold text-slate-800 placeholder-slate-500 shadow-sm focus:outline-none focus:border-[#E8B4BA]"
           />
         </div>
       )}
@@ -80,22 +79,18 @@ export default function SavedLibrary({
             📚
           </div>
           <h3 className="font-display text-xl font-bold text-[#5C4033]">
-            {documents.length === 0
-              ? 'Tủ tài liệu còn trống trải quá nè!'
-              : 'Không tìm thấy bài học phù hợp'}
+            {documents.length === 0 ? t('library.emptyTitle') : t('library.noMatchTitle')}
           </h3>
           <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
-            {documents.length === 0
-              ? 'Hãy tải lên một trang bài tập đầu tiên hoặc mở ngay Đề Mẫu để trải nghiệm MavisStudy nhé.'
-              : 'Thử gõ từ khóa khác để tìm kiếm lại trong tủ tài liệu của bạn.'}
+            {documents.length === 0 ? t('library.emptyDesc') : t('library.noMatchDesc')}
           </p>
           <div className="mt-5 flex flex-wrap justify-center gap-3">
             <button type="button" onClick={onCreateNew} className="btn-pink px-5 py-2.5 text-sm">
               <Sparkles className="w-4 h-4" />
-              Tải tài liệu mới
+              {t('library.uploadNewBtn')}
             </button>
             <button type="button" onClick={onLoadDemo} className="btn-butter px-5 py-2.5 text-sm">
-              Mở Đề Mẫu thử ngay
+              {t('library.openDemoBtn')}
             </button>
           </div>
         </div>

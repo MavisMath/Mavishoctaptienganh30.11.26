@@ -20,6 +20,7 @@ dist-ssr
 
 # Personal local study materials (keep on local disk, do not upload to GitHub)
 Bộ Cambridge IELTS*/
+*.pdf
 *.mp3
 *.wav
 *.m4a

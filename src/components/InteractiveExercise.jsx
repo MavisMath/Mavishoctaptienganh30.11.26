@@ -33,11 +33,13 @@ import {
   Headphones,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
+import { playCorrect, playWrong, playSuccess } from '../utils/soundEffects';
 import ListeningAudioPlayer from './ListeningAudioPlayer';
 import SaveVocabModal from './SaveVocabModal';
 import { gradeTranslationWithAI, verifyAndExplainWithRag } from '../services/geminiService';
 import { buildSharedQuizUrl, copyTextToClipboard } from '../utils/shareLink';
 import { speakVocabulary } from '../utils/vocabAudio';
+import { LANG_META } from '../utils/speechHelper';
 import { ACCEPTED_AUDIO_EXTENSIONS, isSupportedAudioFile } from '../utils/audioHelper';
 import {
   saveAudioFileToDB,
@@ -574,6 +576,13 @@ export default function InteractiveExercise({
       if (percent >= 80) {
         fireCelebrationConfetti();
       }
+      if (percent >= 70) {
+        playSuccess();
+      } else if (correctCount > 0) {
+        playCorrect();
+      } else {
+        playWrong();
+      }
 
       onExerciseGraded?.({
         documentId: documentRecord.id,
@@ -638,7 +647,9 @@ export default function InteractiveExercise({
       id: `fc_kv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       word: vocabItem.term,
       term: vocabItem.term,
+      lang: vocabItem.lang || worksheet?.detected_language || undefined,
       phonetic: vocabItem.phonetic || '',
+      sinoVietnamese: vocabItem.sino_vietnamese || vocabItem.sinoVietnamese || '',
       partOfSpeech: vocabItem.part_of_speech || '',
       meaning_vi: meaningVi,
       meaning: meaningVi,
@@ -673,7 +684,9 @@ export default function InteractiveExercise({
         id: `fc_kv_all_${Date.now()}_${idx}`,
         word: v.term,
         term: v.term,
+        lang: v.lang || worksheet?.detected_language || undefined,
         phonetic: v.phonetic || '',
+        sinoVietnamese: v.sino_vietnamese || v.sinoVietnamese || '',
         partOfSpeech: v.part_of_speech || '',
         meaning_vi: meaningVi,
         meaning: meaningVi,
@@ -1716,8 +1729,8 @@ export default function InteractiveExercise({
         </div>
       )}
 
-      {/* Top Workspace Header */}
-      <div className="card-pastel p-4 sm:p-5 mb-5">
+      {/* Top Frosted Glass Workspace Header */}
+      <div className="page-header-glass p-4 sm:p-5 mb-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-start gap-3 min-w-0">
             {!isStudentMode && (
@@ -1750,11 +1763,11 @@ export default function InteractiveExercise({
                     Biến hóa vô tận ✨
                   </span>
                 )}
-                <span className="text-xs font-bold text-[#8C6D5D]">
+                <span className="page-header-desc text-xs">
                   {answeredCount}/{allItems.length} câu đã điền
                 </span>
               </div>
-              <h1 className="font-display text-lg sm:text-2xl font-bold text-[#5C4033] leading-snug truncate">
+              <h1 className="page-header-title font-display text-lg sm:text-2xl leading-snug truncate">
                 {worksheet.title}
               </h1>
             </div>
@@ -2203,20 +2216,43 @@ export default function InteractiveExercise({
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-1.5">
+                                  {(vocab.lang || worksheet?.detected_language) &&
+                                    LANG_META[vocab.lang || worksheet?.detected_language] && (
+                                      <span
+                                        className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border ${
+                                          LANG_META[vocab.lang || worksheet?.detected_language]
+                                            .pillTone
+                                        }`}
+                                      >
+                                        {
+                                          LANG_META[vocab.lang || worksheet?.detected_language]
+                                            .badgeLabel
+                                        }
+                                      </span>
+                                    )}
                                   <span className="font-display font-bold text-sm sm:text-base text-[#5C4033]">
                                     {vocab.term}
                                   </span>
                                   <button
                                     type="button"
-                                    onClick={() => speakVocabulary(vocab.term)}
+                                    onClick={() =>
+                                      speakVocabulary(vocab.term, {
+                                        lang: vocab.lang || worksheet?.detected_language,
+                                      })
+                                    }
                                     className="p-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/70 text-[#5C4033]"
-                                    title="Nghe phát âm"
+                                    title="Nghe phát âm chuẩn bản xứ"
                                   >
                                     <Volume2 className="w-3.5 h-3.5" />
                                   </button>
                                   {vocab.phonetic && (
                                     <span className="text-xs font-mono text-[#8C6D5D]">
                                       {vocab.phonetic}
+                                    </span>
+                                  )}
+                                  {(vocab.sino_vietnamese || vocab.sinoVietnamese) && (
+                                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#FFF0F1] text-[#B93440] border border-[#FFD4D8]">
+                                      Hán Việt: {vocab.sino_vietnamese || vocab.sinoVietnamese}
                                     </span>
                                   )}
                                   {vocab.part_of_speech && (

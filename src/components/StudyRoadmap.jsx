@@ -27,9 +27,12 @@ import {
   RotateCcw,
   Star,
   FolderOpen,
+  Cloud,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
 import InteractiveExercise from './InteractiveExercise';
+import Tooltip, { InfoTooltip } from './Tooltip';
+import { playSuccess } from '../utils/soundEffects';
 import {
   loadPdfDocument,
   renderPdfPageToImage,
@@ -49,8 +52,16 @@ import {
   saveAudioFilesBatchToDB,
   deleteAudioFileFromDB,
   deleteAudioFilesBatchFromDB,
+  checkLocalAssetsForRoadmap,
+  relinkRoadmapPdfInDB,
   formatFileSize,
 } from '../utils/indexedDbHelper';
+import {
+  saveUserRoadmapToCloud,
+  deleteUserRoadmapFromCloud,
+  saveRoadmapDayExerciseToCloud,
+  loadRoadmapDayExerciseFromCloud,
+} from '../services/userDataService';
 import {
   ACCEPTED_AUDIO_EXTENSIONS,
   isSupportedAudioFile,
@@ -302,6 +313,8 @@ function getTodayOrNextMission(roadmap, todayStr) {
 }
 
 export default function StudyRoadmap({
+  authUserId = null,
+  syncVersion = 0,
   apiKey,
   model,
   isAiReady,
@@ -310,6 +323,7 @@ export default function StudyRoadmap({
   mistakes = [],
   onMarkMistakeMastered,
   onExerciseGraded,
+  onRoadmapCompletedToday,
   onSaveFlashcard,
   onSaveVocabBatch,
   onOpenApiKeyModal,
@@ -374,8 +388,15 @@ export default function StudyRoadmap({
   const [dayAudioLinkInput, setDayAudioLinkInput] = useState('');
   const [savingDayAudio, setSavingDayAudio] = useState(false);
 
+  // Cross-device local IndexedDB asset verification & "Chọn lại file PDF/MP3 gốc" state
+  const [localAssetsMap, setLocalAssetsMap] = useState({}); // { [roadmapId]: { hasPdfBlob, hasAllAudio, missingAudioCount } }
+  const [relinkingRoadmapId, setRelinkingRoadmapId] = useState(null);
+  const [relinkBusy, setRelinkBusy] = useState(false);
+
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
+  const relinkPdfInputRef = useRef(null);
+  const relinkFolderInputRef = useRef(null);
   const bookAudioFileRef = useRef(null);
   const dayAudioFileRef = useRef(null);
   const todayStr = getTodayDateString();
@@ -387,10 +408,33 @@ export default function StudyRoadmap({
       input.setAttribute('webkitdirectory', '');
       input.setAttribute('directory', '');
     }
-  }, [subTab, draftPreview]);
+    const relinkFolder = relinkFolderInputRef.current;
+    if (relinkFolder) {
+      relinkFolder.setAttribute('webkitdirectory', '');
+      relinkFolder.setAttribute('directory', '');
+    }
+  }, [subTab, draftPreview, relinkingRoadmapId, viewingTimelineId]);
 
-  // Sync any IndexedDB-only roadmaps safely on mount (and auto-heal missing sessions)
+  // Reload roadmaps cleanly whenever Auth account switches / Firestore sync finishes / User signs out
   useEffect(() => {
+    if (syncVersion === 0) return;
+    const syncedList = getRoadmapSchedules()
+      .map(ensureValidRoadmapSchedule)
+      .filter(Boolean);
+    setRoadmaps(syncedList);
+    setViewingTimelineId(null);
+    setActiveSessionContext(null);
+    setActiveMistakeReview(null);
+    setRelinkingRoadmapId(null);
+    const hasInProgress = syncedList.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
+    if (hasInProgress) setSubTab('active');
+    else if (syncedList.length > 0) setSubTab('completed');
+    else setSubTab('create');
+  }, [syncVersion]);
+
+  // Sync any IndexedDB-only roadmaps ONLY in Guest mode (never leaks another user's IndexedDB books into signed-in account!)
+  useEffect(() => {
+    if (authUserId) return undefined;
     let mounted = true;
     (async () => {
       try {
@@ -422,7 +466,116 @@ export default function StudyRoadmap({
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [authUserId]);
+
+  // Check whether each roadmap's heavy local PDF/MP3 files exist in this device's IndexedDB
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      const entries = await Promise.all(
+        roadmaps.map(async (rm) => {
+          const expectedIds = (rm.folderAudioLibrary || []).map((tr) => tr.audioId).filter(Boolean);
+          const status = await checkLocalAssetsForRoadmap(rm.id, expectedIds);
+          return [rm.id, status];
+        })
+      );
+      if (mounted) {
+        setLocalAssetsMap(Object.fromEntries(entries));
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [roadmaps]);
+
+  // Re-link local PDF or full PDF+MP3 folder for a cloud-synced roadmap on a new device
+  const handleRelinkLocalAssets = async (roadmap, fileList) => {
+    const files = Array.from(fileList || []);
+    if (!roadmap || files.length === 0) return;
+
+    setRelinkBusy(true);
+    try {
+      const pdfs = files
+        .filter(
+          (f) => f.type === 'application/pdf' || (f.name || '').toLowerCase().endsWith('.pdf')
+        )
+        .sort((a, b) => (b.size || 0) - (a.size || 0));
+      const audios = files.filter((f) => isSupportedAudioFile(f));
+
+      if (pdfs.length === 0 && audios.length === 0) {
+        onNotify?.('Không tìm thấy file PDF hoặc MP3/M4A/WAV hợp lệ để gắn lại!', 'error');
+        return;
+      }
+
+      let relinkedPdf = false;
+      if (pdfs.length > 0) {
+        await relinkRoadmapPdfInDB(roadmap, pdfs[0]);
+        relinkedPdf = true;
+      }
+
+      let relinkedAudioCount = 0;
+      if (audios.length > 0 && Array.isArray(roadmap.folderAudioLibrary) && roadmap.folderAudioLibrary.length > 0) {
+        const audioByLower = new Map(
+          audios.map((f) => [String(f.name || '').trim().toLowerCase(), f])
+        );
+        const batchEntries = [];
+        roadmap.folderAudioLibrary.forEach((entry) => {
+          const key = String(entry.fileName || '').trim().toLowerCase();
+          const noExt = key.replace(/\.[^.]+$/, '');
+          const matchedFile =
+            audioByLower.get(key) ||
+            audios.find((f) =>
+              String(f.name || '')
+                .toLowerCase()
+                .replace(/\.[^.]+$/, '') === noExt
+            );
+          if (matchedFile) {
+            batchEntries.push({
+              audioId: entry.audioId,
+              file: matchedFile,
+              fileName: entry.fileName,
+            });
+          }
+        });
+        if (batchEntries.length > 0) {
+          await saveAudioFilesBatchToDB(batchEntries);
+          relinkedAudioCount = batchEntries.length;
+        }
+      }
+
+      // Refresh local asset status immediately
+      const expectedIds = (roadmap.folderAudioLibrary || []).map((tr) => tr.audioId).filter(Boolean);
+      const nextStatus = await checkLocalAssetsForRoadmap(roadmap.id, expectedIds);
+      setLocalAssetsMap((prev) => ({ ...prev, [roadmap.id]: nextStatus }));
+      setRelinkingRoadmapId(null);
+
+      if (relinkedPdf && relinkedAudioCount > 0) {
+        onNotify?.(
+          `✅ Đã gắn lại file PDF gốc & ${relinkedAudioCount} file MP3 vào máy này — giữ nguyên toàn bộ tiến độ học!`,
+          'success'
+        );
+      } else if (relinkedPdf) {
+        onNotify?.(
+          `✅ Đã gắn lại file PDF gốc "${pdfs[0].name}" vào IndexedDB trên máy này!`,
+          'success'
+        );
+      } else if (relinkedAudioCount > 0) {
+        onNotify?.(
+          `✅ Đã gắn lại ${relinkedAudioCount} file Audio MP3 vào IndexedDB trên máy này! 🎧`,
+          'success'
+        );
+      } else {
+        onNotify?.(
+          'Các file MP3 bạn chọn chưa khớp tên với danh sách Audio của lộ trình này. Hãy chọn đúng thư mục sách gốc nhé!',
+          'info'
+        );
+      }
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể gắn lại file PDF/MP3 gốc lúc này.', 'error');
+    } finally {
+      setRelinkBusy(false);
+    }
+  };
 
   // Persist schedule updates to localStorage automatically
   useEffect(() => {
@@ -784,6 +937,9 @@ export default function StudyRoadmap({
         ...scheduleRecord,
         pdfBlob,
       });
+      if (authUserId) {
+        saveUserRoadmapToCloud(authUserId, scheduleRecord).catch(() => {});
+      }
 
       setRoadmaps((prev) => [scheduleRecord, ...prev]);
 
@@ -838,6 +994,9 @@ export default function StudyRoadmap({
       startDate: chosenStart,
       sessions: resetSessions,
     }).catch(() => {});
+    if (authUserId) {
+      saveUserRoadmapToCloud(authUserId, updatedRoadmap).catch(() => {});
+    }
 
     // Reset answers/grades on cached day exercises in IndexedDB while preserving the parsed worksheet JSON
     await Promise.all(
@@ -1002,14 +1161,16 @@ export default function StudyRoadmap({
       roadmap.studyWeekdays
     );
 
-    setRoadmaps((prev) =>
-      prev.map((r) =>
-        r.id === roadmap.id
-          ? { ...r, sessions: shiftedSessions, updatedAt: new Date().toISOString() }
-          : r
-      )
-    );
+    const updatedRoadmap = {
+      ...roadmap,
+      sessions: shiftedSessions,
+      updatedAt: new Date().toISOString(),
+    };
+    setRoadmaps((prev) => prev.map((r) => (r.id === roadmap.id ? updatedRoadmap : r)));
     updateRoadmapInDB(roadmap.id, { sessions: shiftedSessions }).catch(() => {});
+    if (authUserId) {
+      saveUserRoadmapToCloud(authUserId, updatedRoadmap).catch(() => {});
+    }
     onNotify?.(
       `Đã dời lịch "${roadmap.title}" lùi thêm 1 buổi học theo đúng thứ trong tuần! 📅`,
       'success'
@@ -1018,21 +1179,32 @@ export default function StudyRoadmap({
 
   const handleToggleSessionComplete = (roadmapId, sessionIndex) => {
     let justFinishedRoadmapTitle = '';
+    let markedCompletedNow = false;
     setRoadmaps((prev) =>
       prev.map((r) => {
         if (r.id !== roadmapId) return r;
         const wasDone = getRoadmapStats(r).isFullyCompleted;
-        const nextSessions = (r.sessions || []).map((s) =>
-          s.sessionIndex === sessionIndex ? { ...s, completed: !s.completed } : s
-        );
+        const nextSessions = (r.sessions || []).map((s) => {
+          if (s.sessionIndex !== sessionIndex) return s;
+          if (!s.completed) markedCompletedNow = true;
+          return { ...s, completed: !s.completed };
+        });
         const updated = { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
         if (!wasDone && getRoadmapStats(updated).isFullyCompleted) {
           justFinishedRoadmapTitle = r.title;
         }
         updateRoadmapInDB(roadmapId, { sessions: nextSessions }).catch(() => {});
+        if (authUserId) {
+          saveUserRoadmapToCloud(authUserId, updated).catch(() => {});
+        }
         return updated;
       })
     );
+
+    if (markedCompletedNow) {
+      playSuccess();
+      onRoadmapCompletedToday?.();
+    }
 
     if (justFinishedRoadmapTitle) {
       onNotify?.(
@@ -1060,6 +1232,9 @@ export default function StudyRoadmap({
   const handleDeleteRoadmap = async (roadmap) => {
     try {
       await deleteRoadmapFromDB(roadmap.id);
+      if (authUserId) {
+        deleteUserRoadmapFromCloud(authUserId, roadmap.id).catch(() => {});
+      }
       const audioIdsToClean = [];
       if (roadmap.defaultAudioAttachment?.kind === 'idb' && roadmap.defaultAudioAttachment.audioId) {
         audioIdsToClean.push(roadmap.defaultAudioAttachment.audioId);
@@ -1178,7 +1353,22 @@ export default function StudyRoadmap({
 
     try {
       const rawCachedDoc = await getRoadmapDayExerciseFromDB(roadmap.id, session.sessionIndex);
-      const cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
+      let cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
+
+      // Cross-device sync: if local IndexedDB doesn't have this day's JSON yet, check Firestore!
+      if (!cachedDoc && authUserId) {
+        setLoadingSessionMessage(`Đang kiểm tra bài tập Ngày ${session.sessionIndex} đã đồng bộ trên Firestore...`);
+        const cloudDoc = await loadRoadmapDayExerciseFromCloud(
+          authUserId,
+          roadmap.id,
+          session.sessionIndex
+        );
+        if (cloudDoc) {
+          cachedDoc = cloudDoc;
+          saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, cloudDoc).catch(() => {});
+        }
+      }
+
       const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
       if (cachedDoc) {
         // Sync matched multi-track audio onto cached day if needed (never force audio on Reading days with [])
@@ -1200,8 +1390,9 @@ export default function StudyRoadmap({
       );
       const dbRecord = await getRoadmapByIdFromDB(roadmap.id);
       if (!dbRecord?.pdfBlob) {
+        setRelinkingRoadmapId(roadmap.id);
         throw new Error(
-          'Không tìm thấy file PDF gốc trong IndexedDB. Bạn thử tạo lại lộ trình với file PDF nhé!'
+          'File PDF gốc chưa có trên thiết bị này. Hãy bấm nút "📂 Chọn lại file PDF/MP3 gốc" ở phía trên để gắn lại sách rồi mở bài học nhé!'
         );
       }
 
@@ -1256,14 +1447,23 @@ export default function StudyRoadmap({
       };
 
       await saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, docRecord);
+      if (authUserId) {
+        saveRoadmapDayExerciseToCloud(authUserId, roadmap.id, session.sessionIndex, docRecord).catch(
+          () => {}
+        );
+      }
       setRoadmaps((prev) =>
         prev.map((r) => {
           if (r.id !== roadmap.id) return r;
           const nextSessions = (r.sessions || []).map((s) =>
             s.sessionIndex === session.sessionIndex ? { ...s, cached: true } : s
           );
+          const updated = { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
           updateRoadmapInDB(roadmap.id, { sessions: nextSessions }).catch(() => {});
-          return { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
+          if (authUserId) {
+            saveUserRoadmapToCloud(authUserId, updated).catch(() => {});
+          }
+          return updated;
         })
       );
 
@@ -1316,6 +1516,14 @@ export default function StudyRoadmap({
         activeSessionContext.sessionIndex,
         updatedDoc
       );
+      if (authUserId) {
+        saveRoadmapDayExerciseToCloud(
+          authUserId,
+          activeSessionContext.roadmapId,
+          activeSessionContext.sessionIndex,
+          updatedDoc
+        ).catch(() => {});
+      }
     } catch {
       // ignore
     }
@@ -1344,6 +1552,9 @@ export default function StudyRoadmap({
             completedWholeTitle = r.title;
           }
           updateRoadmapInDB(roadmapId, { sessions: nextSessions }).catch(() => {});
+          if (authUserId) {
+            saveUserRoadmapToCloud(authUserId, updated).catch(() => {});
+          }
           return updated;
         })
       );
@@ -1353,8 +1564,100 @@ export default function StudyRoadmap({
           'success'
         );
       }
+      onRoadmapCompletedToday?.();
     }
     onExerciseGraded?.(payload);
+  };
+
+  // Reusable cross-device relink banner: shown when a Firestore-synced roadmap's heavy PDF/MP3 isn't in this device's IndexedDB
+  const renderRelinkAssetsBanner = (rm) => {
+    const assets = localAssetsMap[rm.id];
+    if (!assets || (assets.hasPdfBlob && assets.hasAllAudio)) return null;
+
+    const isExpanded = relinkingRoadmapId === rm.id;
+    const missingDesc =
+      !assets.hasPdfBlob && !assets.hasAllAudio
+        ? `File PDF gốc & ${assets.missingAudioCount} file MP3 chưa có trên thiết bị này`
+        : !assets.hasPdfBlob
+          ? 'File PDF gốc chưa có trên thiết bị này (các ngày đã bóc tách vẫn xem được ngay!)'
+          : `Còn thiếu ${assets.missingAudioCount} file Audio MP3 trên thiết bị này`;
+
+    return (
+      <div className="mt-3.5 p-3.5 rounded-2xl bg-[#FFF8E3] border-2 border-[#F2D57E] space-y-2.5 animate-pop-in">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0">
+            <Cloud className="w-4 h-4 text-[#D9A526] shrink-0 mt-0.5" />
+            <div className="min-w-0">
+              <div className="text-xs font-black text-[#5C4033]">
+                {missingDesc}
+              </div>
+              <p className="text-[11px] font-semibold text-[#8C6D5D]">
+                File gốc nặng chỉ lưu trên máy cục bộ. Gắn lại để mở trang mới hoặc nghe MP3 (giữ nguyên 100% tiến độ đã học).
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={relinkBusy}
+            onClick={() => setRelinkingRoadmapId(isExpanded ? null : rm.id)}
+            className="btn-butter px-3.5 py-2 text-xs shrink-0"
+          >
+            {relinkBusy && isExpanded ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <FolderOpen className="w-3.5 h-3.5" />
+            )}
+            📂 Chọn lại file PDF/MP3 gốc
+          </button>
+        </div>
+
+        {isExpanded && (
+          <div className="pt-2.5 border-t border-[#EFE0B9] flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={relinkBusy}
+              onClick={() => relinkPdfInputRef.current?.click()}
+              className="btn-pink px-3.5 py-2 text-xs"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Chọn file PDF gốc ({rm.fileName})
+            </button>
+            <button
+              type="button"
+              disabled={relinkBusy}
+              onClick={() => relinkFolderInputRef.current?.click()}
+              className="btn-sage px-3.5 py-2 text-xs"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              Chọn nguyên thư mục (PDF + MP3)
+            </button>
+            <input
+              ref={relinkPdfInputRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) handleRelinkLocalAssets(rm, e.target.files);
+                e.target.value = '';
+              }}
+            />
+            <input
+              ref={relinkFolderInputRef}
+              type="file"
+              webkitdirectory=""
+              directory=""
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files?.length) handleRelinkLocalAssets(rm, e.target.files);
+                e.target.value = '';
+              }}
+            />
+          </div>
+        )}
+      </div>
+    );
   };
 
   // =========================================================================
@@ -1530,7 +1833,7 @@ export default function StudyRoadmap({
         </div>
 
         {/* Book Overview & Progress Header */}
-        <div className="card-pastel p-5 sm:p-6 mb-6">
+        <div className="page-header-glass p-5 sm:p-6 mb-6">
           <div className="flex flex-col md:flex-row gap-5">
             <div className="w-20 h-28 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFF8E3] overflow-hidden shrink-0 flex items-center justify-center mx-auto md:mx-0">
               {viewingRoadmap.coverThumb ? (
@@ -1558,10 +1861,10 @@ export default function StudyRoadmap({
                 </span>
               </div>
 
-              <h2 className="font-display text-xl sm:text-2xl font-bold text-[#5C4033] leading-snug">
+              <h2 className="page-header-title font-display text-xl sm:text-2xl leading-snug">
                 {viewingRoadmap.title}
               </h2>
-              <p className="text-xs text-[#8C6D5D] font-semibold mt-0.5">
+              <p className="page-header-desc text-xs mt-0.5">
                 File gốc: {viewingRoadmap.fileName} · Bắt đầu:{' '}
                 {formatDateVi(viewingRoadmap.startDate)}
               </p>
@@ -1619,6 +1922,7 @@ export default function StudyRoadmap({
               </div>
             </div>
           </div>
+          {renderRelinkAssetsBanner(viewingRoadmap)}
         </div>
 
         {/* Vertical Real-Time Timeline */}
@@ -2006,6 +2310,9 @@ export default function StudyRoadmap({
                 </div>
               </div>
             )}
+
+            {/* Cross-device Relink PDF/MP3 prompt if local IndexedDB blob is missing */}
+            {renderRelinkAssetsBanner(rm)}
           </div>
 
           {/* Card Actions */}
@@ -2149,47 +2456,39 @@ export default function StudyRoadmap({
 
   return (
     <div className="max-w-5xl mx-auto px-4 pb-24 pt-4">
-      {/* Single Clean Pastel Hero Banner + 3 Sub-tabs */}
-      <div className="rounded-3xl bg-gradient-to-br from-[#FFF8E3] via-[#FFFDF5] to-[#EEFAF5] border-2 border-[#EFE2D2] p-5 sm:p-6 mb-6 shadow-soft">
-        <div className="flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-4 text-center md:text-left">
-            <div className="shrink-0 animate-float-slow hidden sm:block">
-              <MavisMascot size={70} mood="happy" />
-            </div>
-            <div>
-              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#D4F5E6] text-[#265C46] text-[11px] font-extrabold mb-1.5 border border-[#A8E6CF]">
-                <Map className="w-3.5 h-3.5" />
-                HỌC THEO LỘ TRÌNH THÔNG MINH
-              </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-bold text-[#5C4033] leading-tight">
-                AI đọc Mục lục sách PDF &amp;{' '}
-                <span className="inline-block bg-[#FADADD]/85 px-2.5 py-0.5 rounded-xl">
-                  chia bài học từng ngày
-                </span>
-              </h1>
-              <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1.5 max-w-2xl">
-                Sách nặng lưu gọn trong <strong>IndexedDB</strong> ({formatFileSize(totalStoredBytes)}) · Lịch học lưu trong <code>localStorage</code>.
-              </p>
-            </div>
+      {/* Compact Frosted Glass Header + 3 Sub-tabs */}
+      <div className="page-header-glass p-4 sm:p-5 mb-5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-9 h-9 rounded-2xl bg-[#D4F5E6] border-2 border-[#A8E6CF] flex items-center justify-center shrink-0">
+              <Map className="w-4 h-4 text-[#265C46]" />
+            </span>
+            <h1 className="page-header-title font-display text-xl sm:text-2xl truncate">
+              Học theo lộ trình
+            </h1>
+            <InfoTooltip
+              content={`AI đọc Mục lục sách PDF & chia bài học từng ngày · Đã lưu ${formatFileSize(totalStoredBytes)} trong IndexedDB`}
+              position="bottom"
+            />
           </div>
         </div>
 
-        {/* 3 Sub-tabs */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 mt-5">
+        {/* 3 Compact Sub-tabs */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-3.5">
           {[
             {
               id: 'active',
-              label: `1. Lộ trình đang học (${activeRoadmaps.length})`,
+              label: `Đang học (${activeRoadmaps.length})`,
               icon: BookOpen,
             },
             {
               id: 'create',
-              label: '2. Tạo lộ trình mới',
+              label: 'Tạo lộ trình mới',
               icon: PlusCircle,
             },
             {
               id: 'completed',
-              label: `3. Lộ trình đã xong (${completedRoadmaps.length})`,
+              label: `Đã xong (${completedRoadmaps.length})`,
               icon: Trophy,
             },
           ].map((tab) => {
@@ -2275,22 +2574,27 @@ export default function StudyRoadmap({
                 </h2>
               </div>
 
-              {/* 1. PDF Upload Dropzone + Full Folder Upload (PDF + MP3) */}
-              <div className="mb-6 space-y-3">
+              {/* 1. PDF Upload Dropzone + Folder Upload (PDF + MP3) */}
+              <div className="mb-5 space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="block text-sm font-extrabold text-[#5C4033]">
-                    1. Tải lên sách PDF hoặc chọn nguyên thư mục sách (PDF + MP3) *
+                    1. Sách PDF / Thư mục *
                   </label>
-                  <button
-                    type="button"
-                    disabled={readingPdf || Boolean(creatingStep)}
-                    onClick={() => folderInputRef.current?.click()}
-                    className="btn-butter px-3.5 py-2 text-xs sm:text-sm"
-                    title="Chọn cả thư mục sách (VD: Cambridge IELTS 01) để tự lọc file PDF + toàn bộ file nghe MP3"
+                  <Tooltip
+                    content="Chọn cả thư mục sách (VD: Cambridge IELTS) để tự lọc PDF + toàn bộ file MP3 ghép đúng ngày Listening"
+                    position="left"
+                    wide
                   >
-                    <FolderOpen className="w-4 h-4" />
-                    📂 Chọn nguyên thư mục sách (PDF + MP3)
-                  </button>
+                    <button
+                      type="button"
+                      disabled={readingPdf || Boolean(creatingStep)}
+                      onClick={() => folderInputRef.current?.click()}
+                      className="btn-butter px-3.5 py-2 text-xs sm:text-sm"
+                    >
+                      <FolderOpen className="w-4 h-4" />
+                      📂 Chọn thư mục sách
+                    </button>
+                  </Tooltip>
                   <input
                     ref={folderInputRef}
                     type="file"
@@ -2351,14 +2655,11 @@ export default function StudyRoadmap({
                       </div>
                     ) : (
                       <>
-                        <div className="w-14 h-14 mx-auto mb-3 rounded-2xl bg-[#FFF3CC] border-2 border-[#F2D57E] flex items-center justify-center shadow-tactile-butter">
-                          <UploadCloud className="w-7 h-7 text-[#5C4033]" />
+                        <div className="w-12 h-12 mx-auto mb-2.5 rounded-2xl bg-[#FFF3CC] border-2 border-[#F2D57E] flex items-center justify-center shadow-tactile-butter">
+                          <UploadCloud className="w-6 h-6 text-[#5C4033]" />
                         </div>
-                        <p className="font-display font-bold text-base sm:text-lg text-[#5C4033]">
-                          Kéo thả file PDF lẻ vào đây, hoặc bấm &ldquo;📂 Chọn nguyên thư mục sách&rdquo; phía trên
-                        </p>
-                        <p className="text-xs sm:text-sm text-[#8C6D5D] mt-1">
-                          Khi chọn cả thư mục (VD: Cambridge IELTS), Mavis tự lọc file PDF chính + toàn bộ file MP3 để AI ghép đúng vào từng ngày Listening!
+                        <p className="font-display font-bold text-sm sm:text-base text-[#5C4033]">
+                          Kéo thả file PDF hoặc chọn thư mục sách
                         </p>
                       </>
                     )}
@@ -2492,7 +2793,7 @@ export default function StudyRoadmap({
                     htmlFor="roadmap-title"
                     className="block text-sm font-extrabold text-[#5C4033] mb-1.5"
                   >
-                    2. Tên lộ trình / cuốn sách *
+                    2. Tên lộ trình *
                   </label>
                   <input
                     id="roadmap-title"
@@ -2510,7 +2811,7 @@ export default function StudyRoadmap({
                     htmlFor="roadmap-start-date"
                     className="block text-sm font-extrabold text-[#5C4033] mb-1.5"
                   >
-                    3. Ngày bắt đầu học *
+                    3. Ngày bắt đầu *
                   </label>
                   <div className="relative">
                     <Calendar className="w-4 h-4 text-[#9B7B6B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2530,7 +2831,7 @@ export default function StudyRoadmap({
                     htmlFor="roadmap-total-days"
                     className="block text-sm font-extrabold text-[#5C4033] mb-1.5"
                   >
-                    4. Tổng số ngày muốn hoàn thành *
+                    4. Số ngày học *
                   </label>
                   <div className="relative">
                     <Clock className="w-4 h-4 text-[#9B7B6B] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -2569,7 +2870,7 @@ export default function StudyRoadmap({
                 <div className="md:col-span-2">
                   <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                     <label className="text-sm font-extrabold text-[#5C4033]">
-                      5. Chọn các thứ học trong tuần (Thứ 2 đến Chủ Nhật) *
+                      5. Lịch học tuần *
                     </label>
                     <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
                       <button

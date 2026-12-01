@@ -293,6 +293,81 @@ export async function deleteAudioFilesBatchFromDB(audioIds = []) {
   });
 }
 
+/**
+ * Checks whether a synced roadmap's heavy local assets (PDF blob & folder MP3s) exist
+ * in this device's IndexedDB — powers the "Chọn lại file PDF/MP3 gốc" button on new devices.
+ */
+export async function checkLocalAssetsForRoadmap(roadmapId, expectedAudioIds = []) {
+  if (!roadmapId || typeof indexedDB === 'undefined') {
+    return { hasPdfBlob: false, hasAllAudio: expectedAudioIds.length === 0, missingAudioCount: expectedAudioIds.length };
+  }
+  try {
+    const db = await openRoadmapDB();
+    return await new Promise((resolve) => {
+      const tx = db.transaction([STORE_ROADMAPS, STORE_AUDIO_FILES], 'readonly');
+      const rmReq = tx.objectStore(STORE_ROADMAPS).get(roadmapId);
+      let hasPdfBlob = false;
+      let missingAudioCount = 0;
+
+      rmReq.onsuccess = () => {
+        const rec = rmReq.result;
+        hasPdfBlob = Boolean(rec && rec.pdfBlob && rec.pdfBlob.size > 0);
+      };
+
+      const audioStore = tx.objectStore(STORE_AUDIO_FILES);
+      const cleanIds = (Array.isArray(expectedAudioIds) ? expectedAudioIds : []).filter(Boolean);
+      cleanIds.forEach((audioId) => {
+        const aReq = audioStore.getKey(audioId);
+        aReq.onsuccess = () => {
+          if (!aReq.result) missingAudioCount += 1;
+        };
+      });
+
+      tx.oncomplete = () => {
+        db.close();
+        resolve({
+          hasPdfBlob,
+          hasAllAudio: missingAudioCount === 0,
+          missingAudioCount,
+        });
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve({
+          hasPdfBlob: false,
+          hasAllAudio: false,
+          missingAudioCount: cleanIds.length,
+        });
+      };
+    });
+  } catch {
+    return {
+      hasPdfBlob: false,
+      hasAllAudio: expectedAudioIds.length === 0,
+      missingAudioCount: expectedAudioIds.length,
+    };
+  }
+}
+
+/**
+ * Re-links a locally selected PDF file into IndexedDB for an existing cloud-synced roadmap
+ * without losing any synced schedule or completion progress.
+ */
+export async function relinkRoadmapPdfInDB(roadmapMetadata, pdfFile) {
+  const arrayBuffer = await pdfFile.arrayBuffer();
+  const pdfBlob = new Blob([arrayBuffer], { type: 'application/pdf' });
+  const existing = await getRoadmapByIdFromDB(roadmapMetadata.id).catch(() => null);
+  const record = {
+    ...(existing || {}),
+    ...roadmapMetadata,
+    pdfBlob,
+    fileName: pdfFile.name || roadmapMetadata.fileName,
+    fileSize: pdfBlob.size,
+    updatedAt: new Date().toISOString(),
+  };
+  return saveRoadmapToDB(record);
+}
+
 export function formatFileSize(bytes) {
   const size = Number(bytes || 0);
   if (size < 1024) return `${size} B`;

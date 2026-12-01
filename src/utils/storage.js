@@ -1,3 +1,5 @@
+import { detectCardLang } from './speechHelper.js';
+
 const KEYS = {
   API_KEY: 'mavis_gemini_api_key',
   MODEL: 'mavis_gemini_model',
@@ -7,7 +9,13 @@ const KEYS = {
   FLASHCARD_DECKS: 'mavis_flashcard_decks_v1',
   DAILY_VOCAB_GOAL: 'mavis_daily_vocab_goal_v1',
   STATS: 'mavis_user_stats_v1',
+  USER_PROFILE: 'mavis_user_profile_v1',
   ROADMAP_SCHEDULES: 'mavis_roadmap_schedules_v1',
+  ACTIVE_UID: 'mavis_active_storage_uid_v1',
+  DAILY_FOCUS: 'mavis_daily_focus_v1',
+  GUEST_FOCUS_ID: 'mavis_guest_focus_id_v1',
+  SELF_STUDY: 'mavis_self_study_v1',
+  STUDY_LOGS: 'mavis_study_logs_v1',
 };
 
 export const DEFAULT_DECK_ID = 'daily';
@@ -53,10 +61,12 @@ export function normalizeFlashcard(raw, decks = []) {
 
   const meaningVi = String(raw.meaning_vi ?? raw.meaning ?? '').trim() || 'Chưa có nghĩa tiếng Việt';
   const phonetic = String(raw.phonetic ?? '').trim();
+  const sinoVietnamese = String(raw.sinoVietnamese ?? raw.sino_vietnamese ?? '').trim();
   const partOfSpeech = String(raw.partOfSpeech ?? raw.part_of_speech ?? '').trim();
   const explanation = String(raw.explanation ?? raw.explanation_vi ?? '').trim();
   const example = String(raw.example ?? raw.example_sentence ?? '').trim();
   const exampleVi = String(raw.exampleVi ?? raw.example_vi ?? '').trim();
+  const lang = detectCardLang(word, raw.lang ?? raw.language ?? null);
 
   let deckId = String(raw.deckId ?? raw.deck_id ?? DEFAULT_DECK_ID).trim() || DEFAULT_DECK_ID;
   const matchedDeck = Array.isArray(decks) ? decks.find((d) => d && d.id === deckId) : null;
@@ -79,7 +89,9 @@ export function normalizeFlashcard(raw, decks = []) {
     id: String(raw.id || `fc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
     // Canonical fields
     word,
+    lang,
     phonetic,
+    sinoVietnamese,
     meaning_vi: meaningVi,
     example,
     deck_name: deckName,
@@ -186,6 +198,9 @@ export function normalizeStoredWorksheet(ws) {
     ...ws,
     title: String(ws.title || 'Bài học tương tác'),
     subject: String(ws.subject || 'Tổng hợp'),
+    detected_language: ['en', 'zh', 'fr'].includes(String(ws.detected_language || '').toLowerCase())
+      ? String(ws.detected_language).toLowerCase()
+      : undefined,
     reading_passage_text: String(ws.reading_passage_text || '').trim(),
     word_bank: mergedWb,
     key_vocabulary: Array.isArray(ws.key_vocabulary) ? ws.key_vocabulary : [],
@@ -360,6 +375,23 @@ export function saveDailyVocabGoal(goal) {
   return safeWrite(KEYS.DAILY_VOCAB_GOAL, goal);
 }
 
+export function getLocalUserProfile() {
+  const defaults = {
+    displayName: 'Học viên Mavis',
+    studyGoal: 'IELTS 7.0',
+    photoURL: '',
+  };
+  const saved = safeRead(KEYS.USER_PROFILE, defaults);
+  return {
+    ...defaults,
+    ...(saved && typeof saved === 'object' ? saved : {}),
+  };
+}
+
+export function saveLocalUserProfile(profile) {
+  return safeWrite(KEYS.USER_PROFILE, profile);
+}
+
 export function getUserStats() {
   const defaultStats = {
     xp: 0,
@@ -384,6 +416,278 @@ export function saveRoadmapSchedules(schedules) {
   // Fallback: drop cover thumbnails if localStorage is tight
   const compact = schedules.map((rm) => ({ ...rm, coverThumb: '' }));
   return safeWrite(KEYS.ROADMAP_SCHEDULES, compact);
+}
+
+export function getActiveStorageUid() {
+  try {
+    return (localStorage.getItem(KEYS.ACTIVE_UID) || 'guest').trim() || 'guest';
+  } catch {
+    return 'guest';
+  }
+}
+
+export function setActiveStorageUid(uid) {
+  try {
+    localStorage.setItem(KEYS.ACTIVE_UID, uid ? String(uid).trim() : 'guest');
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Reads local Guest data ONLY if the current browser workspace belongs to 'guest'
+ * (prevents Account A's cached data from ever leaking into Account B on the same device).
+ */
+export function readGuestWorkspaceForMerge() {
+  const owner = getActiveStorageUid();
+  if (owner !== 'guest') return null;
+
+  const flashcards = getFlashcards();
+  const flashcardDecks = getFlashcardDecks();
+  const mistakes = getMistakes();
+  const roadmaps = getRoadmapSchedules();
+  const stats = getUserStats();
+  const profile = getLocalUserProfile();
+  const dailyVocabGoal = getDailyVocabGoal();
+
+  const selfStudy = getSelfStudyState();
+  const studyLogs = getStudyLogsMap();
+  const hasAnyData =
+    flashcards.length > 0 ||
+    flashcardDecks.length > 0 ||
+    mistakes.length > 0 ||
+    roadmaps.length > 0 ||
+    (stats.xp || 0) > 0 ||
+    (selfStudy.actualStudySeconds || 0) >= 60 ||
+    (selfStudy.customTracks?.length || 0) > 0 ||
+    Object.keys(studyLogs).length > 0;
+
+  if (!hasAnyData) return null;
+
+  return {
+    profile,
+    dailyVocabGoal,
+    stats,
+    flashcards,
+    flashcardDecks,
+    mistakes,
+    roadmaps,
+    selfStudy,
+    studyLogs,
+  };
+}
+
+/**
+ * Resets active user-scoped localStorage keys cleanly when signing out so the next
+ * account or Guest session starts in an isolated space (cloud data stays safe in Firestore).
+ */
+export function getLocalTodayDateString() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getOrCreateGuestFocusUid() {
+  try {
+    const existing = (localStorage.getItem(KEYS.GUEST_FOCUS_ID) || '').trim();
+    if (existing) return existing;
+    const generated = `guest_${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem(KEYS.GUEST_FOCUS_ID, generated);
+    return generated;
+  } catch {
+    return 'guest_mavis';
+  }
+}
+
+export function getDailyFocusState() {
+  const today = getLocalTodayDateString();
+  const defaults = {
+    date: today,
+    roadmapCompletedToday: false,
+    manualUnlocked: false,
+  };
+  const saved = safeRead(KEYS.DAILY_FOCUS, defaults);
+  if (!saved || saved.date !== today) {
+    return defaults;
+  }
+  return {
+    date: today,
+    roadmapCompletedToday: Boolean(saved.roadmapCompletedToday),
+    manualUnlocked: Boolean(saved.manualUnlocked),
+  };
+}
+
+export function saveDailyFocusState(state) {
+  const today = getLocalTodayDateString();
+  return safeWrite(KEYS.DAILY_FOCUS, {
+    date: today,
+    roadmapCompletedToday: Boolean(state?.roadmapCompletedToday),
+    manualUnlocked: Boolean(state?.manualUnlocked),
+  });
+}
+
+export function normalizeSelfStudyState(raw) {
+  const today = getLocalTodayDateString();
+  const isToday = raw && raw.date === today;
+  const rawSeconds = isToday ? Math.max(0, Math.floor(Number(raw.actualStudySeconds) || 0)) : 0;
+  const rawMins = isToday
+    ? Math.max(Math.floor(rawSeconds / 60), Math.floor(Number(raw.actualStudyMinutes) || 0))
+    : 0;
+  const actualStudySeconds = Math.max(rawSeconds, rawMins * 60);
+  const actualStudyMinutes = Math.floor(actualStudySeconds / 60);
+  const completedPomodorosToday = isToday
+    ? Math.max(0, Math.floor(Number(raw.completedPomodorosToday) || 0))
+    : 0;
+
+  const validRepeat = new Set(['repeat_one', 'repeat_category', 'sequential_all']);
+  const repeatMode = validRepeat.has(raw?.repeatMode) ? raw.repeatMode : 'sequential_all';
+  const volume = Number.isFinite(Number(raw?.volume))
+    ? Math.max(0, Math.min(100, Math.round(Number(raw.volume))))
+    : 75;
+
+  const customTracks = Array.isArray(raw?.customTracks)
+    ? raw.customTracks
+        .filter((tr) => tr && typeof tr === 'object' && tr.videoId && tr.category)
+        .map((tr) => ({
+          id: String(tr.id || `custom_${tr.videoId}`),
+          videoId: String(tr.videoId).trim(),
+          startSeconds: Math.max(0, Math.floor(Number(tr.startSeconds) || 0)),
+          title: String(tr.title || `YouTube (${tr.videoId})`).trim(),
+          artist: String(tr.artist || 'YouTube').trim(),
+          category: ['motivation', 'instrumental', 'whitenoise'].includes(tr.category)
+            ? tr.category
+            : 'motivation',
+          isCustom: true,
+        }))
+        .slice(0, 40)
+    : [];
+
+  return {
+    date: today,
+    actualStudySeconds,
+    actualStudyMinutes,
+    completedPomodorosToday,
+    repeatMode,
+    volume,
+    customTracks,
+    updatedAt: raw?.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function getSelfStudyState() {
+  const saved = safeRead(KEYS.SELF_STUDY, null);
+  return normalizeSelfStudyState(saved);
+}
+
+export function saveSelfStudyState(state) {
+  const normalized = normalizeSelfStudyState({
+    ...state,
+    updatedAt: new Date().toISOString(),
+  });
+  safeWrite(KEYS.SELF_STUDY, normalized);
+  return normalized;
+}
+
+const VALID_COMPLETION_LEVELS = new Set(['done_100', 'done_75', 'under_50', 'busy_rest']);
+const VALID_STUDY_MOODS = new Set(['excited', 'steady', 'overloaded', 'tired']);
+
+export function normalizeStudyLog(raw, fallbackDate = null) {
+  const dateStr = /^\d{4}-\d{2}-\d{2}$/.test(String(raw?.date || ''))
+    ? String(raw.date)
+    : fallbackDate || getLocalTodayDateString();
+  const actualStudyMinutes = Math.max(
+    0,
+    Math.min(1440, Math.round(Number(raw?.actualStudyMinutes) || 0))
+  );
+  const completionLevel = VALID_COMPLETION_LEVELS.has(raw?.completionLevel)
+    ? raw.completionLevel
+    : 'done_75';
+  const mood = VALID_STUDY_MOODS.has(raw?.mood) ? raw.mood : 'steady';
+  const rating = Math.max(1, Math.min(5, Math.round(Number(raw?.rating) || 4)));
+  const note = String(raw?.note || '').trim().slice(0, 2000);
+
+  return {
+    date: dateStr,
+    actualStudyMinutes,
+    completionLevel,
+    mood,
+    rating,
+    note,
+    updatedAt: safeIsoDate(raw?.updatedAt),
+  };
+}
+
+export function getStudyLogsMap() {
+  const raw = safeRead(KEYS.STUDY_LOGS, {});
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const clean = {};
+  for (const [key, val] of Object.entries(raw)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue;
+    clean[key] = normalizeStudyLog(val, key);
+  }
+  return clean;
+}
+
+export function saveStudyLogsMap(logsMap) {
+  const clean = {};
+  for (const [key, val] of Object.entries(logsMap || {})) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) continue;
+    clean[key] = normalizeStudyLog(val, key);
+  }
+  safeWrite(KEYS.STUDY_LOGS, clean);
+  return clean;
+}
+
+export function upsertStudyLog(log) {
+  const normalized = normalizeStudyLog({
+    ...log,
+    updatedAt: new Date().toISOString(),
+  });
+  const current = getStudyLogsMap();
+  const next = { ...current, [normalized.date]: normalized };
+  saveStudyLogsMap(next);
+  return { saved: normalized, allLogs: next };
+}
+
+export function getRecentStudyLogs(logsMap, days = 7) {
+  const entries = Object.values(logsMap || {})
+    .filter((item) => item && /^\d{4}-\d{2}-\d{2}$/.test(item.date))
+    .sort((a, b) => b.date.localeCompare(a.date));
+  return entries.slice(0, Math.max(1, days));
+}
+
+export function resetLocalUserWorkspaceToGuest() {
+  const defaultStats = {
+    xp: 0,
+    streak: 1,
+    lastActiveDate: null,
+    completedCount: 0,
+  };
+  const defaultProfile = {
+    displayName: 'Học viên Mavis',
+    studyGoal: 'IELTS 7.0',
+    photoURL: '',
+  };
+  const defaultSelfStudy = normalizeSelfStudyState(null);
+  saveFlashcards([]);
+  saveFlashcardDecks([]);
+  saveMistakes([]);
+  saveRoadmapSchedules([]);
+  saveUserStats(defaultStats);
+  saveLocalUserProfile(defaultProfile);
+  saveDailyVocabGoal(10);
+  saveSelfStudyState(defaultSelfStudy);
+  saveStudyLogsMap({});
+  setActiveStorageUid('guest');
+  return {
+    stats: defaultStats,
+    profile: defaultProfile,
+    dailyVocabGoal: 10,
+    selfStudy: defaultSelfStudy,
+    studyLogs: {},
+  };
 }
 
 export function awardUserProgress(currentStats, xpEarned, markCompleted = false) {

@@ -24,11 +24,14 @@ import {
   getAudioFileFromDB,
   formatFileSize,
 } from '../utils/indexedDbHelper';
+import { pickBestVoice, resolveSpeechLocale } from '../utils/speechHelper';
 
 const SPEED_OPTIONS = [0.75, 1, 1.25];
 const ACCENT_OPTIONS = [
   { id: 'en-US', label: '🇺🇸 Anh - Mỹ (en-US)' },
   { id: 'en-GB', label: '🇬🇧 Anh - Anh (en-GB)' },
+  { id: 'zh-CN', label: '🇨🇳 Tiếng Trung (zh-CN)' },
+  { id: 'fr-FR', label: '🇫🇷 Tiếng Pháp (fr-FR)' },
 ];
 
 /**
@@ -76,21 +79,6 @@ function splitReadableChunks(rawText) {
   }
   if (buffer) chunks.push(buffer);
   return chunks;
-}
-
-function pickEnglishVoice(voices, accent) {
-  if (!Array.isArray(voices) || voices.length === 0) return null;
-  const target = accent.toLowerCase();
-  const exact = voices.filter((v) => (v.lang || '').toLowerCase() === target);
-  if (exact.length > 0) {
-    return (
-      exact.find((v) => /natural|google|samantha|daniel|aria|jenny|libby/i.test(v.name || '')) ||
-      exact[0]
-    );
-  }
-  const prefix = voices.filter((v) => (v.lang || '').toLowerCase().startsWith(target.replace('-', '_')));
-  if (prefix.length > 0) return prefix[0];
-  return voices.find((v) => (v.lang || '').toLowerCase().startsWith('en')) || null;
 }
 
 function formatTrackPillLabel(fileName, idx) {
@@ -161,14 +149,23 @@ export default function ListeningAudioPlayer({
   const [loopA, setLoopA] = useState(null);
   const [loopB, setLoopB] = useState(null);
 
-  // AI Read-Aloud (window.speechSynthesis) State
-  const [ttsAccent, setTtsAccent] = useState('en-US');
+  // AI Read-Aloud (window.speechSynthesis) State — auto-detects en-US / zh-CN / fr-FR from passage
+  const detectedPassageLocale = useMemo(() => {
+    const loc = resolveSpeechLocale(aiReadText);
+    return ACCENT_OPTIONS.some((opt) => opt.id === loc) ? loc : 'en-US';
+  }, [aiReadText]);
+
+  const [ttsAccent, setTtsAccent] = useState(detectedPassageLocale);
   const [ttsRate, setTtsRate] = useState(1);
   const [ttsPlaying, setTtsPlaying] = useState(false);
   const [ttsPaused, setTtsPaused] = useState(false);
   const [ttsChunkIdx, setTtsChunkIdx] = useState(0);
   const [availableVoices, setAvailableVoices] = useState([]);
   const ttsRunIdRef = useRef(0);
+
+  useEffect(() => {
+    setTtsAccent(detectedPassageLocale);
+  }, [detectedPassageLocale]);
 
   const ttsChunks = useMemo(() => splitReadableChunks(aiReadText), [aiReadText]);
 
@@ -230,7 +227,7 @@ export default function ListeningAudioPlayer({
         availableVoices.length > 0
           ? availableVoices
           : window.speechSynthesis.getVoices?.() || [];
-      const chosenVoice = pickEnglishVoice(voices, accent);
+      const chosenVoice = pickBestVoice(voices, accent);
 
       const speakNext = (idx) => {
         if (ttsRunIdRef.current !== runId) return;

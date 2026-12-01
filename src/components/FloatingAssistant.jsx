@@ -285,34 +285,13 @@ export default function FloatingAssistant({
         </div>
       )}
 
-      {/* Draggable Floating Mascot Button */}
+      {/* Draggable Floating Mascot Button (compact round icon; shows tooltip ONLY on hover!) */}
       <div
         style={{
           transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
         }}
         className="fixed bottom-5 right-5 z-50 flex items-end gap-2 touch-none select-none"
       >
-        {/* Contextual speech bubble */}
-        {!isOpen && showBubble && (
-          <div className="hidden sm:flex items-center gap-2 bg-white border-2 border-[#E8B4BA] rounded-2xl rounded-br-sm px-3.5 py-2 shadow-soft max-w-[210px] animate-pop-in">
-            <span className="text-xs font-extrabold text-[#5C4033] leading-snug">
-              {gradedResult && gradedResult.percent >= 80
-                ? 'Đỉnh quá bạn ơi! Cần Mavis phân tích thêm không? ✨'
-                : activeWorksheet
-                  ? 'Bí câu nào cứ nhấn vào Mavis để hỏi nha! 💡'
-                  : 'Chào bạn! Mavis luôn ở đây hỗ trợ học tập ⭐'}
-            </span>
-            <button
-              type="button"
-              onClick={() => setShowBubble(false)}
-              className="text-[#9B7B6B] hover:text-[#5C4033] shrink-0"
-              aria-label="Ẩn lời nhắc"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
         <div
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -325,14 +304,27 @@ export default function FloatingAssistant({
               setIsOpen((v) => !v);
             }
           }}
-          title="Nhấn để chat với Trợ lý Mavis (có thể kéo di chuyển tự do)"
-          className="group relative w-16 h-16 rounded-full bg-gradient-to-br from-[#FFF8E3] to-[#FADADD] border-2 border-[#5C4033] shadow-float hover:scale-105 active:scale-95 transition-transform cursor-grab active:cursor-grabbing flex items-center justify-center"
+          aria-label="Trợ lý Mavis"
+          className="group relative w-14 h-14 rounded-full bg-gradient-to-br from-[#FFF8E3] to-[#FADADD] border-2 border-[#5C4033] shadow-float hover:scale-105 active:scale-95 transition-transform cursor-grab active:cursor-grabbing flex items-center justify-center"
         >
-          <MavisMascot size={54} mood={mood} />
-          <span className="absolute -top-1 -left-1 w-5 h-5 rounded-full bg-white border border-[#E5D4C0] flex items-center justify-center text-[#9B7B6B] opacity-0 group-hover:opacity-100 transition-opacity">
+          {/* Hover-only frosted tooltip (hidden by default!) */}
+          {!isOpen && (
+            <span
+              role="tooltip"
+              className="pointer-events-none select-none hidden sm:block absolute right-full top-1/2 -translate-y-1/2 mr-2.5 whitespace-nowrap px-3 py-1.5 rounded-xl bg-slate-900/90 text-white border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-bold opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
+            >
+              {gradedResult && gradedResult.percent >= 80
+                ? 'Hỏi Mavis phân tích thêm ✨'
+                : activeWorksheet
+                  ? 'Hỏi Trợ lý Mavis về bài này 💡'
+                  : 'Hỏi Trợ lý Mavis ✨'}
+            </span>
+          )}
+          <MavisMascot size={46} mood={mood} />
+          <span className="absolute -top-1 -left-1 w-4.5 h-4.5 rounded-full bg-white border border-[#E5D4C0] flex items-center justify-center text-[#9B7B6B] opacity-0 group-hover:opacity-100 transition-opacity">
             <GripHorizontal className="w-3 h-3" />
           </span>
-          <span className="absolute -bottom-1 right-0 w-3.5 h-3.5 rounded-full bg-[#5CC49E] border-2 border-white" />
+          <span className="absolute -bottom-0.5 right-0 w-3 h-3 rounded-full bg-[#5CC49E] border-2 border-white" />
         </div>
       </div>
     </>

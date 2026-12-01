@@ -14,6 +14,9 @@ import {
   Filter,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
+import { InfoTooltip } from './Tooltip';
+import { useLanguage } from '../context/LanguageContext';
+import { playCorrect, playWrong, playSuccess } from '../utils/soundEffects';
 
 function normalizeAns(str) {
   return String(str || '')
@@ -41,6 +44,7 @@ export default function MistakeNotebook({
   onClearMastered,
   onNotify,
 }) {
+  const { t } = useLanguage();
   const [filter, setFilter] = useState('active'); // 'active' | 'mastered' | 'all'
   const [practiceQueue, setPracticeQueue] = useState(null); // array of mistake objects when drilling
   const [practiceIdx, setPracticeIdx] = useState(0);
@@ -127,15 +131,19 @@ export default function MistakeNotebook({
         setSessionMastered((s) => s + 1);
         onMarkMastered?.(current.id, true);
         if (practiceIdx === practiceQueue.length - 1) {
+          playSuccess();
           confetti({
             particleCount: 65,
             spread: 65,
             origin: { y: 0.65 },
             colors: ['#A8E6CF', '#FFE28A', '#FADADD'],
           });
+        } else {
+          playCorrect();
         }
       } else {
         setCheckedStatus('wrong');
+        playWrong();
       }
     };
 
@@ -299,60 +307,56 @@ export default function MistakeNotebook({
 
   return (
     <div className="max-w-5xl mx-auto px-4 pb-20 pt-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-        <div>
-          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[#5C4033] flex items-center gap-2.5">
-            <span className="w-10 h-10 rounded-2xl bg-[#FFD9DC] border-2 border-[#FF8B94] flex items-center justify-center">
-              <BookX className="w-5 h-5 text-[#B93440]" />
-            </span>
-            Sổ tay lỗi sai
+      <div className="page-header-glass px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 mb-5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className="w-9 h-9 rounded-2xl bg-[#FFD9DC] border-2 border-[#FF8B94] flex items-center justify-center shrink-0">
+            <BookX className="w-4 h-4 text-[#B93440]" />
+          </span>
+          <h2 className="page-header-title font-display text-xl sm:text-2xl truncate">
+            {t('mistakes.title')}
           </h2>
-          <p className="text-sm text-[#8C6D5D] mt-1">
-            Tự động ghi lại những câu bạn làm nhầm để tập trung ôn trúng điểm yếu, không sai lặp lại lần 2!
-          </p>
+          <InfoTooltip content={t('mistakes.subtitle')} position="bottom" />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           {activeMistakes.length > 0 && (
             <button
               type="button"
               onClick={() => startPractice(activeMistakes)}
-              className="btn-sage px-5 py-2.5 text-sm"
+              className="btn-sage px-4 py-2 text-xs sm:text-sm"
             >
               <Play className="w-4 h-4" />
-              Luyện lại {activeMistakes.length} lỗi sai ngay
+              {t('mistakes.drillBtn')} ({activeMistakes.length})
             </button>
           )}
           {masteredMistakes.length > 0 && (
             <button
               type="button"
               onClick={onClearMastered}
-              className="btn-cream px-3.5 py-2.5 text-xs"
+              className="btn-cream px-3 py-2 text-xs"
             >
-              Dọn câu đã chinh phục ({masteredMistakes.length})
+              {t('mistakes.clearMastered')} ({masteredMistakes.length})
             </button>
           )}
         </div>
       </div>
 
-      {/* Filter Tabs */}
+      {/* High-Contrast Filter Tabs */}
       <div className="flex flex-wrap items-center gap-2 mb-5">
-        <span className="text-xs font-extrabold text-[#8C6D5D] inline-flex items-center gap-1 mr-1">
-          <Filter className="w-3.5 h-3.5" /> Lọc:
+        <span className="glass-pill-badge w-8 h-8 rounded-xl text-xs font-extrabold inline-flex items-center justify-center">
+          <Filter className="w-3.5 h-3.5" />
         </span>
         {[
-          { id: 'active', label: `Cần ôn (${activeMistakes.length})` },
-          { id: 'mastered', label: `Đã chinh phục (${masteredMistakes.length})` },
+          { id: 'active', label: `${t('mistakes.filterActive')} (${activeMistakes.length})` },
+          { id: 'mastered', label: `${t('mistakes.filterMastered')} (${masteredMistakes.length})` },
           { id: 'all', label: `Tất cả (${mistakes.length})` },
         ].map((tab) => (
           <button
             key={tab.id}
             type="button"
             onClick={() => setFilter(tab.id)}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold border-2 transition-all ${
-              filter === tab.id
-                ? 'bg-[#5C4033] text-[#FFFDF5] border-[#5C4033]'
-                : 'bg-white text-[#5C4033] border-[#EFE2D2] hover:bg-[#FFF8E3]'
+            className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold ${
+              filter === tab.id ? 'glass-pill-btn-active' : 'glass-pill-btn'
             }`}
           >
             {tab.label}

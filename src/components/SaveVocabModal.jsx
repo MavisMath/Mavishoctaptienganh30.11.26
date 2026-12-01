@@ -144,11 +144,14 @@ export default function SaveVocabModal({
         const preset = cand.preset || {};
         const finalWord = aiData?.term || cand.term;
         const finalMeaning = aiData?.meaning_vi || preset.meaning_vi || 'Từ vựng từ bài học';
+        const finalLang = aiData?.lang || preset.lang || undefined;
         return {
           id: `fc_wb_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 5)}`,
           word: finalWord,
           term: finalWord,
+          lang: finalLang,
           phonetic: aiData?.phonetic || preset.phonetic || '',
+          sinoVietnamese: aiData?.sino_vietnamese || preset.sino_vietnamese || preset.sinoVietnamese || '',
           partOfSpeech: aiData?.part_of_speech || preset.part_of_speech || '',
           meaning_vi: finalMeaning,
           meaning: finalMeaning,

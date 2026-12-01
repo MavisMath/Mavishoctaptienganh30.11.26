@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
 import {
   PlusCircle,
   FolderOpen,
@@ -13,6 +13,12 @@ import {
   AlertCircle,
   Info,
   X,
+  LogIn,
+  LogOut,
+  Lock,
+  Check,
+  ChevronDown,
+  Headphones,
 } from 'lucide-react';
 import MavisMascot from './components/MavisMascot';
 import UploadZone from './components/UploadZone';
@@ -21,9 +27,26 @@ import SavedLibrary from './components/SavedLibrary';
 import MistakeNotebook from './components/MistakeNotebook';
 import FlashcardDeck from './components/FlashcardDeck';
 import StudyRoadmap from './components/StudyRoadmap';
+import SelfStudyHub from './components/SelfStudyHub';
+import SelfStudyMiniPlayer from './components/SelfStudyMiniPlayer';
+import ZenWallpaperDock from './components/ZenWallpaperDock';
+import AdminDashboard from './components/AdminDashboard';
+import ProFeatureGate from './components/ProFeatureGate';
+import AmbientSkyCanvas from './components/AmbientSkyCanvas';
+import ClickBurstOverlay from './components/ClickBurstOverlay';
+import {
+  isSoundEnabled,
+  toggleSoundEnabled,
+  subscribeSoundEnabled,
+  playClick,
+} from './utils/soundEffects';
+import { useLanguage } from './context/LanguageContext';
+import { useTheme, getThemeModeIcon } from './context/ThemeContext';
 import FloatingAssistant from './components/FloatingAssistant';
 import HighlightTooltip from './components/HighlightTooltip';
 import ApiKeyModal from './components/ApiKeyModal';
+import AuthModal from './components/AuthModal';
+import UserProfileModal, { UserAvatar } from './components/UserProfileModal';
 import {
   DEFAULT_DECK_ID,
   getApiKey,
@@ -38,21 +61,98 @@ import {
   saveFlashcards,
   getFlashcardDecks,
   saveFlashcardDecks,
+  getDailyVocabGoal,
+  saveDailyVocabGoal,
+  getLocalTodayDateString,
+  getOrCreateGuestFocusUid,
+  getDailyFocusState,
+  saveDailyFocusState,
+  getSelfStudyState,
+  saveSelfStudyState,
+  normalizeSelfStudyState,
+  getStudyLogsMap,
+  saveStudyLogsMap,
+  upsertStudyLog,
+  getLocalUserProfile,
+  saveLocalUserProfile,
+  getRoadmapSchedules,
+  saveRoadmapSchedules,
+  readGuestWorkspaceForMerge,
+  setActiveStorageUid,
+  resetLocalUserWorkspaceToGuest,
   normalizeFlashcard,
   normalizeFlashcardDeck,
   getUserStats,
+  saveUserStats,
   awardUserProgress,
 } from './utils/storage';
+import { subscribeAuthState, signOutUser } from './services/userProfileService';
+import {
+  ADMIN_EMAIL,
+  resolveUserAccess,
+  syncUserDataOnLogin,
+  saveUserProfileGroup,
+  recordUserExerciseActivity,
+  subscribeUserAccountControl,
+  saveUserFlashcardsGroup,
+  saveUserMistakesGroup,
+  saveUserSelfStudyGroup,
+  saveStudyLogToCloud,
+  saveUserRoadmapToCloud,
+  saveRoadmapDayExerciseToCloud,
+  syncDailyFocusStatus,
+} from './services/userDataService';
+import {
+  DEFAULT_MUSIC_PLAYLISTS,
+  resolveNextTrackPointer,
+} from './data/studyMusicCatalog';
+import { loadYouTubeIframeApi } from './utils/youtubePlayerHelper';
+import { playGameSound } from './utils/vocabAudio';
 import {
   checkServerApiStatus,
   parseDocumentToWorksheet,
   generateSimilarPractice,
 } from './services/geminiService';
 import { parseSharedQuizFromUrl } from './utils/shareLink';
-import { deleteAudioFileFromDB } from './utils/indexedDbHelper';
+import {
+  deleteAudioFileFromDB,
+  getRoadmapDayExerciseFromDB,
+} from './utils/indexedDbHelper';
 import { DEMO_WORKSHEET } from './data/demoWorksheet';
 
 export default function App() {
+  const { lang, setLang, t, languages } = useLanguage();
+  const { themeMode, effectiveTheme, setThemeMode, now, timeMeta } = useTheme();
+
+  const liveClockStr = useMemo(() => {
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  }, [now]);
+
+  // Compact Navbar Dropdown State ('lang' | 'theme' | null) with outside-click & Escape auto-close
+  const [openNavMenu, setOpenNavMenu] = useState(null);
+  const navDropdownRef = useRef(null);
+
+  useEffect(() => {
+    if (!openNavMenu) return undefined;
+    const handleOutsideClick = (e) => {
+      if (navDropdownRef.current && !navDropdownRef.current.contains(e.target)) {
+        setOpenNavMenu(null);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setOpenNavMenu(null);
+    };
+    document.addEventListener('pointerdown', handleOutsideClick);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsideClick);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [openNavMenu]);
+
+  const activeThemeIcon = getThemeModeIcon(themeMode);
+
   const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'study' | 'roadmap' | 'library' | 'mistakes' | 'flashcards'
   const [lastQuickView, setLastQuickView] = useState('upload'); // remembers whether Tab 1 ("Làm bài nhanh") is on upload or active exercise
   const [apiKey, setApiKey] = useState(() => getApiKey());
@@ -67,12 +167,132 @@ export default function App() {
   const [mistakes, setMistakes] = useState(() => getMistakes());
   const [flashcards, setFlashcards] = useState(() => getFlashcards());
   const [flashcardDecks, setFlashcardDecks] = useState(() => getFlashcardDecks());
+  const [dailyVocabGoal, setDailyVocabGoal] = useState(() => getDailyVocabGoal());
   const [stats, setStats] = useState(() => getUserStats());
+
+  // Firebase Auth & User Profile state (gracefully runs in Local/Guest mode when Firebase env vars aren't set)
+  const [authUser, setAuthUser] = useState(null);
+  const [userProfile, setUserProfile] = useState(() => getLocalUserProfile());
+  const [isProfileCloudSynced, setIsProfileCloudSynced] = useState(false);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [completedRoadmapsCount, setCompletedRoadmapsCount] = useState(0);
+  const [roadmapSyncVersion, setRoadmapSyncVersion] = useState(0);
+  const [dailyFocusState, setDailyFocusState] = useState(() => getDailyFocusState());
+  const [selfStudyState, setSelfStudyState] = useState(() => getSelfStudyState());
+  const [studyLogs, setStudyLogs] = useState(() => getStudyLogsMap());
+  const [isStudyTrackerPaused, setIsStudyTrackerPaused] = useState(false);
+
+  // Persistent Self-Study YouTube Music Player & Pomodoro State (lives at App level -> never interrupts on tab switch!)
+  const [musicCategory, setMusicCategory] = useState('motivation');
+  const [musicIndex, setMusicIndex] = useState(0);
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [musicLoading, setMusicLoading] = useState(false);
+  const [musicMuted, setMusicMuted] = useState(false);
+  const [hasStartedMusic, setHasStartedMusic] = useState(false);
+  const [miniPlayerDismissed, setMiniPlayerDismissed] = useState(false);
+
+  const [pomodoroPhase, setPomodoroPhase] = useState('focus'); // 'focus' | 'break'
+  const [pomodoroSecondsLeft, setPomodoroSecondsLeft] = useState(25 * 60);
+  const [pomodoroRunning, setPomodoroRunning] = useState(false);
+
+  const ytMountRef = useRef(null);
+  const ytPlayerRef = useRef(null);
+  const ytReadyRef = useRef(false);
+  const ytConsecutiveErrorsRef = useRef(0);
+  const ytRuntimeRef = useRef({});
+  const hiddenSinceMsRef = useRef(null);
+  const lastActivityMsRef = useRef(Date.now());
+  const selfStudyRef = useRef(selfStudyState);
+  selfStudyRef.current = selfStudyState;
+
+  const cloudHydratedUidRef = useRef(null);
+  const prevUnlockedRef = useRef(false);
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isRemixing, setIsRemixing] = useState(false);
+  const [isZenMode, setIsZenMode] = useState(false);
+  const [soundEffectsEnabled, setSoundEffectsEnabled] = useState(() => isSoundEnabled());
+  const enteredNativeFsRef = useRef(false);
   const [toasts, setToasts] = useState([]);
   const mainContentRef = useRef(null);
+
+  useEffect(() => subscribeSoundEnabled(setSoundEffectsEnabled), []);
+
+  const handleToggleSoundEffects = useCallback(() => {
+    const next = toggleSoundEnabled();
+    setSoundEffectsEnabled(next);
+  }, []);
+
+  // Gentle tactile wooden pop/tap sound on interactive UI clicks across the entire app
+  useEffect(() => {
+    const handleGlobalUiClick = (e) => {
+      const target = e.target;
+      if (!target || typeof target.closest !== 'function') return;
+      if (target.closest('[data-sound-toggle="true"], [data-no-click-sound="true"]')) return;
+      const interactive = target.closest(
+        'button, [role="tab"], [role="button"], [role="menuitemradio"], [role="option"], input[type="radio"], input[type="checkbox"], label'
+      );
+      if (!interactive || interactive.disabled) return;
+      playClick();
+    };
+    window.addEventListener('click', handleGlobalUiClick, { passive: true });
+    return () => window.removeEventListener('click', handleGlobalUiClick);
+  }, []);
+
+  const handleEnterZenMode = useCallback(() => {
+    setIsZenMode(true);
+    try {
+      const el = document.documentElement;
+      if (el?.requestFullscreen && !document.fullscreenElement) {
+        const maybePromise = el.requestFullscreen();
+        if (maybePromise && typeof maybePromise.then === 'function') {
+          maybePromise
+            .then(() => {
+              enteredNativeFsRef.current = true;
+            })
+            .catch(() => {
+              enteredNativeFsRef.current = false;
+            });
+        }
+      }
+    } catch {
+      enteredNativeFsRef.current = false;
+    }
+  }, []);
+
+  const handleExitZenMode = useCallback(() => {
+    setIsZenMode(false);
+    enteredNativeFsRef.current = false;
+    try {
+      if (document.fullscreenElement && document.exitFullscreen) {
+        document.exitFullscreen().catch(() => {});
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isZenMode) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        handleExitZenMode();
+      }
+    };
+    const onFullscreenChange = () => {
+      if (enteredNativeFsRef.current && !document.fullscreenElement) {
+        enteredNativeFsRef.current = false;
+        setIsZenMode(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('fullscreenchange', onFullscreenChange);
+    };
+  }, [isZenMode, handleExitZenMode]);
 
   const notify = useCallback((message, type = 'info') => {
     const id = `toast_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -107,6 +327,10 @@ export default function App() {
   const unresolvedMistakeCount = mistakes.filter((m) => !m.mastered).length;
   // Always let requests run directly against /api/gemini without blocking users to enter a key
   const isAiReady = true;
+  const { isAdmin, isBanned: isUserBanned, hasProAccess } = resolveUserAccess(
+    authUser,
+    userProfile
+  );
 
   // Check whether backend /api/gemini has GEMINI_API_KEY configured on startup & when modal closes
   const refreshServerApiStatus = useCallback(async () => {
@@ -117,6 +341,895 @@ export default function App() {
   useEffect(() => {
     refreshServerApiStatus();
   }, [refreshServerApiStatus]);
+
+  // Helper to compute completed 100% roadmaps count for User Profile stats
+  const refreshCompletedRoadmapsCount = useCallback(() => {
+    const schedules = getRoadmapSchedules();
+    const count = (Array.isArray(schedules) ? schedules : []).filter((rm) => {
+      const sessions = Array.isArray(rm?.sessions) ? rm.sessions : [];
+      return sessions.length > 0 && sessions.every((s) => Boolean(s.completed));
+    }).length;
+    setCompletedRoadmapsCount(count);
+  }, []);
+
+  useEffect(() => {
+    refreshCompletedRoadmapsCount();
+  }, [activeTab, showProfileModal, refreshCompletedRoadmapsCount]);
+
+  // Subscribe to Firebase Auth state -> Hydrate per-UID Firestore workspace & perform automatic Guest Merge
+  useEffect(() => {
+    let active = true;
+    const unsubscribe = subscribeAuthState(async (fbUser) => {
+      if (!active) return;
+      setAuthUser(fbUser);
+
+      if (!fbUser) {
+        cloudHydratedUidRef.current = null;
+        setIsProfileCloudSynced(false);
+        return;
+      }
+
+      // Only merge localStorage if current workspace belongs to Guest (never leaks Account A -> Account B!)
+      const guestSnapshot = readGuestWorkspaceForMerge();
+      const result = await syncUserDataOnLogin(fbUser, guestSnapshot);
+      if (!active) return;
+
+      // Apply hydrated per-UID workspace cleanly
+      setActiveStorageUid(fbUser.uid);
+      setUserProfile(result.profile);
+      saveLocalUserProfile(result.profile);
+
+      const syncedGoal = result.profile?.dailyVocabGoal || 10;
+      setDailyVocabGoal(syncedGoal);
+      saveDailyVocabGoal(syncedGoal);
+
+      setStats(result.stats);
+      saveUserStats(result.stats);
+
+      setFlashcardDecks(result.flashcardDecks);
+      saveFlashcardDecks(result.flashcardDecks);
+
+      setFlashcards(result.flashcards);
+      saveFlashcards(result.flashcards);
+
+      setMistakes(result.mistakes);
+      saveMistakes(result.mistakes);
+
+      saveRoadmapSchedules(result.roadmaps);
+      setRoadmapSyncVersion((v) => v + 1);
+      refreshCompletedRoadmapsCount();
+
+      if (result.selfStudy) {
+        const syncedSelfStudy = saveSelfStudyState(result.selfStudy);
+        setSelfStudyState(syncedSelfStudy);
+      }
+      if (result.studyLogs) {
+        const syncedLogs = saveStudyLogsMap(result.studyLogs);
+        setStudyLogs(syncedLogs);
+      }
+
+      // Merge remote today's focus unlock status if user already unlocked on another device
+      const todayKey = getLocalTodayDateString();
+      if (result.remoteDailyFocus && result.remoteDailyFocus.date === todayKey) {
+        setDailyFocusState((prev) => {
+          const mergedFocus = {
+            date: todayKey,
+            roadmapCompletedToday: Boolean(
+              (prev.date === todayKey && prev.roadmapCompletedToday) ||
+                result.remoteDailyFocus.roadmapCompletedToday
+            ),
+            manualUnlocked: Boolean(
+              (prev.date === todayKey && prev.manualUnlocked) ||
+                result.remoteDailyFocus.manualUnlocked
+            ),
+          };
+          saveDailyFocusState(mergedFocus);
+          return mergedFocus;
+        });
+      }
+
+      setIsProfileCloudSynced(result.synced);
+      cloudHydratedUidRef.current = fbUser.uid;
+
+      if (result.synced && result.mergedGuestCount > 0) {
+        notify(t('toasts.guestMerged', { count: result.mergedGuestCount }), 'success');
+
+        // Background-sync any Guest-cached parsed roadmap day exercise JSONs to Firestore
+        (guestSnapshot?.roadmaps || []).forEach((rm) => {
+          (rm.sessions || []).forEach((s) => {
+            if (!s.cached) return;
+            getRoadmapDayExerciseFromDB(rm.id, s.sessionIndex)
+              .then((cachedDoc) => {
+                if (cachedDoc) {
+                  saveRoadmapDayExerciseToCloud(fbUser.uid, rm.id, s.sessionIndex, cachedDoc);
+                }
+              })
+              .catch(() => {});
+          });
+        });
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [notify, refreshCompletedRoadmapsCount]);
+
+  // Subscribe in real-time to Admin control flags (`role`, `tier`, `isBanned`) on users/{uid}
+  useEffect(() => {
+    if (!authUser?.uid) return undefined;
+    return subscribeUserAccountControl(authUser.uid, (flags) => {
+      let upgradedToProNow = false;
+      setUserProfile((prev) => {
+        if (
+          prev?.role === flags.role &&
+          prev?.tier === flags.tier &&
+          Boolean(prev?.isBanned) === Boolean(flags.isBanned)
+        ) {
+          return prev;
+        }
+        if (prev?.tier === 'free' && flags.tier === 'pro' && !flags.isBanned) {
+          upgradedToProNow = true;
+        }
+        const next = { ...prev, ...flags };
+        saveLocalUserProfile(next);
+        return next;
+      });
+      if (upgradedToProNow) {
+        notify(t('toasts.proActivated'), 'success');
+      }
+    });
+  }, [authUser?.uid, notify]);
+
+  // Close all open modals & pause Self-Study playback immediately if account becomes banned realtime
+  useEffect(() => {
+    if (!isUserBanned) return;
+    setShowProfileModal(false);
+    setShowApiModal(false);
+    setShowAuthModal(false);
+    setPomodoroRunning(false);
+    setMusicPlaying(false);
+    try {
+      ytPlayerRef.current?.pauseVideo?.();
+    } catch {
+      // ignore
+    }
+  }, [isUserBanned]);
+
+  // Never keep a non-admin user on the 'admin' tab
+  useEffect(() => {
+    if (!isAdmin && activeTab === 'admin') {
+      setActiveTab('upload');
+    }
+  }, [isAdmin, activeTab]);
+
+  // Background debounced Firestore sync for Profile + Stats (runs only AFTER hydration for this uid)
+  useEffect(() => {
+    if (!authUser?.uid || cloudHydratedUidRef.current !== authUser.uid) return;
+    const timer = window.setTimeout(() => {
+      saveUserProfileGroup(
+        authUser.uid,
+        { ...userProfile, dailyVocabGoal },
+        stats
+      ).catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [authUser?.uid, stats, dailyVocabGoal, userProfile]);
+
+  // Background debounced Firestore sync for Flashcards + Decks
+  useEffect(() => {
+    if (!authUser?.uid || cloudHydratedUidRef.current !== authUser.uid) return;
+    const timer = window.setTimeout(() => {
+      saveUserFlashcardsGroup(authUser.uid, flashcards, flashcardDecks).catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [authUser?.uid, flashcards, flashcardDecks]);
+
+  // Background debounced Firestore sync for Mistakes Notebook
+  useEffect(() => {
+    if (!authUser?.uid || cloudHydratedUidRef.current !== authUser.uid) return;
+    const timer = window.setTimeout(() => {
+      saveUserMistakesGroup(authUser.uid, mistakes).catch(() => {});
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [authUser?.uid, mistakes]);
+
+  // Background debounced Firestore sync for Self-Study (actualStudyMinutes, Pomodoros, customTracks, repeatMode, volume)
+  useEffect(() => {
+    if (!authUser?.uid || cloudHydratedUidRef.current !== authUser.uid) return;
+    const timer = window.setTimeout(() => {
+      saveUserSelfStudyGroup(authUser.uid, selfStudyState).catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUser?.uid,
+    selfStudyState.actualStudyMinutes,
+    selfStudyState.completedPomodorosToday,
+    selfStudyState.repeatMode,
+    selfStudyState.volume,
+    selfStudyState.customTracks,
+  ]);
+
+  // =========================================================================
+  // PERSISTENT SELF-STUDY ENGINE: MUSIC (YOUTUBE IFRAME), POMODORO & STUDY TIME
+  // =========================================================================
+  const studyPlaylists = useMemo(() => {
+    const merged = {
+      motivation: [...DEFAULT_MUSIC_PLAYLISTS.motivation],
+      instrumental: [...DEFAULT_MUSIC_PLAYLISTS.instrumental],
+      whitenoise: [...DEFAULT_MUSIC_PLAYLISTS.whitenoise],
+    };
+    for (const tr of selfStudyState.customTracks || []) {
+      const cat = merged[tr.category] ? tr.category : 'motivation';
+      if (!merged[cat].some((item) => item.videoId === tr.videoId)) {
+        merged[cat].push(tr);
+      }
+    }
+    return merged;
+  }, [selfStudyState.customTracks]);
+
+  const currentMusicTrack = useMemo(() => {
+    const list = studyPlaylists[musicCategory] || studyPlaylists.motivation;
+    return list[musicIndex] || list[0] || null;
+  }, [studyPlaylists, musicCategory, musicIndex]);
+
+  // Keep ref fresh so YouTube player event listeners never see stale closures
+  ytRuntimeRef.current = {
+    playlists: studyPlaylists,
+    currentCategory: musicCategory,
+    currentIndex: musicIndex,
+    currentTrack: currentMusicTrack,
+    repeatMode: selfStudyState.repeatMode,
+    volume: selfStudyState.volume,
+    isMuted: musicMuted,
+  };
+
+  const ensureYouTubePlayerAndPlay = useCallback(
+    async (track) => {
+      if (!track?.videoId) return;
+      setHasStartedMusic(true);
+      setMiniPlayerDismissed(false);
+      setMusicLoading(true);
+
+      try {
+        const YT = await loadYouTubeIframeApi();
+        if (!ytMountRef.current) return;
+
+        if (!ytPlayerRef.current) {
+          ytReadyRef.current = false;
+          ytPlayerRef.current = new YT.Player(ytMountRef.current, {
+            width: '240',
+            height: '180',
+            videoId: track.videoId,
+            playerVars: {
+              autoplay: 1,
+              controls: 0,
+              rel: 0,
+              modestbranding: 1,
+              playsinline: 1,
+              start: track.startSeconds || 0,
+            },
+            events: {
+              onReady: (ev) => {
+                ytReadyRef.current = true;
+                const rt = ytRuntimeRef.current;
+                try {
+                  ev.target.setVolume(rt.volume ?? 75);
+                  if (rt.isMuted) ev.target.mute();
+                  else ev.target.unMute();
+                  if (rt.currentTrack?.videoId) {
+                    ev.target.loadVideoById({
+                      videoId: rt.currentTrack.videoId,
+                      startSeconds: rt.currentTrack.startSeconds || 0,
+                    });
+                  } else {
+                    ev.target.playVideo();
+                  }
+                } catch {
+                  // ignore
+                }
+                setMusicLoading(false);
+              },
+              onStateChange: (ev) => {
+                const state = ev.data;
+                if (state === 1) {
+                  // PLAYING
+                  ytConsecutiveErrorsRef.current = 0;
+                  setMusicPlaying(true);
+                  setMusicLoading(false);
+                } else if (state === 2) {
+                  // PAUSED
+                  setMusicPlaying(false);
+                  setMusicLoading(false);
+                } else if (state === 3) {
+                  // BUFFERING
+                  setMusicLoading(true);
+                } else if (state === 0) {
+                  // ENDED -> Apply 3 Repeat Modes cleanly!
+                  const rt = ytRuntimeRef.current;
+                  const nextPtr = resolveNextTrackPointer({
+                    playlists: rt.playlists,
+                    currentCategory: rt.currentCategory,
+                    currentIndex: rt.currentIndex,
+                    repeatMode: rt.repeatMode,
+                    direction: 1,
+                    isAutoAdvance: true,
+                  });
+                  if (!nextPtr) return;
+                  if (nextPtr.replaySame) {
+                    const startAt = rt.currentTrack?.startSeconds || 0;
+                    try {
+                      ev.target.seekTo(startAt, true);
+                      ev.target.playVideo();
+                    } catch {
+                      // ignore
+                    }
+                    return;
+                  }
+                  const nextTrack = rt.playlists?.[nextPtr.category]?.[nextPtr.index];
+                  if (nextTrack) {
+                    setMusicCategory(nextPtr.category);
+                    setMusicIndex(nextPtr.index);
+                    try {
+                      ev.target.loadVideoById({
+                        videoId: nextTrack.videoId,
+                        startSeconds: nextTrack.startSeconds || 0,
+                      });
+                    } catch {
+                      // ignore
+                    }
+                  }
+                }
+              },
+              onError: () => {
+                setMusicLoading(false);
+                ytConsecutiveErrorsRef.current += 1;
+                if (ytConsecutiveErrorsRef.current <= 3) {
+                  notify(t('selfStudy.skipUnplayableToast'), 'info');
+                  const rt = ytRuntimeRef.current;
+                  const nextPtr = resolveNextTrackPointer({
+                    playlists: rt.playlists,
+                    currentCategory: rt.currentCategory,
+                    currentIndex: rt.currentIndex,
+                    repeatMode: rt.repeatMode,
+                    direction: 1,
+                    isAutoAdvance: false,
+                  });
+                  const nextTrack = nextPtr && rt.playlists?.[nextPtr.category]?.[nextPtr.index];
+                  if (nextTrack && ytPlayerRef.current) {
+                    setMusicCategory(nextPtr.category);
+                    setMusicIndex(nextPtr.index);
+                    try {
+                      ytPlayerRef.current.loadVideoById({
+                        videoId: nextTrack.videoId,
+                        startSeconds: nextTrack.startSeconds || 0,
+                      });
+                    } catch {
+                      // ignore
+                    }
+                  }
+                } else {
+                  setMusicPlaying(false);
+                }
+              },
+            },
+          });
+        } else if (ytReadyRef.current) {
+          ytPlayerRef.current.loadVideoById({
+            videoId: track.videoId,
+            startSeconds: track.startSeconds || 0,
+          });
+        }
+      } catch {
+        setMusicLoading(false);
+      }
+    },
+    [notify, t]
+  );
+
+  // Clean up YouTube player only on full App unmount
+  useEffect(() => {
+    return () => {
+      try {
+        ytPlayerRef.current?.destroy?.();
+      } catch {
+        // ignore
+      }
+      ytPlayerRef.current = null;
+      ytReadyRef.current = false;
+    };
+  }, []);
+
+  const handleSelectMusicTrack = useCallback(
+    (category, idx) => {
+      const target = studyPlaylists[category]?.[idx];
+      if (!target) return;
+      if (category === musicCategory && idx === musicIndex && hasStartedMusic && ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          if (musicPlaying) ytPlayerRef.current.pauseVideo();
+          else ytPlayerRef.current.playVideo();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      setMusicCategory(category);
+      setMusicIndex(idx);
+      ensureYouTubePlayerAndPlay(target);
+    },
+    [studyPlaylists, musicCategory, musicIndex, hasStartedMusic, musicPlaying, ensureYouTubePlayerAndPlay]
+  );
+
+  const handleToggleMusicPlayPause = useCallback(() => {
+    if (!hasStartedMusic || !ytPlayerRef.current || !ytReadyRef.current) {
+      if (currentMusicTrack) ensureYouTubePlayerAndPlay(currentMusicTrack);
+      return;
+    }
+    setMiniPlayerDismissed(false);
+    try {
+      if (musicPlaying) {
+        ytPlayerRef.current.pauseVideo();
+      } else {
+        ytPlayerRef.current.playVideo();
+      }
+    } catch {
+      if (currentMusicTrack) ensureYouTubePlayerAndPlay(currentMusicTrack);
+    }
+  }, [hasStartedMusic, musicPlaying, currentMusicTrack, ensureYouTubePlayerAndPlay]);
+
+  const handleStepMusicTrack = useCallback(
+    (direction) => {
+      const nextPtr = resolveNextTrackPointer({
+        playlists: studyPlaylists,
+        currentCategory: musicCategory,
+        currentIndex: musicIndex,
+        repeatMode: selfStudyState.repeatMode,
+        direction,
+        isAutoAdvance: false,
+      });
+      if (!nextPtr) return;
+      const target = studyPlaylists[nextPtr.category]?.[nextPtr.index];
+      if (!target) return;
+      setMusicCategory(nextPtr.category);
+      setMusicIndex(nextPtr.index);
+      ensureYouTubePlayerAndPlay(target);
+    },
+    [studyPlaylists, musicCategory, musicIndex, selfStudyState.repeatMode, ensureYouTubePlayerAndPlay]
+  );
+
+  const handleChangeMusicVolume = useCallback((nextVol) => {
+    const safeVol = Math.max(0, Math.min(100, Math.round(Number(nextVol) || 0)));
+    setMusicMuted(safeVol === 0);
+    setSelfStudyState((prev) => saveSelfStudyState({ ...prev, volume: safeVol }));
+    if (ytPlayerRef.current && ytReadyRef.current) {
+      try {
+        ytPlayerRef.current.setVolume(safeVol);
+        if (safeVol > 0) ytPlayerRef.current.unMute();
+      } catch {
+        // ignore
+      }
+    }
+  }, []);
+
+  const handleToggleMusicMute = useCallback(() => {
+    setMusicMuted((prevMuted) => {
+      const nextMuted = !prevMuted;
+      if (ytPlayerRef.current && ytReadyRef.current) {
+        try {
+          if (nextMuted) ytPlayerRef.current.mute();
+          else {
+            ytPlayerRef.current.unMute();
+            ytPlayerRef.current.setVolume(selfStudyRef.current.volume || 75);
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return nextMuted;
+    });
+  }, []);
+
+  const handleChangeRepeatMode = useCallback((mode) => {
+    setSelfStudyState((prev) => saveSelfStudyState({ ...prev, repeatMode: mode }));
+  }, []);
+
+  const handleCycleRepeatMode = useCallback(() => {
+    const order = ['repeat_one', 'repeat_category', 'sequential_all'];
+    setSelfStudyState((prev) => {
+      const idx = order.indexOf(prev.repeatMode);
+      const nextMode = order[(idx + 1) % order.length];
+      return saveSelfStudyState({ ...prev, repeatMode: nextMode });
+    });
+  }, []);
+
+  const handleAddCustomMusicTrack = useCallback(
+    (track) => {
+      setSelfStudyState((prev) => {
+        const nextCustom = [
+          ...(prev.customTracks || []).filter(
+            (tr) => !(tr.category === track.category && tr.videoId === track.videoId)
+          ),
+          track,
+        ];
+        return saveSelfStudyState({ ...prev, customTracks: nextCustom });
+      });
+    },
+    []
+  );
+
+  const handleRemoveCustomMusicTrack = useCallback(
+    (trackId) => {
+      setSelfStudyState((prev) => {
+        const nextCustom = (prev.customTracks || []).filter((tr) => tr.id !== trackId);
+        return saveSelfStudyState({ ...prev, customTracks: nextCustom });
+      });
+      notify(t('selfStudy.removedYoutubeToast'), 'info');
+    },
+    [notify, t]
+  );
+
+  const handleStopAndCloseMiniPlayer = useCallback(() => {
+    if (ytPlayerRef.current && ytReadyRef.current) {
+      try {
+        ytPlayerRef.current.pauseVideo();
+      } catch {
+        // ignore
+      }
+    }
+    setMusicPlaying(false);
+    setMiniPlayerDismissed(true);
+  }, []);
+
+  // Pomodoro Countdown Tick (runs across ALL tabs!)
+  useEffect(() => {
+    if (!pomodoroRunning || isUserBanned) return undefined;
+    const timer = window.setInterval(() => {
+      setPomodoroSecondsLeft((prev) => {
+        if (prev > 1) return prev - 1;
+        // Phase complete! Play gentle bell & switch Focus <-> Break
+        playGameSound('pomodoro_bell', false);
+        setPomodoroRunning(false);
+        if (pomodoroPhase === 'focus') {
+          setSelfStudyState((cur) =>
+            saveSelfStudyState({
+              ...cur,
+              completedPomodorosToday: (cur.completedPomodorosToday || 0) + 1,
+            })
+          );
+          setStats((curStats) => awardUserProgress(curStats, 15, false));
+          notify(t('selfStudy.pomoFocusDoneToast'), 'success');
+          setPomodoroPhase('break');
+          return 5 * 60;
+        }
+        notify(t('selfStudy.pomoBreakDoneToast'), 'info');
+        setPomodoroPhase('focus');
+        return 25 * 60;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [pomodoroRunning, pomodoroPhase, isUserBanned, notify, t]);
+
+  const handleSwitchPomodoroPhase = useCallback((phase) => {
+    setPomodoroRunning(false);
+    setPomodoroPhase(phase);
+    setPomodoroSecondsLeft(phase === 'break' ? 5 * 60 : 25 * 60);
+  }, []);
+
+  const handleTogglePomodoro = useCallback(() => {
+    setPomodoroRunning((r) => !r);
+  }, []);
+
+  const handleResetPomodoro = useCallback(() => {
+    setPomodoroRunning(false);
+    setPomodoroSecondsLeft(pomodoroPhase === 'break' ? 5 * 60 : 25 * 60);
+  }, [pomodoroPhase]);
+
+  const handleSaveDailyStudyLog = useCallback(
+    async (logPayload, { silent = false } = {}) => {
+      const { saved, allLogs } = upsertStudyLog(logPayload);
+      setStudyLogs(allLogs);
+
+      if (authUser?.uid) {
+        const synced = await saveStudyLogToCloud(authUser.uid, saved);
+        if (!silent) {
+          notify(
+            synced ? t('selfStudy.logSavedCloudToast') : t('selfStudy.logSavedLocalToast'),
+            'success'
+          );
+        }
+      } else if (!silent) {
+        notify(t('selfStudy.logSavedLocalToast'), 'success');
+      }
+    },
+    [authUser?.uid, notify, t]
+  );
+
+  const handleApplyRescheduledRoadmap = useCallback(
+    async (updatedRoadmap) => {
+      if (!updatedRoadmap?.id) return;
+      const current = getRoadmapSchedules();
+      const nextList = (Array.isArray(current) ? current : []).map((rm) =>
+        rm.id === updatedRoadmap.id ? updatedRoadmap : rm
+      );
+      saveRoadmapSchedules(nextList);
+      setRoadmapSyncVersion((v) => v + 1);
+      refreshCompletedRoadmapsCount();
+      if (authUser?.uid) {
+        await saveUserRoadmapToCloud(authUser.uid, updatedRoadmap).catch(() => {});
+      }
+    },
+    [authUser?.uid, refreshCompletedRoadmapsCount]
+  );
+
+  // Automatic Real Study Time Tracker (`actualStudyMinutes` — pauses automatically if leaving tab > 2 minutes!)
+  useEffect(() => {
+    if (isUserBanned) return undefined;
+
+    let lastTouchThrottle = 0;
+    const markUserActive = () => {
+      const nowMs = Date.now();
+      if (nowMs - lastTouchThrottle < 4000) return;
+      lastTouchThrottle = nowMs;
+      lastActivityMsRef.current = nowMs;
+      if (!document.hidden) {
+        hiddenSinceMsRef.current = null;
+        setIsStudyTrackerPaused(false);
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        hiddenSinceMsRef.current = Date.now();
+      } else {
+        hiddenSinceMsRef.current = null;
+        lastActivityMsRef.current = Date.now();
+        setIsStudyTrackerPaused(false);
+      }
+    };
+
+    const handleBeforeUnload = () => {
+      saveSelfStudyState(selfStudyRef.current);
+    };
+
+    window.addEventListener('pointerdown', markUserActive, { passive: true });
+    window.addEventListener('keydown', markUserActive, { passive: true });
+    window.addEventListener('scroll', markUserActive, { passive: true });
+    window.addEventListener('mousemove', markUserActive, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+
+    let unsavedTicks = 0;
+    const tickTimer = window.setInterval(() => {
+      const nowMs = Date.now();
+      const todayKey = getLocalTodayDateString();
+
+      // Pause immediately if user left the tab for more than 2 minutes (120,000 ms)
+      const awayOverTwoMin =
+        document.hidden &&
+        hiddenSinceMsRef.current !== null &&
+        nowMs - hiddenSinceMsRef.current > 120000;
+
+      // Also pause if visible tab has been completely untouched for > 10 min while idle
+      const idleWhileVisible =
+        !document.hidden &&
+        nowMs - lastActivityMsRef.current > 600000 &&
+        !pomodoroRunning &&
+        !musicPlaying;
+
+      if (awayOverTwoMin || idleWhileVisible) {
+        setIsStudyTrackerPaused(true);
+        return;
+      }
+
+      setIsStudyTrackerPaused(false);
+      unsavedTicks += 1;
+
+      setSelfStudyState((prev) => {
+        const base =
+          prev.date === todayKey
+            ? prev
+            : normalizeSelfStudyState({ ...prev, date: todayKey, actualStudySeconds: 0, actualStudyMinutes: 0, completedPomodorosToday: 0 });
+        const nextSeconds = (base.actualStudySeconds || 0) + 1;
+        const nextMinutes = Math.floor(nextSeconds / 60);
+        const nextState = {
+          ...base,
+          date: todayKey,
+          actualStudySeconds: nextSeconds,
+          actualStudyMinutes: nextMinutes,
+        };
+        if (unsavedTicks >= 15 || nextMinutes !== base.actualStudyMinutes) {
+          unsavedTicks = 0;
+          saveSelfStudyState(nextState);
+        }
+        return nextState;
+      });
+    }, 1000);
+
+    return () => {
+      window.clearInterval(tickTimer);
+      window.removeEventListener('pointerdown', markUserActive);
+      window.removeEventListener('keydown', markUserActive);
+      window.removeEventListener('scroll', markUserActive);
+      window.removeEventListener('mousemove', markUserActive);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, [isUserBanned, pomodoroRunning, musicPlaying]);
+
+  // Strict Focus Mode ("Chế độ Kỷ luật — Khóa App Giải Trí") live daily status calculation
+  const focusUid = useMemo(
+    () => authUser?.uid || getOrCreateGuestFocusUid(),
+    [authUser?.uid]
+  );
+
+  const focusStatus = useMemo(() => {
+    const todayStr = getLocalTodayDateString();
+
+    const vocabReviewedToday = flashcards.filter((c) => {
+      if (!c.lastReviewedAt) return false;
+      const d = new Date(c.lastReviewedAt);
+      if (Number.isNaN(d.getTime())) return false;
+      const localYmd = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
+        d.getDate()
+      ).padStart(2, '0')}`;
+      return localYmd === todayStr;
+    }).length;
+
+    const schedules = getRoadmapSchedules();
+    const hasCompletedTodaySession = (Array.isArray(schedules) ? schedules : []).some((rm) =>
+      (rm?.sessions || []).some((s) => s.date === todayStr && Boolean(s.completed))
+    );
+
+    const roadmapCompletedToday =
+      (dailyFocusState.date === todayStr && Boolean(dailyFocusState.roadmapCompletedToday)) ||
+      hasCompletedTodaySession;
+    const manualUnlocked =
+      dailyFocusState.date === todayStr && Boolean(dailyFocusState.manualUnlocked);
+    const vocabGoal = Math.max(5, Number(dailyVocabGoal) || 10);
+    const vocabGoalReached = vocabReviewedToday >= vocabGoal;
+
+    const unlocked = roadmapCompletedToday || vocabGoalReached || manualUnlocked;
+
+    let reason = 'Chưa hoàn thành mục tiêu học tập hôm nay';
+    if (roadmapCompletedToday) reason = 'Hoàn thành bài Lộ trình hôm nay';
+    else if (vocabGoalReached) reason = `Đạt mục tiêu từ vựng (${vocabReviewedToday}/${vocabGoal} từ)`;
+    else if (manualUnlocked) reason = 'Đã đánh dấu hoàn thành mục tiêu hôm nay';
+
+    return {
+      date: todayStr,
+      status: unlocked ? 'UNLOCKED' : 'LOCKED',
+      unlocked,
+      reason,
+      vocabReviewedToday,
+      vocabGoal,
+      roadmapCompletedToday,
+      manualUnlocked,
+    };
+  }, [flashcards, dailyVocabGoal, dailyFocusState, roadmapSyncVersion, activeTab]);
+
+  // Persist & sync Strict Focus status to Firestore (`focusStatus/{uid}`) + `/api/daily-status` (Pro & Admin only)
+  useEffect(() => {
+    if (!hasProAccess) return;
+    if (authUser?.uid && cloudHydratedUidRef.current !== authUser.uid) return;
+
+    const timer = window.setTimeout(() => {
+      syncDailyFocusStatus(focusUid, focusStatus).catch(() => {});
+    }, 300);
+
+    // Celebrate automatic transition from LOCKED -> UNLOCKED
+    if (focusStatus.unlocked && !prevUnlockedRef.current && (focusStatus.roadmapCompletedToday || focusStatus.vocabReviewedToday >= focusStatus.vocabGoal)) {
+      notify(
+        `🔓 Chế độ Kỷ luật đã MỞ KHÓA hôm nay (${focusStatus.reason})! API đã cập nhật trạng thái UNLOCKED.`,
+        'success'
+      );
+    }
+    prevUnlockedRef.current = focusStatus.unlocked;
+
+    return () => window.clearTimeout(timer);
+  }, [hasProAccess, authUser?.uid, focusUid, focusStatus, notify]);
+
+  const handleRoadmapCompletedToday = useCallback(() => {
+    const todayStr = getLocalTodayDateString();
+    setDailyFocusState((prev) => {
+      const next = {
+        date: todayStr,
+        roadmapCompletedToday: true,
+        manualUnlocked: prev.date === todayStr ? Boolean(prev.manualUnlocked) : false,
+      };
+      saveDailyFocusState(next);
+      return next;
+    });
+    refreshCompletedRoadmapsCount();
+  }, [refreshCompletedRoadmapsCount]);
+
+  const handleToggleManualDailyGoal = useCallback(
+    (unlockNow) => {
+      const todayStr = getLocalTodayDateString();
+      const next = {
+        date: todayStr,
+        roadmapCompletedToday:
+          dailyFocusState.date === todayStr ? Boolean(dailyFocusState.roadmapCompletedToday) : false,
+        manualUnlocked: Boolean(unlockNow),
+      };
+      setDailyFocusState(next);
+      saveDailyFocusState(next);
+      notify(
+        unlockNow ? t('toasts.focusUnlocked') : t('toasts.focusLocked'),
+        unlockNow ? 'success' : 'info'
+      );
+    },
+    [dailyFocusState, notify]
+  );
+
+  const handleChangeDailyVocabGoal = useCallback(
+    (nextGoal) => {
+      const safeVal = Math.max(5, Math.min(100, Number(nextGoal) || 10));
+      setDailyVocabGoal(safeVal);
+      saveDailyVocabGoal(safeVal);
+    },
+    []
+  );
+
+  const handleSaveUserProfile = async ({ displayName, studyGoal, dailyVocabGoal: nextGoal }) => {
+    const updatedProfile = {
+      ...userProfile,
+      displayName,
+      studyGoal,
+      dailyVocabGoal: nextGoal,
+      updatedAt: new Date().toISOString(),
+    };
+    setUserProfile(updatedProfile);
+    saveLocalUserProfile(updatedProfile);
+    setDailyVocabGoal(nextGoal);
+    saveDailyVocabGoal(nextGoal);
+
+    if (authUser?.uid) {
+      const synced = await saveUserProfileGroup(authUser.uid, updatedProfile, stats);
+      setIsProfileCloudSynced(synced);
+      notify(
+        synced ? t('toasts.profileSavedCloud') : t('toasts.profileSavedLocal'),
+        'success'
+      );
+    } else {
+      notify(t('toasts.profileSavedLocal'), 'success');
+    }
+  };
+
+  const handleSignOut = async () => {
+    try {
+      cloudHydratedUidRef.current = null;
+      await signOutUser();
+      // Isolate local workspace on sign-out so next account on this browser never sees private data
+      // (signed-out user's entire data remains safely stored in Firestore under users/{uid})
+      const cleanGuest = resetLocalUserWorkspaceToGuest();
+      setAuthUser(null);
+      setIsProfileCloudSynced(false);
+      setFlashcards([]);
+      setFlashcardDecks([]);
+      setMistakes([]);
+      setStats(cleanGuest.stats);
+      setUserProfile(cleanGuest.profile);
+      setDailyVocabGoal(cleanGuest.dailyVocabGoal);
+      const freshFocus = {
+        date: getLocalTodayDateString(),
+        roadmapCompletedToday: false,
+        manualUnlocked: false,
+      };
+      setDailyFocusState(freshFocus);
+      saveDailyFocusState(freshFocus);
+      if (cleanGuest.selfStudy) {
+        setSelfStudyState(cleanGuest.selfStudy);
+      }
+      setStudyLogs({});
+      setRoadmapSyncVersion((v) => v + 1);
+      setCompletedRoadmapsCount(0);
+      if (activeTab === 'admin') setActiveTab('upload');
+      notify(t('toasts.signedOut'), 'info');
+    } catch {
+      notify(t('toasts.signOutError'), 'error');
+    }
+  };
 
   // Auto-detect ?quiz=<compressed> URL parameter and open directly in student exercise mode
   useEffect(() => {
@@ -273,7 +1386,7 @@ export default function App() {
     setActiveDocId(DEMO_WORKSHEET.id);
     setLastQuickView('study');
     setActiveTab('study');
-    notify('Đã mở Đề Mẫu tương tác! Thử bôi đen từ vựng trên bài đọc, điền ô trống và chấm điểm ngay nhé ⭐', 'success');
+    notify(t('toasts.demoLoaded'), 'success');
   };
 
   // Update active document progress in Saved Library
@@ -300,10 +1413,10 @@ export default function App() {
       setLastQuickView('upload');
       if (activeTab === 'study') setActiveTab('library');
     }
-    notify('Đã xóa tài liệu khỏi tủ.', 'info');
+    notify(t('toasts.docDeleted'), 'info');
   };
 
-  // Grading callback: Award XP, update streak, and auto-log mistakes
+  // Grading callback: Award XP, update streak, record user exercise telemetry on Firestore, and auto-log mistakes
   const handleExerciseGraded = ({
     documentId,
     worksheetTitle,
@@ -312,7 +1425,29 @@ export default function App() {
     wrongItems,
     xpEarned,
   }) => {
-    setStats((prev) => awardUserProgress(prev, xpEarned, true));
+    const nextStats = awardUserProgress(stats, xpEarned, true);
+    setStats(nextStats);
+
+    const nowIso = new Date().toISOString();
+    const nextTotalExercises = Math.max(
+      Number(userProfile?.totalExercises) || 0,
+      Number(nextStats.completedCount) || 0
+    );
+    const nextProfile = {
+      ...userProfile,
+      totalExercises: nextTotalExercises,
+      lastActive: nowIso,
+      updatedAt: nowIso,
+    };
+    setUserProfile(nextProfile);
+    saveLocalUserProfile(nextProfile);
+
+    if (authUser?.uid) {
+      recordUserExerciseActivity(authUser.uid, {
+        profile: nextProfile,
+        stats: nextStats,
+      }).catch(() => {});
+    }
 
     if (wrongItems && wrongItems.length > 0) {
       setMistakes((prev) => {
@@ -492,10 +1627,10 @@ export default function App() {
       });
       if (!deck) return null;
       setFlashcardDecks((prev) => [deck, ...prev]);
-      notify(`Đã tạo Bộ thẻ mới "${deck.name}"! 📁`, 'success');
+      notify(t('toasts.deckCreated', { name: deck.name }), 'success');
       return deck;
     },
-    [notify]
+    [notify, t]
   );
 
   const handleRenameDeck = useCallback(
@@ -510,18 +1645,18 @@ export default function App() {
           c.deckId === deckId ? { ...c, deckName: cleanName, deck_name: cleanName } : c
         )
       );
-      notify(`Đã đổi tên bộ thẻ thành "${cleanName}".`, 'success');
+      notify(t('toasts.deckRenamed', { name: cleanName }), 'success');
     },
-    [notify]
+    [notify, t]
   );
 
   const handleDeleteDeck = useCallback(
     (deckId) => {
       setFlashcardDecks((prev) => prev.filter((d) => d.id !== deckId));
       setFlashcards((prev) => prev.filter((c) => c.deckId !== deckId));
-      notify('Đã xóa Bộ thẻ và các thẻ bên trong.', 'info');
+      notify(t('toasts.deckDeleted'), 'info');
     },
-    [notify]
+    [notify, t]
   );
 
   const handleUpdateFlashcard = useCallback(
@@ -538,7 +1673,7 @@ export default function App() {
 
   const handleDeleteFlashcard = (cardId) => {
     setFlashcards((prev) => prev.filter((c) => c.id !== cardId));
-    notify('Đã xóa thẻ ghi nhớ.', 'info');
+    notify(t('toasts.cardDeleted'), 'info');
   };
 
   // Mistake Notebook handlers
@@ -563,28 +1698,28 @@ export default function App() {
 
   const handleClearMasteredMistakes = () => {
     setMistakes((prev) => prev.filter((m) => !m.mastered));
-    notify('Đã dọn sạch các câu đã chinh phục!', 'success');
+    notify(t('toasts.mistakesCleared'), 'success');
   };
 
-  // Exactly 5 independent main tabs: 1. Làm bài nhanh | 2. Học theo lộ trình | 3. Tủ tài liệu | 4. Sổ tay lỗi sai | 5. Thẻ ghi nhớ
+  // Exactly 5 independent main tabs (+ Admin tab for Admin email only) — strictly single-language
   const navItems = isStudentMode
     ? [
         {
           id: 'study',
-          label: 'Làm bài nhanh',
+          label: t('nav.quickStudy'),
           icon: BookOpenCheck,
           highlight: true,
         },
         {
           id: 'mistakes',
-          label: 'Sổ tay lỗi sai',
+          label: t('nav.mistakes'),
           icon: BookX,
           badge: unresolvedMistakeCount > 0 ? unresolvedMistakeCount : null,
           badgeStyle: 'bg-[#FF8B94] text-white',
         },
         {
           id: 'flashcards',
-          label: 'Thẻ ghi nhớ',
+          label: t('nav.flashcards'),
           icon: Layers,
           badge: flashcards.length > 0 ? flashcards.length : null,
           badgeStyle: 'bg-[#FADADD] text-[#5C4033]',
@@ -593,36 +1728,55 @@ export default function App() {
     : [
         {
           id: 'quick',
-          label: 'Làm bài nhanh',
+          label: t('nav.quickStudy'),
           icon: BookOpenCheck,
           highlight: Boolean(activeDocument),
         },
         {
           id: 'roadmap',
-          label: 'Học theo lộ trình',
+          label: t('nav.roadmap'),
           icon: Map,
+          badge: !hasProAccess ? t('nav.proBadge') : null,
+          badgeStyle: 'bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]',
         },
         {
           id: 'library',
-          label: 'Tủ tài liệu',
+          label: t('nav.library'),
           icon: FolderOpen,
           badge: documents.length > 0 ? documents.length : null,
           badgeStyle: 'bg-[#FFF3CC] text-[#8F6500]',
         },
         {
           id: 'mistakes',
-          label: 'Sổ tay lỗi sai',
+          label: t('nav.mistakes'),
           icon: BookX,
           badge: unresolvedMistakeCount > 0 ? unresolvedMistakeCount : null,
           badgeStyle: 'bg-[#FF8B94] text-white',
         },
         {
           id: 'flashcards',
-          label: 'Thẻ ghi nhớ',
+          label: t('nav.flashcards'),
           icon: Layers,
           badge: flashcards.length > 0 ? flashcards.length : null,
           badgeStyle: 'bg-[#FADADD] text-[#5C4033]',
         },
+        {
+          id: 'selfstudy',
+          label: t('nav.selfStudy'),
+          icon: Headphones,
+          badge: musicPlaying ? '♪' : pomodoroRunning ? '🍅' : null,
+          badgeStyle: 'bg-[#EEFAF5] text-[#265C46] border border-[#A8E6CF]',
+        },
+        ...(isAdmin
+          ? [
+              {
+                id: 'admin',
+                label: t('nav.admin'),
+                icon: null,
+                isAdminTab: true,
+              },
+            ]
+          : []),
       ];
 
   const isNavItemActive = (itemId) =>
@@ -641,10 +1795,278 @@ export default function App() {
     setActiveTab(itemId);
   };
 
+  // FULL-SCREEN LOCKDOWN when non-admin user is banned (`isBanned === true`) on login or realtime via onSnapshot
+  if (isUserBanned) {
+    return (
+      <div className="min-h-screen relative flex items-center justify-center p-4">
+        <AmbientSkyCanvas />
+        <ClickBurstOverlay />
+        <div className="relative z-10 w-full max-w-lg rounded-3xl bg-[#FFFDF5]/95 backdrop-blur-md border-2 border-[#FF8B94] shadow-float overflow-hidden animate-pop-in">
+          <div className="px-6 py-7 sm:px-8 bg-gradient-to-r from-[#FFE3E6] via-[#FFFDF5] to-[#FFF3CC] border-b-2 border-[#F2D3D6] text-center">
+            <div className="flex items-center justify-center gap-2.5 mb-4">
+              <MavisMascot size={54} mood="happy" />
+              <div className="w-14 h-14 rounded-3xl bg-[#FFF0F1] border-2 border-[#FF8B94] flex items-center justify-center shadow-sm">
+                <Lock className="w-7 h-7 text-[#C4454F]" />
+              </div>
+            </div>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FF8B94] text-white text-xs font-black mb-3">
+              {t('ban.badge')}
+            </span>
+            <h1 className="font-display font-bold text-xl sm:text-2xl text-[#5C4033] leading-snug">
+              {t('ban.title')}
+            </h1>
+          </div>
+
+          <div className="p-6 sm:p-8 text-center space-y-5">
+            <div className="rounded-2xl bg-white border border-[#EFE2D2] px-4 py-3 text-xs sm:text-sm font-semibold text-[#7D5D4E] space-y-1">
+              <p>
+                {t('ban.signedInAs')}{' '}
+                <span className="font-extrabold text-[#5C4033]">{authUser?.email}</span>
+              </p>
+              <p>
+                {t('ban.contactAdmin')}{' '}
+                <span className="font-extrabold text-[#B93440]">{ADMIN_EMAIL}</span>
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="btn-pink px-6 py-3 text-sm w-full sm:w-auto justify-center"
+            >
+              <LogOut className="w-4 h-4" />
+              {t('ban.signOut')}
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="min-h-screen flex flex-col">
-      {/* Top Navbar */}
-      <header className="sticky top-0 z-40 bg-[#FFFDF5]/95 backdrop-blur-md border-b-2 border-[#EFE2D2]">
+    <div className="min-h-screen relative flex flex-col">
+      {/* Live 24-Hour Ghibli Nature Landscape, Sun/Moon, 4-Layer Meadow/Stream, SVG Butterflies/Blossoms & Zen Mode */}
+      <AmbientSkyCanvas zenMode={isZenMode} />
+      {/* Top-most Full-Screen Click-Burst Overlay (z-[9999] — fires everywhere on pointerdown!) */}
+      <ClickBurstOverlay />
+
+      {/* Top Navbar (hidden cleanly in Fullscreen Zen Mode) */}
+      {!isZenMode && (
+      <header className="sticky top-0 z-40 bg-[#FFFDF5]/90 backdrop-blur-md border-b-2 border-[#EFE2D2]">
+        {/* Compact Top Utility Bar: Live Clock + 4-Language Switcher + 3-Mode Smart Theme */}
+        <div className="border-b border-[#EFE2D2]/85 bg-[#FFF8E3]/75">
+          <div className="max-w-7xl mx-auto px-3 sm:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            {/* Real-time Clock & Time-of-Day Badge */}
+            <div
+              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/90 border border-[#EFE2D2] font-extrabold text-[#5C4033] shadow-sm"
+              title={
+                effectiveTheme === 'night'
+                  ? t('theme.activeNightHint')
+                  : t('theme.activeDayHint')
+              }
+            >
+              <span aria-hidden="true">{timeMeta.icon}</span>
+              <span className="font-mono tracking-tight text-xs">{liveClockStr}</span>
+              <span className="text-[#8C6D5D] font-bold hidden xs:inline">
+                · {t(`clock.${timeMeta.period}`)}
+              </span>
+            </div>
+
+            {/* Right Utility Controls: 2 Compact Dropdown Icon Buttons (Language & Theme) */}
+            <div ref={navDropdownRef} className="flex items-center gap-1.5 ml-auto relative">
+              {/* Button 1: Language Dropdown (🌐 VI / EN / ZH / FR) */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenNavMenu((prev) => (prev === 'lang' ? null : 'lang'))
+                  }
+                  aria-haspopup="menu"
+                  aria-expanded={openNavMenu === 'lang'}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-extrabold transition-all shadow-sm ${
+                    openNavMenu === 'lang'
+                      ? 'bg-[#FADADD] text-[#5C4033] border-[#E8B4BA]'
+                      : 'bg-white/90 hover:bg-white text-[#5C4033] border-[#EFE2D2]'
+                  }`}
+                  title={t(`langMenu.${lang}`)}
+                >
+                  <span aria-hidden="true">🌐</span>
+                  <span className="tracking-wide">{lang.toUpperCase()}</span>
+                  <ChevronDown
+                    className={`w-3 h-3 opacity-70 transition-transform ${
+                      openNavMenu === 'lang' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {openNavMenu === 'lang' && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float p-1.5 z-50 animate-pop-in"
+                  >
+                    {languages.map((item) => {
+                      const active = lang === item.code;
+                      return (
+                        <button
+                          key={item.code}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setLang(item.code);
+                            setOpenNavMenu(null);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-between gap-2 transition-colors ${
+                            active
+                              ? 'bg-[#FCE8EA] text-[#5C4033]'
+                              : 'text-[#7D5D4E] hover:bg-[#FFF8E3] hover:text-[#5C4033]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 truncate">
+                            <span className="text-sm leading-none">{item.flag}</span>
+                            <span className="truncate">{t(`langMenu.${item.code}`)}</span>
+                          </span>
+                          {active && <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Button 2: 2-Section Time-of-Day Theme Preset Dropdown */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenNavMenu((prev) => (prev === 'theme' ? null : 'theme'))
+                  }
+                  aria-haspopup="menu"
+                  aria-expanded={openNavMenu === 'theme'}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-extrabold transition-all shadow-sm ${
+                    openNavMenu === 'theme'
+                      ? 'bg-[#FADADD] text-[#5C4033] border-[#E8B4BA]'
+                      : 'bg-white/90 hover:bg-white text-[#5C4033] border-[#EFE2D2]'
+                  }`}
+                  title={
+                    themeMode === 'auto'
+                      ? t('theme.autoRealTime')
+                      : themeMode === 'dawn'
+                        ? t('theme.dawn')
+                        : themeMode === 'noon'
+                          ? t('theme.noon')
+                          : themeMode === 'sunset'
+                            ? t('theme.sunset')
+                            : themeMode === 'dusk'
+                              ? t('theme.dusk')
+                              : t('theme.deepNight')
+                  }
+                >
+                  <span aria-hidden="true" className="text-sm leading-none">
+                    {activeThemeIcon}
+                  </span>
+                  <ChevronDown
+                    className={`w-3 h-3 opacity-70 transition-transform ${
+                      openNavMenu === 'theme' ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+
+                {openNavMenu === 'theme' && (
+                  <div
+                    role="menu"
+                    className="absolute right-0 mt-1.5 w-60 rounded-2xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float p-1.5 z-50 animate-pop-in"
+                  >
+                    {/* Section 1: Real-time Automatic */}
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={themeMode === 'auto'}
+                      onClick={() => {
+                        setThemeMode('auto');
+                        setOpenNavMenu(null);
+                      }}
+                      className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-between gap-2 transition-colors ${
+                        themeMode === 'auto'
+                          ? 'bg-[#FCE8EA] text-[#5C4033]'
+                          : 'text-[#7D5D4E] hover:bg-[#FFF8E3] hover:text-[#5C4033]'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <span className="text-sm leading-none">🕒</span>
+                        <span className="truncate">{t('theme.autoRealTime')}</span>
+                      </span>
+                      {themeMode === 'auto' && (
+                        <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" />
+                      )}
+                    </button>
+
+                    <div className="my-1.5 border-t border-dashed border-[#EFE2D2]" />
+                    <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-[#9B7B6B]">
+                      {t('theme.fixedTimeSection')}
+                    </div>
+
+                    {/* Section 2: 5 Fixed Time-of-Day Presets */}
+                    {[
+                      { id: 'dawn', icon: '🌅', label: t('theme.dawn') },
+                      { id: 'noon', icon: '☀️', label: t('theme.noon') },
+                      { id: 'sunset', icon: '🌇', label: t('theme.sunset') },
+                      { id: 'dusk', icon: '🌆', label: t('theme.dusk') },
+                      { id: 'night', icon: '🌙', label: t('theme.deepNight') },
+                    ].map((opt) => {
+                      const active = themeMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => {
+                            setThemeMode(opt.id);
+                            setOpenNavMenu(null);
+                          }}
+                          className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-between gap-2 transition-colors ${
+                            active
+                              ? 'bg-[#FCE8EA] text-[#5C4033]'
+                              : 'text-[#7D5D4E] hover:bg-[#FFF8E3] hover:text-[#5C4033]'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-2 truncate">
+                            <span className="text-sm leading-none">{opt.icon}</span>
+                            <span className="truncate">{opt.label}</span>
+                          </span>
+                          {active && <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Button 3: Interactive Sound Effects Toggle (🔊 On / 🔇 Off) */}
+              <button
+                type="button"
+                data-sound-toggle="true"
+                onClick={handleToggleSoundEffects}
+                aria-pressed={soundEffectsEnabled}
+                aria-label={
+                  soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')
+                }
+                title={soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')}
+                className={`inline-flex items-center justify-center px-2.5 py-1 rounded-xl border text-xs font-extrabold transition-all shadow-sm ${
+                  soundEffectsEnabled
+                    ? 'bg-white/90 hover:bg-white text-[#5C4033] border-[#EFE2D2]'
+                    : 'bg-[#F5EDE4]/85 hover:bg-white text-[#9B7B6B] border-[#E5D4C0] opacity-80'
+                }`}
+              >
+                <span aria-hidden="true" className="text-sm leading-none">
+                  {soundEffectsEnabled ? '🔊' : '🔇'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div className="max-w-7xl mx-auto px-3 sm:px-4 h-16 flex items-center justify-between gap-2">
           {/* Brand Logo */}
           <button
@@ -665,13 +2087,13 @@ export default function App() {
                 Mavis<span className="text-[#D97A87]">Study</span>
               </span>
               <span className="text-[10px] font-extrabold text-[#9B7B6B] hidden sm:block">
-                Học tương tác siêu vui
+                {t('nav.tagline')}
               </span>
             </div>
           </button>
 
           {/* Desktop Navigation Tabs */}
-          <nav className="hidden lg:flex items-center gap-1.5 bg-[#FFF8E3] p-1.5 rounded-2xl border border-[#EFE2D2]">
+          <nav className="hidden lg:flex items-center gap-1 bg-[#FFF8E3] p-1.5 rounded-2xl border border-[#EFE2D2]">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = isNavItemActive(item.id);
@@ -680,15 +2102,19 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectNavItem(item.id)}
-                  className={`px-3.5 py-2 rounded-xl text-xs xl:text-sm font-extrabold transition-all flex items-center gap-1.5 ${
+                  className={`px-2 xl:px-3 py-2 rounded-xl text-xs xl:text-sm font-extrabold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                     isActive
-                      ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
-                      : item.highlight
-                        ? 'bg-[#FCE8EA] text-[#5C4033] hover:bg-[#FADADD]'
-                        : 'text-[#7D5D4E] hover:bg-white/80 hover:text-[#5C4033]'
+                      ? item.isAdminTab
+                        ? 'bg-[#D9A526] text-white shadow-sm'
+                        : 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                      : item.isAdminTab
+                        ? 'bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E] hover:bg-[#FFE9A8]'
+                        : item.highlight
+                          ? 'bg-[#FCE8EA] text-[#5C4033] hover:bg-[#FADADD]'
+                          : 'text-[#7D5D4E] hover:bg-white/80 hover:text-[#5C4033]'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  {Icon && <Icon className="w-4 h-4 shrink-0" />}
                   <span>{item.label}</span>
                   {item.badge !== null && item.badge !== undefined && (
                     <span
@@ -711,14 +2137,14 @@ export default function App() {
                 type="button"
                 onClick={handleExitStudentMode}
                 className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border-2 border-[#EFE2D2] bg-[#FFF8E3] hover:bg-[#FADADD]/60 text-xs font-extrabold text-[#5C4033] transition-colors"
-                title="Rời chế độ bài được chia sẻ để tạo bài tập của riêng bạn"
+                title={t('nav.createNew')}
               >
                 <PlusCircle className="w-3.5 h-3.5" />
-                Tạo đề mới
+                {t('nav.createNew')}
               </button>
             )}
             <div
-              title="Chuỗi ngày học liên tiếp (Daily Streak)"
+              title={t('nav.streakTitle')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF0F1] border border-[#FFD4D8] text-xs font-black text-[#C4454F]"
             >
               <Flame className="w-4 h-4 fill-[#FF8B94] text-[#E05A66]" />
@@ -726,7 +2152,7 @@ export default function App() {
             </div>
 
             <div
-              title="Tổng điểm sao kinh nghiệm (XP Stars)"
+              title={t('nav.xpTitle')}
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] text-xs font-black text-[#9C6F04]"
             >
               <Star className="w-4 h-4 fill-[#FFE28A] text-[#D9A526]" />
@@ -737,11 +2163,40 @@ export default function App() {
               type="button"
               onClick={() => setShowApiModal(true)}
               className="p-2 rounded-xl border-2 border-[#EFE2D2] bg-[#FFFDF5] hover:bg-[#FFF8E3] text-[#7D5D4E] hover:text-[#5C4033] transition-all active:translate-y-[1px]"
-              title="Cài đặt Model AI"
-              aria-label="Cài đặt Model AI"
+              title={t('nav.settingsTitle')}
+              aria-label={t('nav.settingsTitle')}
             >
               <SlidersHorizontal className="w-4 h-4" />
             </button>
+
+            {/* User Account / Login Button */}
+            {authUser ? (
+              <button
+                type="button"
+                onClick={() => setShowProfileModal(true)}
+                className="inline-flex items-center gap-2 pl-1 pr-2.5 sm:pr-3 py-1 rounded-full border-2 border-[#E8B4BA] bg-[#FCE8EA]/75 hover:bg-[#FADADD] text-[#5C4033] transition-all active:translate-y-[1px]"
+                title={t('nav.profileTitle')}
+              >
+                <UserAvatar
+                  photoURL={userProfile?.photoURL || authUser.photoURL}
+                  displayName={userProfile?.displayName || authUser.displayName || authUser.email}
+                  size="sm"
+                />
+                <span className="hidden sm:inline text-xs font-extrabold max-w-[110px] truncate">
+                  {userProfile?.displayName || authUser.displayName || authUser.email?.split('@')[0]}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setShowAuthModal(true)}
+                className="btn-pink px-3 py-1.5 text-xs shrink-0"
+                title={t('nav.loginTitle')}
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                <span>{t('nav.login')}</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -757,11 +2212,15 @@ export default function App() {
                 onClick={() => handleSelectNavItem(item.id)}
                 className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all ${
                   isActive
-                    ? 'bg-[#5C4033] text-[#FFFDF5]'
-                    : 'bg-[#FFF8E3] text-[#7D5D4E] border border-[#EFE2D2]'
+                    ? item.isAdminTab
+                      ? 'bg-[#D9A526] text-white'
+                      : 'bg-[#5C4033] text-[#FFFDF5]'
+                    : item.isAdminTab
+                      ? 'bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]'
+                      : 'bg-[#FFF8E3] text-[#7D5D4E] border border-[#EFE2D2]'
                 }`}
               >
-                <Icon className="w-3.5 h-3.5" />
+                {Icon && <Icon className="w-3.5 h-3.5" />}
                 <span>{item.label}</span>
                 {item.badge !== null && item.badge !== undefined && (
                   <span
@@ -777,9 +2236,11 @@ export default function App() {
           })}
         </div>
       </header>
+      )}
 
-      {/* Main Content (Global highlight-to-flashcard enabled across exercises, passages, explanations, roadmap & mistakes) */}
-      <main ref={mainContentRef} className="flex-1 pt-2">
+      {/* Main Content (hidden cleanly in Fullscreen Zen Mode so 100% of the living painting shines) */}
+      {!isZenMode && (
+      <main ref={mainContentRef} className="relative z-10 flex-1 pt-2">
         <HighlightTooltip
           containerRef={mainContentRef}
           apiKey={apiKey}
@@ -843,21 +2304,37 @@ export default function App() {
         )}
 
         {activeTab === 'roadmap' && !isStudentMode && (
-          <StudyRoadmap
-            apiKey={apiKey}
-            model={model}
-            isAiReady={isAiReady}
-            flashcards={flashcards}
-            flashcardDecks={flashcardDecks}
-            mistakes={mistakes}
-            onMarkMistakeMastered={handleMarkMistakeMastered}
-            onExerciseGraded={handleExerciseGraded}
-            onSaveFlashcard={handleAddFlashcard}
-            onSaveVocabBatch={handleSaveVocabBatch}
-            onOpenApiKeyModal={() => setShowApiModal(true)}
-            onActiveRoadmapDocChange={setActiveRoadmapDoc}
-            onNotify={notify}
-          />
+          hasProAccess ? (
+            <StudyRoadmap
+              authUserId={authUser?.uid || null}
+              syncVersion={roadmapSyncVersion}
+              apiKey={apiKey}
+              model={model}
+              isAiReady={isAiReady}
+              flashcards={flashcards}
+              flashcardDecks={flashcardDecks}
+              mistakes={mistakes}
+              onMarkMistakeMastered={handleMarkMistakeMastered}
+              onExerciseGraded={handleExerciseGraded}
+              onRoadmapCompletedToday={handleRoadmapCompletedToday}
+              onSaveFlashcard={handleAddFlashcard}
+              onSaveVocabBatch={handleSaveVocabBatch}
+              onOpenApiKeyModal={() => setShowApiModal(true)}
+              onActiveRoadmapDocChange={setActiveRoadmapDoc}
+              onNotify={notify}
+            />
+          ) : (
+            <ProFeatureGate
+              featureName="Học theo lộ trình sách PDF"
+              isSignedIn={Boolean(authUser)}
+              userEmail={authUser?.email || ''}
+              onOpenAuth={() => setShowAuthModal(true)}
+              onGoToFreeStudy={() => {
+                setLastQuickView('upload');
+                setActiveTab('upload');
+              }}
+            />
+          )
         )}
 
         {activeTab === 'library' && (
@@ -887,8 +2364,12 @@ export default function App() {
 
         {activeTab === 'flashcards' && (
           <FlashcardDeck
+            apiKey={apiKey}
+            model={model}
             flashcards={flashcards}
             flashcardDecks={flashcardDecks}
+            dailyVocabGoal={dailyVocabGoal}
+            onChangeDailyVocabGoal={handleChangeDailyVocabGoal}
             onAddFlashcard={handleAddFlashcard}
             onUpdateFlashcard={handleUpdateFlashcard}
             onDeleteFlashcard={handleDeleteFlashcard}
@@ -899,7 +2380,103 @@ export default function App() {
             onNotify={notify}
           />
         )}
+
+        {activeTab === 'selfstudy' && !isStudentMode && (
+          <SelfStudyHub
+            playlists={studyPlaylists}
+            currentCategory={musicCategory}
+            currentIndex={musicIndex}
+            currentTrack={currentMusicTrack}
+            isPlaying={musicPlaying}
+            isLoadingTrack={musicLoading}
+            volume={selfStudyState.volume}
+            isMuted={musicMuted}
+            repeatMode={selfStudyState.repeatMode}
+            onSelectTrack={handleSelectMusicTrack}
+            onTogglePlayPause={handleToggleMusicPlayPause}
+            onPrevTrack={() => handleStepMusicTrack(-1)}
+            onNextTrack={() => handleStepMusicTrack(1)}
+            onChangeVolume={handleChangeMusicVolume}
+            onToggleMute={handleToggleMusicMute}
+            onChangeRepeatMode={handleChangeRepeatMode}
+            onAddCustomTrack={handleAddCustomMusicTrack}
+            onRemoveCustomTrack={handleRemoveCustomMusicTrack}
+            pomodoroPhase={pomodoroPhase}
+            pomodoroSecondsLeft={pomodoroSecondsLeft}
+            pomodoroRunning={pomodoroRunning}
+            completedPomodorosToday={selfStudyState.completedPomodorosToday}
+            onSwitchPomodoroPhase={handleSwitchPomodoroPhase}
+            onTogglePomodoro={handleTogglePomodoro}
+            onResetPomodoro={handleResetPomodoro}
+            actualStudyMinutes={selfStudyState.actualStudyMinutes}
+            actualStudySeconds={selfStudyState.actualStudySeconds}
+            isStudyTrackerPaused={isStudyTrackerPaused}
+            isCloudSynced={isProfileCloudSynced}
+            apiKey={apiKey}
+            model={model}
+            studyLogs={studyLogs}
+            roadmapSyncVersion={roadmapSyncVersion}
+            onSaveStudyLog={handleSaveDailyStudyLog}
+            onApplyRescheduledRoadmap={handleApplyRescheduledRoadmap}
+            onEnterZenMode={handleEnterZenMode}
+            onNotify={notify}
+          />
+        )}
+
+        {activeTab === 'admin' && isAdmin && (
+          <AdminDashboard currentUser={authUser} onNotify={notify} />
+        )}
       </main>
+      )}
+
+      {/* Compact Frosted-Glass Floating Control Dock in Fullscreen Zen Mode */}
+      {isZenMode && (
+        <ZenWallpaperDock
+          currentTrack={currentMusicTrack}
+          isPlaying={musicPlaying}
+          isLoadingTrack={musicLoading}
+          pomodoroPhase={pomodoroPhase}
+          pomodoroSecondsLeft={pomodoroSecondsLeft}
+          pomodoroRunning={pomodoroRunning}
+          onTogglePlayPause={handleToggleMusicPlayPause}
+          onPrevTrack={() => handleStepMusicTrack(-1)}
+          onNextTrack={() => handleStepMusicTrack(1)}
+          onTogglePomodoro={handleTogglePomodoro}
+          onExitZenMode={handleExitZenMode}
+        />
+      )}
+
+      {/* Persistent Hidden YouTube IFrame Player Mount (never unmounts when switching tabs!) */}
+      <div
+        className="fixed -left-[9999px] bottom-0 w-[240px] h-[180px] opacity-0 pointer-events-none overflow-hidden"
+        aria-hidden="true"
+      >
+        <div ref={ytMountRef} />
+      </div>
+
+      {/* Compact Floating Mini Player when switching away from Self-Study tab */}
+      <SelfStudyMiniPlayer
+        visible={
+          !isZenMode &&
+          activeTab !== 'selfstudy' &&
+          !miniPlayerDismissed &&
+          (hasStartedMusic || musicPlaying || pomodoroRunning)
+        }
+        currentTrack={currentMusicTrack}
+        isPlaying={musicPlaying}
+        isMuted={musicMuted}
+        repeatMode={selfStudyState.repeatMode}
+        pomodoroRunning={pomodoroRunning}
+        pomodoroPhase={pomodoroPhase}
+        pomodoroSecondsLeft={pomodoroSecondsLeft}
+        onTogglePlayPause={handleToggleMusicPlayPause}
+        onPrevTrack={() => handleStepMusicTrack(-1)}
+        onNextTrack={() => handleStepMusicTrack(1)}
+        onToggleMute={handleToggleMusicMute}
+        onCycleRepeatMode={handleCycleRepeatMode}
+        onOpenSelfStudy={() => setActiveTab('selfstudy')}
+        onStopAndClose={handleStopAndCloseMiniPlayer}
+      />
 
       {/* Toast Notifications */}
       <div className="fixed bottom-5 left-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
@@ -934,20 +2511,22 @@ export default function App() {
         ))}
       </div>
 
-      {/* Draggable Floating Assistant ("Trợ lý Mavis") */}
-      <FloatingAssistant
-        apiKey={apiKey}
-        isAiReady={isAiReady}
-        model={model}
-        activeDocument={
-          activeTab === 'study'
-            ? activeDocument
-            : activeTab === 'roadmap'
-              ? activeRoadmapDoc
-              : null
-        }
-        onOpenApiKeyModal={() => setShowApiModal(true)}
-      />
+      {/* Draggable Floating Assistant ("Trợ lý Mavis" — hidden cleanly in Zen Mode) */}
+      {!isUserBanned && !isZenMode && (
+        <FloatingAssistant
+          apiKey={apiKey}
+          isAiReady={isAiReady}
+          model={model}
+          activeDocument={
+            activeTab === 'study'
+              ? activeDocument
+              : activeTab === 'roadmap'
+                ? activeRoadmapDoc
+                : null
+          }
+          onOpenApiKeyModal={() => setShowApiModal(true)}
+        />
+      )}
 
       {/* Gemini API Key Settings Modal */}
       <ApiKeyModal
@@ -957,6 +2536,49 @@ export default function App() {
         serverKeyConfigured={serverKeyConfigured}
         onSave={handleSaveApiSettings}
         onClose={() => setShowApiModal(false)}
+      />
+
+      {/* Firebase Auth Modal (Google, Email/Password, Guest Mode) */}
+      <AuthModal
+        isOpen={showAuthModal}
+        onClose={() => setShowAuthModal(false)}
+        onAuthSuccess={(signedInUser, via) => {
+          const label =
+            signedInUser?.displayName || signedInUser?.email?.split('@')[0] || 'Mavis';
+          notify(
+            via === 'register'
+              ? t('toasts.welcomeNew', { name: label })
+              : t('toasts.welcomeBack', { name: label }),
+            'success'
+          );
+        }}
+        onContinueGuest={() => {
+          notify(t('toasts.guestMode'), 'info');
+        }}
+      />
+
+      {/* User Profile Modal (Avatar, Display Name, Study Goal, Daily Vocab Goal, Strict Focus Mode, Stats & Sign Out) */}
+      <UserProfileModal
+        isOpen={showProfileModal}
+        user={authUser}
+        profile={userProfile}
+        dailyVocabGoal={dailyVocabGoal}
+        stats={stats}
+        flashcardCount={flashcards.length}
+        completedRoadmapsCount={completedRoadmapsCount}
+        isCloudSynced={isProfileCloudSynced}
+        hasProAccess={hasProAccess}
+        focusStatus={focusStatus}
+        focusUid={focusUid}
+        onOpenAuth={() => {
+          setShowProfileModal(false);
+          setShowAuthModal(true);
+        }}
+        onToggleManualDailyGoal={handleToggleManualDailyGoal}
+        onSaveProfile={handleSaveUserProfile}
+        onSignOut={handleSignOut}
+        onClose={() => setShowProfileModal(false)}
+        onNotify={notify}
       />
     </div>
   );

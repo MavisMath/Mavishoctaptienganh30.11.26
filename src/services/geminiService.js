@@ -137,7 +137,13 @@ const WORKSHEET_SCHEMA = {
     subject: {
       type: SCHEMA_TYPE.STRING,
       description:
-        'Subject name in Vietnamese (e.g., Tiếng Anh, Toán học, Tiếng Trung, Ngữ văn, Khoa học, Tổng hợp)',
+        'Subject name in Vietnamese (e.g., Tiếng Anh, Tiếng Anh IELTS, Tiếng Trung HSK, Tiếng Pháp DELF, Tiếng Pháp thương mại, Toán học, Tổng hợp)',
+    },
+    detected_language: {
+      type: SCHEMA_TYPE.STRING,
+      enum: ['en', 'zh', 'fr'],
+      description:
+        'Primary foreign language detected in the document: "en" (English / IELTS / THPT), "zh" (Chinese / HSK), or "fr" (French / DELF / DALF / business French). Default "en" if non-language subject.',
     },
     reading_passage_text: {
       type: SCHEMA_TYPE.STRING,
@@ -156,20 +162,45 @@ const WORKSHEET_SCHEMA = {
       items: {
         type: SCHEMA_TYPE.OBJECT,
         properties: {
-          term: { type: SCHEMA_TYPE.STRING },
+          term: {
+            type: SCHEMA_TYPE.STRING,
+            description:
+              'Vocabulary word/phrase (for French nouns include gender article le/la/l\'/un/une; for Chinese use clean Hanzi)',
+          },
+          lang: {
+            type: SCHEMA_TYPE.STRING,
+            enum: ['en', 'zh', 'fr'],
+            description: 'Language code of the vocabulary term: en, zh, or fr',
+          },
           phonetic: {
             type: SCHEMA_TYPE.STRING,
-            description: 'IPA pronunciation (English) or Pinyin with tone marks (Chinese)',
+            description:
+              'Accurate IPA pronunciation for English (e.g., /ˈkɒn.sɪ.kwəns/) or French (e.g., /bɔ̃.ʒuʁ/), or Pinyin with tone marks for Chinese (e.g., nǐ hǎo)',
+          },
+          sino_vietnamese: {
+            type: SCHEMA_TYPE.STRING,
+            description:
+              'Sino-Vietnamese reading (Âm Hán Việt) ONLY for Chinese words (e.g., "Nỗ lực"), empty string "" for English and French',
           },
           part_of_speech: {
             type: SCHEMA_TYPE.STRING,
-            description: 'Part of speech in Vietnamese (e.g., Động từ (v), Tính từ (adj), Cụm từ)',
+            description:
+              'Part of speech in Vietnamese (e.g., Động từ (v), Tính từ (adj), Danh từ giống đực (n.m), Danh từ giống cái (n.f))',
           },
           meaning_vi: { type: SCHEMA_TYPE.STRING, description: 'Natural Vietnamese meaning in context' },
           example_sentence: { type: SCHEMA_TYPE.STRING, description: 'Short natural example or quote from the passage' },
           example_vi: { type: SCHEMA_TYPE.STRING, description: 'Vietnamese translation of the example' },
         },
-        required: ['term', 'phonetic', 'part_of_speech', 'meaning_vi', 'example_sentence', 'example_vi'],
+        required: [
+          'term',
+          'lang',
+          'phonetic',
+          'sino_vietnamese',
+          'part_of_speech',
+          'meaning_vi',
+          'example_sentence',
+          'example_vi',
+        ],
       },
     },
     sections: {
@@ -262,7 +293,15 @@ const WORKSHEET_SCHEMA = {
       },
     },
   },
-  required: ['title', 'subject', 'reading_passage_text', 'word_bank', 'key_vocabulary', 'sections'],
+  required: [
+    'title',
+    'subject',
+    'detected_language',
+    'reading_passage_text',
+    'word_bank',
+    'key_vocabulary',
+    'sections',
+  ],
 };
 
 function buildFallbackHints(item) {
@@ -400,22 +439,45 @@ export function normalizeWorksheet(raw) {
     }
   }
 
+  const inferredDocLang = (() => {
+    const rawLang = String(raw?.detected_language || '').trim().toLowerCase();
+    if (['en', 'zh', 'fr'].includes(rawLang)) return rawLang;
+    const probe = `${raw?.subject || ''} ${raw?.title || ''} ${raw?.reading_passage_text || ''}`;
+    if (/[\u4e00-\u9fff]|hsk|tiếng trung|hán ngữ/i.test(probe)) return 'zh';
+    if (/delf|dalf|tiếng pháp|français|\b(?:bonjour|entreprise|négociation|compréhension)\b/i.test(probe)) {
+      return 'fr';
+    }
+    return 'en';
+  })();
+
   const rawKeyVocab = Array.isArray(raw?.key_vocabulary) ? raw.key_vocabulary : [];
   const keyVocabulary = rawKeyVocab
-    .map((v) => ({
-      term: String(v?.term || '').trim(),
-      phonetic: String(v?.phonetic || '').trim(),
-      part_of_speech: String(v?.part_of_speech || '').trim(),
-      meaning_vi: String(v?.meaning_vi || '').trim(),
-      example_sentence: String(v?.example_sentence || '').trim(),
-      example_vi: String(v?.example_vi || '').trim(),
-    }))
+    .map((v) => {
+      const term = String(v?.term || '').trim();
+      const rawVLang = String(v?.lang || '').trim().toLowerCase();
+      const vLang = ['en', 'zh', 'fr'].includes(rawVLang)
+        ? rawVLang
+        : /[\u4e00-\u9fff]/.test(term)
+          ? 'zh'
+          : inferredDocLang;
+      return {
+        term,
+        lang: vLang,
+        phonetic: String(v?.phonetic || '').trim(),
+        sino_vietnamese: vLang === 'zh' ? String(v?.sino_vietnamese || v?.sinoVietnamese || '').trim() : '',
+        part_of_speech: String(v?.part_of_speech || '').trim(),
+        meaning_vi: String(v?.meaning_vi || '').trim(),
+        example_sentence: String(v?.example_sentence || '').trim(),
+        example_vi: String(v?.example_vi || '').trim(),
+      };
+    })
     .filter((v) => v.term && v.meaning_vi)
     .slice(0, 10);
 
   return {
     title: String(raw?.title || 'Bài học tương tác mới').trim(),
     subject: String(raw?.subject || 'Tổng hợp').trim(),
+    detected_language: inferredDocLang,
     reading_passage_text: String(raw?.reading_passage_text || '').trim(),
     word_bank: mergedWordBank,
     key_vocabulary: keyVocabulary,
@@ -443,8 +505,22 @@ export async function parseDocumentToWorksheet({
   answerKeyText = '',
   ragContext = null,
 }) {
-  const systemPrompt = `Bạn là Mavis — chuyên gia chuyển đổi tài liệu học tập thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
+  const systemPrompt = `Bạn là Mavis — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
 NHIỆM VỤ:
+0. TỰ ĐỘNG NHẬN DIỆN NGÔN NGỮ TÀI LIỆU ("detected_language": "en" | "zh" | "fr") & XỬ LÝ CHUYÊN SÂU THEO TỪNG NGÔN NGỮ:
+   - Nếu là TIẾNG PHÁP ("fr" — DELF/DALF, giáo trình ngữ pháp, tiếng Pháp thương mại):
+     * Đặt detected_language = "fr", subject rõ ràng (VD: "Tiếng Pháp DELF", "Tiếng Pháp thương mại", "Ngữ pháp Tiếng Pháp").
+     * Trong analysis & explanation_vi: BẮT BUỘC giải thích ngữ pháp chia động từ theo thì/thức (Présent, Passé composé, Imparfait, Futur, Subjonctif...), hợp giống đực-cái (masculin/féminin) & số ít-nhiều, cách dùng mạo từ (le/la/les/un/une/du/de la) thật rõ ràng bằng tiếng Việt, KÈM PHIÊN ÂM IPA trong dấu /.../ cho các từ khóa và đáp án quan trọng (VD: "l'entreprise /lɑ̃.tʁə.pʁiz/").
+     * Trong key_vocabulary: gắn lang = "fr", danh từ kèm mạo từ giống (le / la / l' / un / une), phonetic là IPA Tiếng Pháp chuẩn, sino_vietnamese = "".
+     * Trong passage_translation_vi: bôi đậm đáp án theo mẫu **nghĩa tiếng Việt** (từ Tiếng Pháp).
+   - Nếu là TIẾNG TRUNG ("zh" — HSK, giáo trình Hán ngữ):
+     * Đặt detected_language = "zh", subject rõ ràng (VD: "Tiếng Trung HSK", "Tiếng Trung").
+     * Trong analysis & explanation_vi: BẮT BUỘC tự động bổ sung Pinyin có dấu thanh ngay bên cạnh chữ Hán theo mẫu "努力 (nǔ lì)" cho đáp án và tất cả từ khóa quan trọng để người học dễ đọc mặt chữ!
+     * Trong key_vocabulary: gắn lang = "zh", term là chữ Hán chuẩn, phonetic là Pinyin có dấu thanh chuẩn (VD: "nǐ hǎo"), sino_vietnamese là Âm Hán Việt (VD: "Nỗ lực").
+     * Trong passage_translation_vi: bôi đậm đáp án theo mẫu **nghĩa tiếng Việt** (chữ Hán - pinyin).
+   - Nếu là TIẾNG ANH ("en" — IELTS, TOEIC, THPT):
+     * Đặt detected_language = "en", giữ nguyên chuẩn giải thích chi tiết: phân tích dấu hiệu ngữ cảnh, từ nối tương phản/nhân quả, từ loại/thì, chỉ rõ bẫy đáp án và trích dẫn câu/từ đồng nghĩa từ bài đọc gốc.
+     * Trong key_vocabulary: gắn lang = "en", phonetic là IPA chuẩn (VD: "/ˈkɒn.sɪ.kwəns/"), sino_vietnamese = "".
 1. Quét toàn bộ hình ảnh / nội dung bài tập người dùng cung cấp và trích xuất ĐẦY ĐỦ cấu trúc bài tập gốc (đoạn văn, đánh số câu, thứ tự phần, từ gợi ý trong ngoặc nếu có).
 2. Phân loại từng phần vào đúng 1 trong 4 dạng exercise_type:
    - "fill_in_blanks": điền từ vào đoạn văn hoặc điền vào chỗ trống trong danh sách câu. BẮT BUỘC đặt toàn bộ đoạn văn / danh sách câu vào trường "passage_or_content" và thay chính xác từng vị trí chỗ trống bằng thẻ {{blank_1}}, {{blank_2}}, {{blank_3}}... (khớp tuyệt đối 100% với item_id của từng mục trong mảng items!). Giữ nguyên từ gợi ý trong ngoặc bên cạnh chỗ trống nếu đề gốc có.
@@ -455,18 +531,18 @@ NHIỆM VỤ:
    - Nếu trong NGỮ CẢNH RAG TOÀN FILE (PDF/Word) hoặc tài liệu ĐÁP ÁN ĐÍNH KÈM có phần Answer Key / Đáp án gốc, BẮT BUỘC đối chiếu và lấy chính xác 100% đáp án từ đó, TUYỆT ĐỐI không tự đoán sai lệch so với đáp án gốc!
    - Nếu trong RAG có đoạn văn bài đọc gốc (Reading Passage), hãy đối chiếu chính xác từ khóa/từ đồng nghĩa trong đoạn văn đó.
 4. ĐỊNH DẠNG GIẢI THÍCH CHUYÊN SÂU CHO TỪNG CÂU (items):
-   - hints[0]: Gợi ý nấc 1 — chỉ ra từ loại, thì, từ nối hoặc quy tắc tư duy (KHÔNG lộ đáp án).
-   - hints[1]: Gợi ý nấc 2 — tiết lộ chữ cái đầu tiên + nghĩa tiếng Việt thân thiện.
-   - context_en: Viết lại CÂU HOÀN CHỈNH sau khi đã điền đáp án đúng, dùng dấu **...** để in đậm đúng từ/cụm từ đáp án (VD: "The project seemed impossible, yet the team **achieved** remarkable results.").
+   - hints[0]: Gợi ý nấc 1 — chỉ ra từ loại, thì, giống đực/cái (nếu là Tiếng Pháp), bộ thủ/ngữ cảnh (nếu là Tiếng Trung), hoặc từ nối/quy tắc tư duy (KHÔNG lộ đáp án).
+   - hints[1]: Gợi ý nấc 2 — tiết lộ chữ cái đầu (hoặc âm đầu Pinyin) + nghĩa tiếng Việt thân thiện.
+   - context_en: Viết lại CÂU HOÀN CHỈNH sau khi đã điền đáp án đúng, dùng dấu **...** để in đậm đúng từ/cụm từ đáp án.
    - context_vi: Dịch nghĩa tiếng Việt tự nhiên, mượt mà của câu context_en đó.
-   - analysis: Phân tích chi tiết tư duy làm bài bằng tiếng Việt gần gũi — BẮT BUỘC chỉ rõ dấu hiệu ngữ cảnh hoặc từ nối tương phản/nhân quả (như 'yet', 'however', 'although', 'because'...), xác định loại từ/thì cần điền, và trích dẫn trực tiếp câu hoặc cặp từ đồng nghĩa tương ứng trong bài đọc gốc/PDF (nếu có).
-   - explanation_vi: Tóm gọn ngắn 1–2 câu để dùng cho Sổ tay lỗi sai.
+   - analysis: Phân tích chi tiết tư duy làm bài bằng tiếng Việt gần gũi theo đúng chuẩn ngôn ngữ ở mục 0 (Tiếng Pháp có phân tích chia thì/giống đực-cái + IPA; Tiếng Trung có Pinyin bên cạnh chữ Hán; Tiếng Anh chỉ rõ từ nối & bẫy đáp án) và trích dẫn trực tiếp câu/từ đồng nghĩa trong bài đọc gốc/PDF (nếu có).
+   - explanation_vi: Tóm gọn ngắn 1–2 câu chuẩn theo ngôn ngữ đó để dùng cho Sổ tay lỗi sai.
 5. BẢN DỊCH TOÀN BỘ ĐOẠN VĂN (passage_translation_vi):
-   - Nếu section có đoạn văn/danh sách câu trong passage_or_content, BẮT BUỘC cung cấp bản dịch tiếng Việt hoàn chỉnh vào "passage_translation_vi", trong đó bôi đậm các từ vựng đáp án kèm từ gốc tiếng Anh trong ngoặc theo mẫu: **nghĩa tiếng Việt** (English word).
+   - Nếu section có đoạn văn/danh sách câu trong passage_or_content, BẮT BUỘC cung cấp bản dịch tiếng Việt hoàn chỉnh vào "passage_translation_vi", trong đó bôi đậm các từ vựng đáp án kèm từ gốc trong ngoặc theo mẫu: **nghĩa tiếng Việt** (từ gốc; nếu Tiếng Trung kèm Pinyin).
 6. BÓC TÁCH BÀI ĐỌC GỐC, HỘP TỪ VỰNG CHO SẴN (WORD BANK) & TỪ VỰNG TRỌNG TÂM:
    - word_bank: Nếu tài liệu có khung "List of Words", "Word Bank", bảng/hộp danh sách từ cho sẵn để chọn điền vào chỗ trống, BẮT BUỘC trích xuất ĐẦY ĐỦ từng từ/cụm từ trong khung đó vào mảng "word_bank" (cả ở cấp worksheet lẫn cấp section tương ứng, giữ nguyên cả từ nhiễu không dùng đến!). Nếu bài không có hộp từ cho sẵn thì trả mảng rỗng [].
-   - reading_passage_text: Trích xuất NGUYÊN VĂN toàn bộ bài đọc (Reading Passage) dạng chữ sạch đẹp từ ảnh/PDF/ngữ cảnh RAG (nếu bài có bài đọc hoặc đoạn văn dài), GIỮ NGUYÊN tiêu đề, ký hiệu đoạn (A, B, C...) và xuống dòng rõ ràng giữa các đoạn (\\n\\n). Nếu tài liệu là bài Reading có bài đọc ở trang lân cận trong ngữ cảnh RAG, hãy trích xuất trọn vẹn bài đọc đó vào reading_passage_text!
-   - key_vocabulary: Chọn lọc 5–8 từ vựng / cụm từ học thuật hoặc quan trọng nhất trong bài đọc/bài tập kèm phiên âm chuẩn (IPA hoặc Pinyin), loại từ, nghĩa tiếng Việt sát ngữ cảnh và 1 câu ví dụ kèm dịch tiếng Việt.
+   - reading_passage_text: Trích xuất NGUYÊN VĂN toàn bộ bài đọc (Reading Passage / Texte / 阅读) dạng chữ sạch đẹp từ ảnh/PDF/ngữ cảnh RAG (nếu bài có bài đọc hoặc đoạn văn dài), GIỮ NGUYÊN tiêu đề, ký hiệu đoạn (A, B, C...) và xuống dòng rõ ràng giữa các đoạn (\\n\\n).
+   - key_vocabulary: Chọn lọc 5–8 từ vựng / cụm từ quan trọng nhất trong bài đọc/bài tập kèm lang ("en" | "zh" | "fr"), phiên âm chuẩn (IPA cho Anh/Pháp, Pinyin có dấu thanh cho Trung), sino_vietnamese (âm Hán Việt cho Trung), loại từ, nghĩa tiếng Việt sát ngữ cảnh và 1 câu ví dụ kèm dịch tiếng Việt.
 7. Bảo toàn đầy đủ số lượng câu trong tài liệu, không bỏ sót câu nào.`;
 
   const parts = [
@@ -621,6 +697,7 @@ export async function verifyAndExplainWithRag({
   const compactWorksheet = {
     title: worksheet.title,
     subject: worksheet.subject,
+    detected_language: worksheet.detected_language || 'en',
     sections: (worksheet.sections || []).map((s) => ({
       section_id: s.section_id,
       instruction: s.instruction,
@@ -637,15 +714,18 @@ export async function verifyAndExplainWithRag({
 
   const parts = [
     {
-      text: `Bạn là hệ thống đối chiếu RAG và giải thích chuyên sâu của MavisStudy.
+      text: `Bạn là hệ thống đối chiếu RAG và giải thích chuyên sâu đa ngôn ngữ (Tiếng Anh / Tiếng Trung / Tiếng Pháp) của MavisStudy.
 NHIỆM VỤ KHI CHẤM ĐIỂM:
 1. Đối chiếu TỪNG CÂU HỎI trong bài tập dưới đây với ĐOẠN VĂN GỐC và PHẦN ĐÁP ÁN (Answer Key) trích xuất từ tài liệu PDF/Word (nếu có).
 2. Nếu tài liệu gốc có Answer Key, BẮT BUỘC sửa lại correct_answer khớp tuyệt đối 100% với Answer Key (không tự đoán khác đáp án sách!).
-3. Với mỗi câu hỏi (item_id), tạo đầy đủ 3 trường giải thích chuyên sâu:
+3. Với mỗi câu hỏi (item_id), tạo đầy đủ 3 trường giải thích chuyên sâu phù hợp ngôn ngữ tài liệu:
    - context_en: Câu hoàn chỉnh sau khi đã điền đáp án đúng, dùng **...** để in đậm từ/cụm từ điền.
    - context_vi: Dịch nghĩa tiếng Việt tự nhiên của câu đó.
-   - analysis: Phân tích chi tiết tư duy làm bài (chỉ rõ các từ nối tương phản như 'yet', 'however', 'although'..., loại từ cần điền, và trích dẫn chính xác câu/từ đồng nghĩa tương ứng trong bài đọc gốc của tài liệu nếu có).
-4. Với mỗi section có đoạn văn (passage_or_content), cung cấp "passage_translation_vi": bản dịch tiếng Việt hoàn chỉnh của cả đoạn văn, bôi đậm các từ vựng đáp án kèm từ gốc tiếng Anh trong ngoặc theo dạng **nghĩa tiếng Việt** (English word).
+   - analysis: Phân tích chi tiết tư duy làm bài bằng tiếng Việt:
+     * Nếu là Tiếng Pháp (DELF/DALF/ngữ pháp/thương mại): giải thích rõ quy tắc chia thì/thức, giống đực-cái, mạo từ kèm phiên âm IPA (/.../) cho từ khóa quan trọng.
+     * Nếu là Tiếng Trung (HSK): tự động bổ sung Pinyin có dấu thanh ngay bên cạnh chữ Hán (VD: "努力 (nǔ lì)") cho đáp án và từ khóa quan trọng để người học dễ đọc mặt chữ.
+     * Nếu là Tiếng Anh (IELTS/THPT): chỉ rõ từ nối tương phản/nhân quả, từ loại, bẫy đáp án và trích dẫn câu/từ đồng nghĩa trong bài đọc gốc của tài liệu nếu có.
+4. Với mỗi section có đoạn văn (passage_or_content), cung cấp "passage_translation_vi": bản dịch tiếng Việt hoàn chỉnh của cả đoạn văn, bôi đậm các từ vựng đáp án kèm từ gốc trong ngoặc theo dạng **nghĩa tiếng Việt** (từ gốc; nếu Tiếng Trung kèm Pinyin).
 
 --- ĐỀ BÀI TẬP HIỆN TẠI ---
 ${JSON.stringify(compactWorksheet)}`,
@@ -802,16 +882,25 @@ export async function explainHighlightWithAI({
   const schema = {
     type: SCHEMA_TYPE.OBJECT,
     properties: {
-      term: { type: SCHEMA_TYPE.STRING, description: 'Clean vocabulary word or phrase' },
+      term: { type: SCHEMA_TYPE.STRING, description: 'Clean vocabulary word or phrase (include French gender article le/la/un/une if it is a French noun)' },
+      lang: {
+        type: SCHEMA_TYPE.STRING,
+        enum: ['en', 'zh', 'fr'],
+        description: 'Language code of the vocabulary term: en (English), zh (Chinese), or fr (French)',
+      },
       phonetic: {
         type: SCHEMA_TYPE.STRING,
         description:
-          'Accurate IPA phonetic transcription for English (e.g., "/ˈventʃər/") or Pinyin with tones for Chinese (e.g., "nǔ lì"). Empty string only if not a language term.',
+          'Accurate IPA phonetic transcription for English (e.g., "/ˈkɒn.sɪ.kwəns/") or French (e.g., "/bɔ̃.ʒuʁ/"), or Pinyin with tone marks for Chinese (e.g., "nǐ hǎo").',
+      },
+      sino_vietnamese: {
+        type: SCHEMA_TYPE.STRING,
+        description: 'Sino-Vietnamese reading (Âm Hán Việt) ONLY for Chinese words (e.g., "Nỗ lực"), empty string for English or French.',
       },
       part_of_speech: {
         type: SCHEMA_TYPE.STRING,
         description:
-          'Part of speech in Vietnamese + abbreviation (e.g., "Động từ (v)", "Danh từ (n)", "Tính từ (adj)", "Trạng từ (adv)", "Cụm từ (phrase)")',
+          'Part of speech in Vietnamese + abbreviation (e.g., "Động từ (v)", "Danh từ (n)", "Danh từ giống cái (n.f)", "Tính từ (adj)")',
       },
       meaning_vi: {
         type: SCHEMA_TYPE.STRING,
@@ -824,13 +913,15 @@ export async function explainHighlightWithAI({
       example_sentence: {
         type: SCHEMA_TYPE.STRING,
         description:
-          'Original context sentence containing the word (cleaned neatly) if provided, or a natural example sentence',
+          'Original context sentence containing the word (cleaned neatly) if provided, or a natural example sentence in the target language',
       },
       example_vi: { type: SCHEMA_TYPE.STRING, description: 'Vietnamese translation of example_sentence' },
     },
     required: [
       'term',
+      'lang',
       'phonetic',
+      'sino_vietnamese',
       'part_of_speech',
       'meaning_vi',
       'explanation_vi',
@@ -842,13 +933,16 @@ export async function explainHighlightWithAI({
   const prompt = `Người học vừa bôi đen từ / cụm từ: "${selectedText}"
 Ngữ cảnh câu đang đọc trong bài "${worksheetTitle}": "${contextText.slice(0, 600)}"
 
-Hãy trả về JSON đầy đủ cho Thẻ ghi nhớ (Flashcard):
-1. phonetic: Phiên âm IPA chuẩn (nếu là tiếng Anh) hoặc Pinyin có dấu thanh (nếu là tiếng Trung).
-2. part_of_speech: Loại từ chính xác trong ngữ cảnh câu này (VD: "Động từ (v)", "Danh từ (n)", "Tính từ (adj)", "Cụm động từ (phr. v)").
-3. meaning_vi: Nghĩa tiếng Việt sát nhất với ngữ cảnh câu đang đọc (ngắn gọn, rõ ràng).
-4. explanation_vi: 1–2 câu giải thích cách dùng bằng tiếng Việt đời thường, dễ nhớ.
-5. example_sentence: Giữ lại câu ví dụ gốc đang đọc (chỉnh gọn sạch nếu bị dính ký hiệu ô trống) để người học nhớ đúng ngữ cảnh gốc.
-6. example_vi: Dịch tiếng Việt mượt mà của câu ví dụ gốc đó.`;
+Hãy trả về JSON đầy đủ cho Thẻ ghi nhớ (Flashcard) hỗ trợ 3 ngôn ngữ Anh / Trung / Pháp:
+1. lang: Nhận diện đúng mã ngôn ngữ: "en" (Tiếng Anh), "zh" (Tiếng Trung), hoặc "fr" (Tiếng Pháp).
+2. term: Từ chuẩn (nếu là danh từ Tiếng Pháp, thêm mạo từ giống le/la/l'/un/une; nếu là Tiếng Trung giữ nguyên chữ Hán).
+3. phonetic: Phiên âm IPA chuẩn (Tiếng Anh / Tiếng Pháp, VD: "/ˈkɒn.sɪ.kwəns/", "/bɔ̃.ʒuʁ/") hoặc Pinyin có dấu thanh (Tiếng Trung, VD: "nǐ hǎo").
+4. sino_vietnamese: Âm Hán Việt (chỉ điền nếu là Tiếng Trung, VD: "Nỗ lực"; để chuỗi rỗng "" nếu là Tiếng Anh hoặc Tiếng Pháp).
+5. part_of_speech: Loại từ chính xác trong ngữ cảnh câu này (VD: "Động từ (v)", "Danh từ giống đực (n.m)", "Tính từ (adj)").
+6. meaning_vi: Nghĩa tiếng Việt sát nhất với ngữ cảnh câu đang đọc (ngắn gọn, rõ ràng).
+7. explanation_vi: 1–2 câu giải thích cách dùng bằng tiếng Việt đời thường, dễ nhớ.
+8. example_sentence: Giữ lại câu ví dụ gốc đang đọc (chỉnh gọn sạch nếu bị dính ký hiệu ô trống) để người học nhớ đúng ngữ cảnh gốc.
+9. example_vi: Dịch tiếng Việt mượt mà của câu ví dụ gốc đó.`;
 
   const response = await callGeminiProxy({
     apiKey,
@@ -861,6 +955,144 @@ Hãy trả về JSON đầy đủ cho Thẻ ghi nhớ (Flashcard):
     },
   });
   return parseJsonSafely(response.text);
+}
+
+/**
+ * AI Auto-fill for "+ Thêm từ mới" modal in Flashcards across 3 languages:
+ * - 'en' (English): IPA (/ˈkɒn.sɪ.kwəns/), part of speech, Vietnamese meaning, natural example.
+ * - 'zh' (Chinese): Hanzi, Pinyin with tone marks (nǐ hǎo), Sino-Vietnamese (âm Hán Việt), Vietnamese meaning, example.
+ * - 'fr' (French): Base word with gender/article (le / la / un / une / l'), French IPA (/bɔ̃.ʒuʁ/), Vietnamese meaning, example.
+ */
+export async function autofillVocabularyWithAI({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  term,
+  lang = 'en',
+}) {
+  const cleanTerm = String(term || '').trim();
+  if (!cleanTerm) {
+    throw new Error('Bạn hãy nhập từ vựng cần tra trước khi bấm AI tự động điền nhé!');
+  }
+
+  const targetLang = ['en', 'zh', 'fr'].includes(lang) ? lang : 'en';
+
+  const schema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      term: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          'Standardized vocabulary term: English word/phrase, Chinese Simplified Hanzi, or French word with gender/article (le/la/l\'/un/une) for nouns.',
+      },
+      lang: {
+        type: SCHEMA_TYPE.STRING,
+        enum: ['en', 'zh', 'fr'],
+      },
+      phonetic: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          'Accurate IPA for English (e.g., "/ˈkɒn.sɪ.kwəns/"), Pinyin with tone marks for Chinese (e.g., "nǐ hǎo"), or French IPA (e.g., "/bɔ̃.ʒuʁ/").',
+      },
+      sino_vietnamese: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          'Sino-Vietnamese reading (Âm Hán Việt) for Chinese words (e.g., "Nỗ lực", "Kinh nghiệm"). Empty string "" for English and French.',
+      },
+      part_of_speech: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          'Vietnamese part of speech with abbreviation (e.g., "Danh từ (n)", "Động từ (v)", "Danh từ giống đực (n.m)", "Danh từ giống cái (n.f)").',
+      },
+      meaning_vi: {
+        type: SCHEMA_TYPE.STRING,
+        description: 'Clear, natural Vietnamese meaning',
+      },
+      explanation_vi: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          '1-2 friendly Vietnamese sentences explaining nuance, usage, or a quick memory tip (for Chinese, explain Hanzi components/Sino-Vietnamese link; for French, note gender/liaison if helpful).',
+      },
+      example_sentence: {
+        type: SCHEMA_TYPE.STRING,
+        description: '1 short natural example sentence in the selected language containing the word',
+      },
+      example_vi: {
+        type: SCHEMA_TYPE.STRING,
+        description: 'Natural Vietnamese translation of example_sentence',
+      },
+    },
+    required: [
+      'term',
+      'lang',
+      'phonetic',
+      'sino_vietnamese',
+      'part_of_speech',
+      'meaning_vi',
+      'explanation_vi',
+      'example_sentence',
+      'example_vi',
+    ],
+  };
+
+  const langRuleMap = {
+    en: `NGÔN NGỮ ĐƯỢC CHỌN: TIẾNG ANH ("en")
+- term: Giữ đúng từ/cụm từ Tiếng Anh chuẩn chỉnh.
+- phonetic: Phiên âm IPA chuẩn có dấu gạch chéo (VD: "/ˈkɒn.sɪ.kwəns/").
+- sino_vietnamese: Trả chuỗi rỗng "".
+- part_of_speech: Loại từ bằng tiếng Việt kèm ký hiệu (VD: "Danh từ (n)", "Động từ (v)", "Tính từ (adj)", "Trạng từ (adv)").
+- meaning_vi: Nghĩa tiếng Việt tự nhiên, thông dụng nhất.
+- explanation_vi: 1–2 câu mẹo ghi nhớ hoặc sắc thái dùng từ trong IELTS/giao tiếp.
+- example_sentence: 1 câu ví dụ Tiếng Anh ngắn gọn, tự nhiên chứa từ này.`,
+
+    zh: `NGÔN NGỮ ĐƯỢC CHỌN: TIẾNG TRUNG ("zh")
+- term: Chữ Hán Giản thể chuẩn xác (nếu người dùng gõ Pinyin hoặc tiếng Việt gợi ý, hãy chuyển ra chữ Hán chuẩn tương ứng!).
+- phonetic: Pinyin CÓ ĐẦY ĐỦ DẤU THANH chuẩn xác (VD: "nǐ hǎo", "nǔ lì", "jīng yàn").
+- sino_vietnamese: Âm Hán Việt chính xác, viết hoa chữ cái đầu (VD: "Nỗ lực", "Tập quán", "Kinh nghiệm").
+- part_of_speech: Loại từ bằng tiếng Việt (VD: "Động từ", "Danh từ", "Tính từ", "Cụm từ").
+- meaning_vi: Nghĩa tiếng Việt dễ hiểu, thực tế.
+- explanation_vi: 1–2 câu giải thích cách dùng hoặc liên kết âm Hán Việt giúp học viên nhớ siêu nhanh.
+- example_sentence: 1 câu ví dụ bằng chữ Hán tự nhiên có dùng từ này.`,
+
+    fr: `NGÔN NGỮ ĐƯỢC CHỌN: TIẾNG PHÁP ("fr")
+- term: Từ gốc Tiếng Pháp chuẩn chính tả đầy đủ dấu (é, è, ê, à, ç, ô, œ...). QUAN TRỌNG: Nếu là Danh từ, BẮT BUỘC gắn kèm mạo từ chỉ giống ở đầu (le / la / l' / un / une — ưu tiên "le ", "la ", hoặc "l'" + ghi rõ giống đực/cái trong part_of_speech; VD: "le rendez-vous", "l'entreprise", "la négociation"). Nếu là Động từ / Tính từ / Câu chào, giữ dạng nguyên mẫu chuẩn (VD: "bonjour", "négocier").
+- phonetic: Phiên âm IPA chuẩn Tiếng Pháp trong dấu gạch chéo (VD: "/bɔ̃.ʒuʁ/", "/lɑ̃.tʁə.pʁiz/").
+- sino_vietnamese: Trả chuỗi rỗng "".
+- part_of_speech: Loại từ kèm giống nếu là danh từ (VD: "Danh từ giống đực (n.m)", "Danh từ giống cái (n.f)", "Động từ (v)", "Tính từ (adj)", "Câu giao tiếp").
+- meaning_vi: Nghĩa tiếng Việt tự nhiên, sát giao tiếp/thương mại.
+- explanation_vi: 1–2 câu lưu ý cách đọc nối âm, giống đực/cái hoặc ngữ cảnh dùng tự nhiên.
+- example_sentence: 1 câu ví dụ Tiếng Pháp ngắn gọn, tự nhiên chứa từ này.`,
+  };
+
+  const prompt = `Bạn là từ điển đa ngôn ngữ thông minh của MavisStudy.
+Người học muốn tạo Thẻ Ghi Nhớ cho từ / cụm từ: "${cleanTerm}"
+
+${langRuleMap[targetLang]}
+
+Hãy trả về đúng JSON theo schema, ngôn ngữ giải thích hoàn toàn bằng tiếng Việt tự nhiên, thân thiện.`;
+
+  const response = await callGeminiProxy({
+    apiKey,
+    model,
+    contents: prompt,
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      temperature: 0.2,
+    },
+  });
+
+  const data = parseJsonSafely(response.text);
+  return {
+    term: String(data?.term || cleanTerm).trim(),
+    lang: targetLang,
+    phonetic: String(data?.phonetic || '').trim(),
+    sinoVietnamese: targetLang === 'zh' ? String(data?.sino_vietnamese || '').trim() : '',
+    partOfSpeech: String(data?.part_of_speech || '').trim(),
+    meaning: String(data?.meaning_vi || '').trim(),
+    explanation: String(data?.explanation_vi || '').trim(),
+    example: String(data?.example_sentence || '').trim(),
+    exampleVi: String(data?.example_vi || '').trim(),
+  };
 }
 
 /**
@@ -890,13 +1122,22 @@ export async function enrichVocabularyBatchWithAI({
           type: SCHEMA_TYPE.OBJECT,
           properties: {
             term: { type: SCHEMA_TYPE.STRING },
+            lang: {
+              type: SCHEMA_TYPE.STRING,
+              enum: ['en', 'zh', 'fr'],
+              description: 'Language code: en (English), zh (Chinese), or fr (French)',
+            },
             phonetic: {
               type: SCHEMA_TYPE.STRING,
-              description: 'IPA for English or Pinyin with tones for Chinese',
+              description: 'IPA for English or French, or Pinyin with tone marks for Chinese',
+            },
+            sino_vietnamese: {
+              type: SCHEMA_TYPE.STRING,
+              description: 'Sino-Vietnamese reading ONLY for Chinese words, empty string "" otherwise',
             },
             part_of_speech: {
               type: SCHEMA_TYPE.STRING,
-              description: 'Part of speech in Vietnamese (e.g., Động từ (v), Tính từ (adj))',
+              description: 'Part of speech in Vietnamese (e.g., Động từ (v), Danh từ giống cái (n.f), Tính từ (adj))',
             },
             meaning_vi: { type: SCHEMA_TYPE.STRING, description: 'Clear Vietnamese meaning in context' },
             explanation_vi: { type: SCHEMA_TYPE.STRING, description: '1 concise Vietnamese usage tip' },
@@ -905,7 +1146,9 @@ export async function enrichVocabularyBatchWithAI({
           },
           required: [
             'term',
+            'lang',
             'phonetic',
+            'sino_vietnamese',
             'part_of_speech',
             'meaning_vi',
             'explanation_vi',
@@ -918,7 +1161,7 @@ export async function enrichVocabularyBatchWithAI({
     required: ['items'],
   };
 
-  const prompt = `Hãy dịch nghĩa tiếng Việt, tra phiên âm (IPA cho tiếng Anh hoặc Pinyin có dấu cho tiếng Trung), xác định loại từ và đặt 1 câu ví dụ ngắn gọn kèm dịch tiếng Việt cho từng từ/cụm từ sau trong bài học "${worksheetTitle}":
+  const prompt = `Hãy tự nhận diện ngôn ngữ ("en" Tiếng Anh, "zh" Tiếng Trung, "fr" Tiếng Pháp), dịch nghĩa tiếng Việt, tra phiên âm chuẩn (IPA cho Anh/Pháp; Pinyin có dấu thanh + Âm Hán Việt cho Trung; danh từ Tiếng Pháp kèm mạo từ giống le/la/l'/un/une), xác định loại từ và đặt 1 câu ví dụ ngắn gọn kèm dịch tiếng Việt cho từng từ/cụm từ sau trong bài học "${worksheetTitle}":
 
 Danh sách từ cần xử lý: ${JSON.stringify(cleanTerms)}
 ${contextText ? `\nNgữ cảnh bài đọc (để dịch sát nghĩa nhất):\n${contextText.slice(0, 1800)}` : ''}
@@ -1075,7 +1318,14 @@ export async function analyzeBookUnitsWithAI({
     properties: {
       subject: {
         type: SCHEMA_TYPE.STRING,
-        description: 'Detected subject in Vietnamese (e.g., Tiếng Anh, IELTS, Toán học, Ngữ pháp)',
+        description:
+          'Detected subject in Vietnamese (e.g., Tiếng Anh IELTS, Tiếng Trung HSK, Tiếng Pháp DELF/DALF, Tiếng Pháp thương mại, Toán học, Ngữ pháp)',
+      },
+      detected_language: {
+        type: SCHEMA_TYPE.STRING,
+        enum: ['en', 'zh', 'fr'],
+        description:
+          'Detected primary language of the textbook: "en" (English), "zh" (Chinese/HSK), or "fr" (French/DELF/DALF/business French)',
       },
       units: {
         type: SCHEMA_TYPE.ARRAY,
@@ -1109,7 +1359,7 @@ export async function analyzeBookUnitsWithAI({
         },
       },
     },
-    required: ['subject', 'units'],
+    required: ['subject', 'detected_language', 'units'],
   };
 
   const audioInstructionBlock =
@@ -1117,24 +1367,24 @@ export async function analyzeBookUnitsWithAI({
       ? `\n5. TỰ ĐỘNG GHÉP FILE NGHE AUDIO CHO TỪNG BÀI LISTENING (RẤT QUAN TRỌNG):
    - Thư mục cuốn sách có sẵn ${cleanAudioNames.length} file Audio sau (CHỈ ĐƯỢC chọn đúng tên chính xác từ danh sách này, TUYỆT ĐỐI không tự bịa tên khác):
      ${JSON.stringify(cleanAudioNames)}
-   - Với mỗi đơn vị bài học dạng Listening / Nghe hiểu (VD: "Test 1 - Listening Section 1" hoặc "Test 1 - Listening"), hãy điền tên file MP3 khớp chính xác vào mảng "matched_audio_files" (VD: ["Test 1 - Section 1.mp3"] hoặc cả 4 section nếu buổi đó học trọn bài Listening).
-   - Nếu đơn vị bài học đó là Reading, Writing, Speaking, Vocabulary, Grammar, Tapescript hoặc Answer Key (không phải bài nghe), BẮT BUỘC trả mảng rỗng [].
-   - Nếu sách là dạng Cambridge IELTS có đủ Listening + Reading + Writing cho từng Test, hãy tách riêng buổi Listening khỏi buổi Reading để ghép file nghe thật chuẩn xác!`
+   - Với mỗi đơn vị bài học dạng Listening / Nghe hiểu (Tiếng Anh: Listening/Section; Tiếng Pháp: Compréhension orale / Écoute / Piste / Audio; Tiếng Trung: 听力 / Nghe hiểu HSK), hãy điền tên file MP3 khớp chính xác vào mảng "matched_audio_files" (VD: ["Test 1 - Section 1.mp3"] hoặc ["Piste 01.mp3"]).
+   - Nếu đơn vị bài học đó là Reading / Compréhension écrite / 阅读, Writing / Production écrite, Grammar / Grammaire, Tapescript hoặc Answer Key / Corrigés (không phải bài nghe), BẮT BUỘC trả mảng rỗng [].
+   - Nếu sách là dạng Cambridge IELTS, DELF/DALF hoặc HSK có đủ bài Nghe + Đọc + Viết cho từng Đề/Chương, hãy tách riêng buổi Nghe khỏi buổi Đọc để ghép file nghe thật chuẩn xác!`
       : '\n5. Không có danh sách file Audio đính kèm -> trả mảng rỗng [] cho trường matched_audio_files ở tất cả các đơn vị.';
 
   const parts = [
     {
-      text: `Bạn là chuyên gia lập lộ trình học tập từ sách giáo trình của MavisStudy.
+      text: `Bạn là chuyên gia lập lộ trình học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung HSK, Tiếng Pháp DELF/DALF & Thương mại) từ sách giáo trình của MavisStudy.
 Thông tin cuốn sách PDF:
 - Tên lộ trình / cuốn sách: "${bookTitle}"
 - Tổng số trang PDF thực tế: ${totalPages} trang (đánh số từ trang 1 đến trang ${totalPages})
 - Số buổi học dự kiến của học viên: ${targetSessions} buổi
 
 NHIỆM VỤ:
-1. Dựa vào Mục lục (10 trang đầu) và tiêu đề các trang dưới đây, hãy tách cuốn sách thành các đơn vị bài học (Unit / Chương / Test / Listening / Reading) hợp lý và tuần tự từ đầu đến cuối sách.
-2. Mỗi đơn vị bài học phải có start_page và end_page nằm trong khoảng [1, ${totalPages}] với start_page <= end_page. Lưu ý: số trang in trên mục lục có thể lệch vài trang so với số trang PDF thực tế — hãy đối chiếu thêm tiêu đề các trang PDF để căn chỉnh chuẩn xác nhất.
-3. Gợi ý số lượng đơn vị bài học nên nằm gần khoảng ${Math.min(Math.max(4, targetSessions), 40)} đơn vị (nếu sách có ít chương lớn thì chia theo các phần hợp lý trong chương; tránh tạo các đơn vị quá nhỏ chỉ 0 trang hoặc vượt quá ${totalPages}).
-4. Viết summary ngắn gọn 1 câu bằng tiếng Việt tự nhiên, thân thiện.${audioInstructionBlock}`,
+1. Tự động nhận diện ngôn ngữ chính của cuốn sách ("detected_language": "en" | "zh" | "fr") và ghi tên môn thật chuẩn vào "subject" (VD: "Tiếng Pháp DELF", "Tiếng Pháp thương mại", "Tiếng Trung HSK", "Tiếng Anh IELTS").
+2. Dựa vào Mục lục (10 trang đầu) và tiêu đề các trang dưới đây, hãy tách cuốn sách thành các đơn vị bài học (Unit / Dossier / Leçon / Chương / 课 / Test / Listening / Reading) hợp lý và tuần tự từ đầu đến cuối sách.
+3. Mỗi đơn vị bài học phải có start_page và end_page nằm trong khoảng [1, ${totalPages}] với start_page <= end_page. Lưu ý: số trang in trên mục lục có thể lệch vài trang so với số trang PDF thực tế — hãy đối chiếu thêm tiêu đề các trang PDF để căn chỉnh chuẩn xác nhất.
+4. Gợi ý số lượng đơn vị bài học nên nằm gần khoảng ${Math.min(Math.max(4, targetSessions), 40)} đơn vị. Viết summary ngắn gọn 1 câu bằng tiếng Việt tự nhiên nêu rõ trọng tâm bài học (với sách Tiếng Pháp ghi rõ chủ điểm ngữ pháp/giao tiếp/DELF; với Tiếng Trung ghi rõ chủ điểm HSK/chữ Hán; với Tiếng Anh ghi rõ kỹ năng IELTS/ngữ pháp).${audioInstructionBlock}`,
     },
   ];
 
@@ -1216,7 +1466,208 @@ NHIỆM VỤ:
 
   return {
     subject: String(data?.subject || 'Tổng hợp').trim(),
+    detected_language: ['en', 'zh', 'fr'].includes(String(data?.detected_language || '').toLowerCase())
+      ? String(data.detected_language).toLowerCase()
+      : 'en',
     units: cleanedUnits,
+  };
+}
+
+/**
+ * Analyzes the learner's last 7 days of study logs (actualStudyMinutes, completionLevel, mood, rating, note)
+ * together with remaining uncompleted sessions in their Study Roadmap, returning habit coaching + `updated_days`.
+ */
+export async function analyzeStudyLogsAndRescheduleRoadmap({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  uiLang = 'vi',
+  recentLogs = [],
+  roadmap = null,
+  todayDate = '',
+}) {
+  const safeToday =
+    /^\d{4}-\d{2}-\d{2}$/.test(todayDate) ? todayDate : new Date().toISOString().slice(0, 10);
+
+  const remainingSessions = Array.isArray(roadmap?.sessions)
+    ? roadmap.sessions.filter((s) => !s.completed)
+    : [];
+  const totalPages = Math.max(1, Number(roadmap?.totalPages) || 1);
+  const studyWeekdays =
+    Array.isArray(roadmap?.studyWeekdays) && roadmap.studyWeekdays.length > 0
+      ? roadmap.studyWeekdays
+      : [1, 2, 3, 4, 5];
+
+  const outputLangName =
+    uiLang === 'en'
+      ? 'English'
+      : uiLang === 'zh'
+        ? 'Simplified Chinese (简体中文)'
+        : uiLang === 'fr'
+          ? 'French (Français)'
+          : 'Vietnamese (Tiếng Việt)';
+
+  const schema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      habit_analysis: {
+        type: SCHEMA_TYPE.STRING,
+        description: `3-4 concise, empathetic sentences in ${outputLangName} analyzing actual study time, completion rates, mood/energy trends, and personal notes from the last 7 days.`,
+      },
+      adjustment_strategy: {
+        type: SCHEMA_TYPE.STRING,
+        enum: ['lighten_pace', 'accelerate_pace', 'keep_balanced'],
+        description:
+          'lighten_pace if user is overloaded/tired/low study time/low completion; accelerate_pace if user is excited/high rating/100% completion/high study time; keep_balanced otherwise.',
+      },
+      strategy_headline: {
+        type: SCHEMA_TYPE.STRING,
+        description: `1 crisp headline in ${outputLangName} summarizing how the schedule is being adjusted.`,
+      },
+      actionable_tips: {
+        type: SCHEMA_TYPE.ARRAY,
+        items: { type: SCHEMA_TYPE.STRING },
+        description: `2-3 short practical study habit tips in ${outputLangName}.`,
+      },
+      updated_days: {
+        type: SCHEMA_TYPE.ARRAY,
+        description:
+          'Rescheduled remaining uncompleted sessions starting on or after todayDate. Empty array [] ONLY if there are no remaining sessions.',
+        items: {
+          type: SCHEMA_TYPE.OBJECT,
+          properties: {
+            date: {
+              type: SCHEMA_TYPE.STRING,
+              description: 'ISO date YYYY-MM-DD (must be >= todayDate and align with preferred studyWeekdays)',
+            },
+            unit_title: { type: SCHEMA_TYPE.STRING },
+            summary: { type: SCHEMA_TYPE.STRING },
+            start_page: { type: SCHEMA_TYPE.NUMBER },
+            end_page: { type: SCHEMA_TYPE.NUMBER },
+            change_note: {
+              type: SCHEMA_TYPE.STRING,
+              description: `Short change explanation in ${outputLangName} (e.g. split lighter, merged faster, shifted date)`,
+            },
+          },
+          required: ['date', 'unit_title', 'summary', 'start_page', 'end_page', 'change_note'],
+        },
+      },
+    },
+    required: [
+      'habit_analysis',
+      'adjustment_strategy',
+      'strategy_headline',
+      'actionable_tips',
+      'updated_days',
+    ],
+  };
+
+  const compactLogs = (recentLogs || []).slice(0, 7).map((l) => ({
+    date: l.date,
+    actualStudyMinutes: l.actualStudyMinutes,
+    completionLevel: l.completionLevel,
+    mood: l.mood,
+    rating: l.rating,
+    note: (l.note || '').slice(0, 300),
+  }));
+
+  const compactRemaining = remainingSessions.slice(0, 20).map((s) => ({
+    sessionIndex: s.sessionIndex,
+    date: s.date,
+    unitTitle: s.unitTitle,
+    summary: s.summary,
+    startPage: s.startPage,
+    endPage: s.endPage,
+  }));
+
+  const prompt = `Bạn là cố vấn học tập thông minh của MavisStudy. Hãy viết toàn bộ nội dung phản hồi bằng ngôn ngữ: ${outputLangName}.
+
+NGÀY HÔM NAY: ${safeToday}
+
+1. DỮ LIỆU KHẢO SÁT & THỜI GIAN HỌC THỰC TẾ 7 NGÀY GẦN NHẤT:
+${JSON.stringify(compactLogs, null, 2)}
+
+2. LỘ TRÌNH HỌC SÁCH HIỆN TẠI (${roadmap ? `"${roadmap.title}" - Tổng ${totalPages} trang - Các thứ học trong tuần (0=CN..6=T7): ${JSON.stringify(studyWeekdays)}` : 'Chưa tạo lộ trình sách'}):
+Các buổi CHƯA HOÀN THÀNH cần xem xét điều chỉnh (${remainingSessions.length} buổi):
+${JSON.stringify(compactRemaining, null, 2)}
+
+NHIỆM VỤ:
+- Phân tích thật sát thực tế thói quen & hiệu quả học tuần qua trong "habit_analysis" (nhắc cụ thể số phút học thực tế, mức hoàn thành, tâm trạng và ghi chú cá nhân nếu có).
+- Xác định "adjustment_strategy":
+  * "lighten_pace": Nếu người học đang mệt mỏi/quá tải ("overloaded"/"tired"), thời gian học ít (<30 phút/ngày) hoặc thường hoàn thành <50%/bận -> TỰ ĐỘNG GIÃN NHỎ khối lượng trang mỗi buổi (chia các buổi nhiều trang thành nhiều ngày nhẹ nhàng hơn, giữ nguyên toàn bộ dải trang không bỏ sót kiến thức).
+  * "accelerate_pace": Nếu người học đang hào hứng ("excited"), hoàn thành 100%, đánh giá 4-5 sao và học đều nhiều phút -> TỰ ĐỘNG GỘP TĂNG TỐC các buổi ngắn liên tiếp để hoàn thành cuốn sách sớm hơn.
+  * "keep_balanced": Nếu tiến độ ổn định -> giữ nhịp cân bằng, chỉ dời các ngày đã quá hạn (trước ${safeToday}) sang lịch mới hợp lý từ ${safeToday} trở đi.
+- Nếu không có buổi chưa học nào (danh sách rỗng), trả "updated_days": [] và vẫn phân tích đầy đủ "habit_analysis" + "actionable_tips".
+- Mọi buổi trong "updated_days" phải có:
+  * date theo đúng định dạng YYYY-MM-DD >= ${safeToday}, tăng dần và khớp các thứ học ${JSON.stringify(studyWeekdays)}.
+  * start_page và end_page nằm trong [1, ${totalPages}], start_page <= end_page, phủ trọn toàn bộ các trang còn lại chưa học.`;
+
+  const response = await callGeminiProxy({
+    apiKey,
+    model,
+    contents: prompt,
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      temperature: 0.25,
+    },
+  });
+
+  const data = parseJsonSafely(response.text);
+  const rawDays = Array.isArray(data?.updated_days) ? data.updated_days : [];
+
+  // Map overlapping matched_audio_files from original remaining sessions so Listening days stay linked!
+  const findOverlappingAudio = (sp, ep) => {
+    const audioSet = new Set();
+    for (const orig of remainingSessions) {
+      const oStart = Number(orig.startPage) || 1;
+      const oEnd = Number(orig.endPage) || oStart;
+      if (oStart <= ep && oEnd >= sp) {
+        (orig.matched_audio_files || []).forEach((f) => audioSet.add(f));
+      }
+    }
+    return Array.from(audioSet);
+  };
+
+  // Ensure every rescheduled date is valid YYYY-MM-DD >= today
+  const updatedDays = rawDays
+    .map((d, idx) => {
+      const startPage = Math.max(1, Math.min(totalPages, Math.round(Number(d?.start_page) || 1)));
+      const endPage = Math.max(
+        startPage,
+        Math.min(totalPages, Math.round(Number(d?.end_page) || startPage))
+      );
+      let dateStr = String(d?.date || '').trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr) || dateStr < safeToday) {
+        const base = new Date(`${safeToday}T00:00:00`);
+        base.setDate(base.getDate() + idx);
+        dateStr = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(
+          base.getDate()
+        ).padStart(2, '0')}`;
+      }
+      return {
+        date: dateStr,
+        unit_title: String(d?.unit_title || `Buổi ${idx + 1}`).trim(),
+        summary: String(d?.summary || '').trim(),
+        start_page: startPage,
+        end_page: endPage,
+        change_note: String(d?.change_note || '').trim(),
+        matched_audio_files: findOverlappingAudio(startPage, endPage),
+      };
+    })
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  return {
+    habit_analysis: String(data?.habit_analysis || '').trim(),
+    adjustment_strategy: ['lighten_pace', 'accelerate_pace', 'keep_balanced'].includes(
+      data?.adjustment_strategy
+    )
+      ? data.adjustment_strategy
+      : 'keep_balanced',
+    strategy_headline: String(data?.strategy_headline || '').trim(),
+    actionable_tips: Array.isArray(data?.actionable_tips)
+      ? data.actionable_tips.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 4)
+      : [],
+    updated_days: updatedDays,
   };
 }
 

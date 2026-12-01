@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Check, Volume2, X, Loader2 } from 'lucide-react';
 import { explainHighlightWithAI } from '../services/geminiService';
 import { speakVocabulary } from '../utils/vocabAudio';
+import { LANG_META, detectCardLang } from '../utils/speechHelper';
+import { useLanguage } from '../context/LanguageContext';
 
 function extractContainingSentence(node, selectedText) {
   let el = node?.nodeType === 3 ? node.parentElement : node;
@@ -136,6 +138,7 @@ export default function HighlightTooltip({
   onUpdateFlashcard,
   onNotify,
 }) {
+  const { t } = useLanguage();
   const [selectionState, setSelectionState] = useState(null); // { text, context, x, y, alreadySaved }
   const [quickExplainCard, setQuickExplainCard] = useState(null); // non-blocking instant explanation pill
   const tooltipRef = useRef(null);
@@ -295,7 +298,9 @@ export default function HighlightTooltip({
       setQuickExplainCard({
         id: existingCard.id,
         term: existingCard.word || existingCard.term,
+        lang: existingCard.lang || detectCardLang(existingCard.word || existingCard.term),
         phonetic: existingCard.phonetic,
+        sinoVietnamese: existingCard.sinoVietnamese || '',
         partOfSpeech: existingCard.partOfSpeech,
         meaning: existingCard.meaning_vi || existingCard.meaning,
         explanation: existingCard.explanation,
@@ -307,13 +312,19 @@ export default function HighlightTooltip({
       return;
     }
 
+    const guessedLang = detectCardLang(term) !== 'en'
+      ? detectCardLang(term)
+      : detectCardLang(contextSentence);
+
     if (!existingCard) {
       // Optimistically save immediately to Flashcards (increments navbar badge +1 right away!)
       const initialCard = {
         id: cardId,
         word: term,
         term,
+        lang: guessedLang,
         phonetic: '',
+        sinoVietnamese: '',
         partOfSpeech: '',
         meaning_vi: 'Đang lấy phiên âm & nghĩa sát ngữ cảnh...',
         meaning: 'Đang lấy phiên âm & nghĩa sát ngữ cảnh...',
@@ -332,7 +343,10 @@ export default function HighlightTooltip({
         created_at: nowIso,
       };
       onSaveFlashcard?.(initialCard);
-      onNotify?.(`Đã lưu từ "${term}" vào Thẻ ghi nhớ!`, 'success');
+      onNotify?.(
+        `Đã lưu từ ${LANG_META[guessedLang]?.badgeLabel || ''} "${term}" vào Thẻ ghi nhớ!`,
+        'success'
+      );
     } else {
       onNotify?.(`Đang cập nhật phiên âm & giải thích cho "${term}"...`, 'info');
     }
@@ -340,11 +354,12 @@ export default function HighlightTooltip({
     setQuickExplainCard({
       id: cardId,
       term,
+      lang: existingCard?.lang || guessedLang,
       loading: true,
     });
     closeTooltip();
 
-    // 3. Silently call Gemini API in the background to fill IPA/Pinyin, part of speech, contextual meaning & original example
+    // 3. Silently call Gemini API in the background to detect lang (en/zh/fr) + fill IPA/Pinyin, Sino-Vietnamese, part of speech, contextual meaning & original example
     explainHighlightWithAI({
       apiKey,
       model,
@@ -354,11 +369,14 @@ export default function HighlightTooltip({
     })
       .then((data) => {
         const cleanTerm = data.term || term;
+        const resolvedLang = detectCardLang(cleanTerm, data.lang || guessedLang);
         const cleanMeaning = data.meaning_vi || 'Đã lưu vào Thẻ ghi nhớ';
         const enriched = {
           word: cleanTerm,
           term: cleanTerm,
+          lang: resolvedLang,
           phonetic: data.phonetic || '',
+          sinoVietnamese: resolvedLang === 'zh' ? data.sino_vietnamese || '' : '',
           partOfSpeech: data.part_of_speech || '',
           meaning_vi: cleanMeaning,
           meaning: cleanMeaning,
@@ -407,10 +425,10 @@ export default function HighlightTooltip({
               {selectionState.alreadySaved ? (
                 <>
                   <Check className="w-3.5 h-3.5 text-[#2E7D5E]" />
-                  ✨ Đã lưu · Xem giải thích nhanh
+                  {t('highlight.savedBtn')}
                 </>
               ) : (
-                <span>✨ Lưu vào Flashcard + Giải thích</span>
+                <span>{t('highlight.saveBtn')}</span>
               )}
             </button>
 
@@ -432,20 +450,36 @@ export default function HighlightTooltip({
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5">
+                {quickExplainCard.lang && LANG_META[quickExplainCard.lang] && (
+                  <span
+                    className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
+                      LANG_META[quickExplainCard.lang].pillTone
+                    }`}
+                  >
+                    {LANG_META[quickExplainCard.lang].badgeLabel}
+                  </span>
+                )}
                 <span className="font-display font-bold text-base text-[#5C4033]">
                   {quickExplainCard.term}
                 </span>
                 <button
                   type="button"
-                  onClick={() => speakVocabulary(quickExplainCard.term)}
+                  onClick={() =>
+                    speakVocabulary(quickExplainCard.term, { lang: quickExplainCard.lang })
+                  }
                   className="p-1 rounded-lg bg-[#FFF8E3] hover:bg-[#FADADD]/60 text-[#5C4033]"
-                  title="Phát âm"
+                  title="Phát âm chuẩn bản xứ"
                 >
                   <Volume2 className="w-3.5 h-3.5" />
                 </button>
                 {quickExplainCard.phonetic && (
                   <span className="text-xs font-mono text-[#8C6D5D]">
                     {quickExplainCard.phonetic}
+                  </span>
+                )}
+                {quickExplainCard.sinoVietnamese && (
+                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#FFF0F1] text-[#B93440] border border-[#FFD4D8]">
+                    Hán Việt: {quickExplainCard.sinoVietnamese}
                   </span>
                 )}
                 {quickExplainCard.partOfSpeech && (
@@ -468,7 +502,7 @@ export default function HighlightTooltip({
           {quickExplainCard.loading ? (
             <div className="mt-2 flex items-center gap-2 text-xs font-bold text-[#8F6500]">
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              Đang lấy phiên âm &amp; giải thích sát ngữ cảnh...
+              {t('highlight.loading')}
             </div>
           ) : (
             <div className="mt-2 space-y-1.5">
