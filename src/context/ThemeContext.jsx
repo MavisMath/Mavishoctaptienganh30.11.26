@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { computeCelestialArcs } from '../utils/skyAtmosphere';
 
 const STORAGE_THEME_KEY = 'mavis_theme_mode_v1';
+const STORAGE_EFFECTS_KEY = 'mavis_ambient_effects_v1';
 
 /**
  * 5 Fixed Time-of-Day Presets + Auto real-time mode:
@@ -37,6 +38,12 @@ function readInitialThemeMode() {
   } catch {
     return 'auto';
   }
+}
+
+function readInitialEffectsEnabled() {
+  // Always open ON by default whenever the user visits the app;
+  // user can click the Effects toggle anytime during their session to turn everything OFF.
+  return true;
 }
 
 /**
@@ -130,6 +137,9 @@ const ThemeContext = createContext({
   effectiveTheme: 'day',
   skyPhase: 'midday',
   effectiveDecimalHour: 11.0,
+  effectsEnabled: true,
+  setEffectsEnabled: () => {},
+  toggleEffectsEnabled: () => {},
   setThemeMode: () => {},
   now: new Date(),
   timeMeta: getTimeOfDayMeta(new Date()),
@@ -137,6 +147,7 @@ const ThemeContext = createContext({
 
 export function ThemeProvider({ children }) {
   const [themeMode, setThemeModeState] = useState(readInitialThemeMode);
+  const [effectsEnabled, setEffectsEnabledState] = useState(readInitialEffectsEnabled);
   const [now, setNow] = useState(() => new Date());
 
   // Real-time 1-second clock tick powering both the Navbar live clock & Auto time-based Sky/Theme
@@ -155,6 +166,28 @@ export function ThemeProvider({ children }) {
     } catch {
       // ignore
     }
+  }, []);
+
+  const setEffectsEnabled = useCallback((nextValue) => {
+    const enabled = Boolean(nextValue);
+    setEffectsEnabledState(enabled);
+    try {
+      localStorage.setItem(STORAGE_EFFECTS_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const toggleEffectsEnabled = useCallback(() => {
+    setEffectsEnabledState((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STORAGE_EFFECTS_KEY, next ? 'true' : 'false');
+      } catch {
+        // ignore
+      }
+      return next;
+    });
   }, []);
 
   const timeMeta = useMemo(() => getTimeOfDayMeta(now), [now]);
@@ -185,11 +218,25 @@ export function ThemeProvider({ children }) {
       effectiveTheme,
       skyPhase,
       effectiveDecimalHour,
+      effectsEnabled,
+      setEffectsEnabled,
+      toggleEffectsEnabled,
       setThemeMode,
       now,
       timeMeta,
     }),
-    [themeMode, effectiveTheme, skyPhase, effectiveDecimalHour, setThemeMode, now, timeMeta]
+    [
+      themeMode,
+      effectiveTheme,
+      skyPhase,
+      effectiveDecimalHour,
+      effectsEnabled,
+      setEffectsEnabled,
+      toggleEffectsEnabled,
+      setThemeMode,
+      now,
+      timeMeta,
+    ]
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;

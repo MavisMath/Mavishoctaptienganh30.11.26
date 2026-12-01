@@ -130,7 +130,7 @@ function evaluateTranslationLocally(userAnswer, item) {
     feedback_vi:
       score >= 7
         ? 'Ý nghĩa rất sát với câu gốc rồi đó! Nhập Gemini API Key để AI nhận xét chi tiết sắc thái bản xứ hơn nữa nhé.'
-        : 'Bạn đã nắm được một phần ý chính. Hãy đối chiếu với câu tham khảo và nhập Gemini API Key để Mavis chấm sắc thái chuẩn xác hơn nhé!',
+        : 'Bạn đã nắm được một phần ý chính. Hãy đối chiếu với câu tham khảo và nhập Gemini API Key để Thamie chấm sắc thái chuẩn xác hơn nhé!',
     isLocalFallback: true,
   };
 }
@@ -396,7 +396,7 @@ export default function InteractiveExercise({
   const handleGradeExercise = async () => {
     if (!allItems.length) return;
     setIsGrading(true);
-    setGradingStatusText('Mavis đang chấm điểm...');
+    setGradingStatusText('Thamie đang chấm điểm...');
 
     try {
       let effectiveWorksheet = worksheet;
@@ -658,7 +658,7 @@ export default function InteractiveExercise({
         : 'Từ vựng trọng tâm trích xuất từ bài đọc.',
       example: vocabItem.example_sentence || '',
       exampleVi: vocabItem.example_vi || '',
-      sourceTitle: worksheet?.title || 'Bài đọc MavisStudy',
+      sourceTitle: worksheet?.title || 'Bài đọc Thamie Study',
       deckId: 'daily',
       deckName: 'Từ vựng học hàng ngày',
       deck_name: 'Từ vựng học hàng ngày',
@@ -693,7 +693,7 @@ export default function InteractiveExercise({
         explanation: `Từ trọng tâm trong bài "${worksheet?.title || ''}".`,
         example: v.example_sentence || '',
         exampleVi: v.example_vi || '',
-        sourceTitle: worksheet?.title || 'Bài đọc MavisStudy',
+        sourceTitle: worksheet?.title || 'Bài đọc Thamie Study',
         deckId: 'daily',
         deckName: 'Từ vựng học hàng ngày',
         deck_name: 'Từ vựng học hàng ngày',
@@ -1723,7 +1723,7 @@ export default function InteractiveExercise({
               Thả file Audio (MP3 / M4A / WAV) vào đây!
             </h3>
             <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1 font-semibold">
-              Mavis sẽ lưu gọn vào IndexedDB gắn với bài học này và mở thanh nghe ngay tức thì 🎧
+              Thamie sẽ lưu gọn vào IndexedDB gắn với bài học này và mở thanh nghe ngay tức thì 🎧
             </p>
           </div>
         </div>
@@ -1932,7 +1932,7 @@ export default function InteractiveExercise({
                     ? 'Xuất sắc quá đi mất! 🎉'
                     : gradedResult.percent >= 50
                       ? 'Cố gắng rất tốt, sắp cán đích rồi! 💪'
-                      : 'Đừng nản nhé, sai đâu Mavis ghi sổ ôn ngay! 🌱'}
+                      : 'Đừng nản nhé, sai đâu Thamie ghi sổ ôn ngay! 🌱'}
                 </h2>
                 <span className="px-3 py-1 rounded-full bg-[#FFE28A] text-[#5C4033] text-xs font-black inline-flex items-center gap-1">
                   <Award className="w-3.5 h-3.5" /> +{gradedResult.xpEarned} XP
@@ -2412,7 +2412,7 @@ export default function InteractiveExercise({
               {isGrading ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  {gradingStatusText || 'Mavis đang chấm điểm...'}
+                  {gradingStatusText || 'Thamie đang chấm điểm...'}
                 </>
               ) : (
                 <>

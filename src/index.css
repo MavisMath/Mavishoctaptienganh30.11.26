@@ -5,28 +5,60 @@
 @layer base {
   html {
     font-family: 'Nunito', 'Quicksand', ui-rounded, system-ui, -apple-system, sans-serif;
-    color: #5C4033;
-    background-color: #FFFDF5;
+    color: #3D2B24;
+    background-color: #FBF9F5;
     scroll-behavior: smooth;
   }
 
   body {
-    background-color: #FFFDF5;
-    background-image: radial-gradient(rgba(250, 218, 221, 0.42) 1.2px, transparent 1.2px),
-      radial-gradient(rgba(255, 226, 138, 0.35) 1.2px, #FFFDF5 1.2px);
-    background-size: 32px 32px;
-    background-position: 0 0, 16px 16px;
+    background-color: #FBF9F5;
     min-height: 100vh;
   }
 }
 
 @layer components {
+  /* Single-Layer Luxury Frosted Glass Surface (Craft.do / Notion / Apple aesthetic) */
   .card-pastel {
-    @apply bg-white/90 backdrop-blur-md border-2 border-[#EFE2D2] rounded-2xl shadow-soft;
+    @apply bg-white/80 backdrop-blur-xl border border-white/60 rounded-3xl;
+    box-shadow: 0 8px 32px rgba(31, 38, 135, 0.08);
   }
 
   .page-header-glass {
-    @apply bg-white/80 backdrop-blur-md border border-white/60 rounded-3xl shadow-sm;
+    @apply bg-white/80 backdrop-blur-xl border border-white/60 rounded-3xl;
+    box-shadow: 0 8px 32px rgba(31, 38, 135, 0.08);
+  }
+
+  .nav-glass-bar {
+    @apply bg-white/80 backdrop-blur-xl border-b border-white/65;
+    box-shadow: 0 4px 24px rgba(31, 38, 135, 0.07);
+  }
+
+  .nav-tab-bar {
+    background-color: rgba(15, 23, 42, 0.05);
+  }
+
+  .nav-tab-inactive {
+    color: #2B211D;
+  }
+
+  .nav-tab-inactive:hover {
+    background-color: rgba(255, 255, 255, 0.85);
+    color: #0F172A;
+  }
+
+  /* Soft borderless internal tint — eliminates "box-in-box" nested borders */
+  .glass-inset {
+    background-color: rgba(0, 0, 0, 0.03);
+  }
+
+  .nav-control-btn {
+    background-color: rgba(255, 255, 255, 0.72);
+    color: #2B211D;
+  }
+
+  .nav-control-btn:hover {
+    background-color: rgba(255, 255, 255, 0.96);
+    color: #0F172A;
   }
 
   .page-header-title {
@@ -34,47 +66,71 @@
   }
 
   .page-header-desc {
-    @apply text-slate-600 font-semibold;
+    @apply text-slate-600 font-medium;
   }
 
   .glass-pill-btn {
-    @apply bg-white/85 hover:bg-white backdrop-blur-md text-slate-800 border-2 border-white/75 shadow-sm transition-all;
+    @apply bg-white/80 hover:bg-white backdrop-blur-xl text-slate-800 border border-white/60 shadow-sm transition-all;
   }
 
   .glass-pill-btn-active {
-    @apply bg-slate-800 text-white border-2 border-slate-800 shadow-sm transition-all;
+    @apply bg-slate-900 text-white border border-slate-900 shadow-sm transition-all;
   }
 
   .glass-pill-badge {
-    @apply bg-white/85 backdrop-blur-md text-slate-700 border border-white/70 shadow-sm;
+    @apply bg-white/80 backdrop-blur-xl text-slate-700 border border-white/60 shadow-sm;
   }
 
   .page-title-shadow {
-    text-shadow: 0 1px 4px rgba(255, 255, 255, 0.55);
+    text-shadow: 0 1px 4px rgba(255, 255, 255, 0.45);
   }
 
+  /* Refined Hairline Tactile Buttons (no chunky cartoon borders) */
   .btn-tactile {
-    @apply inline-flex items-center justify-center gap-2 font-extrabold rounded-2xl border-2 transition-all duration-150 select-none active:translate-y-[3px] active:shadow-none disabled:opacity-50 disabled:cursor-not-allowed disabled:active:translate-y-0;
+    @apply inline-flex items-center justify-center gap-2 font-bold rounded-2xl border transition-all duration-150 select-none active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100;
   }
 
   .btn-pink {
-    @apply btn-tactile bg-[#FADADD] hover:bg-[#F7CCD1] text-[#5C4033] border-[#E8B4BA] shadow-tactile-pink;
+    @apply btn-tactile bg-[#F6D3D8] hover:bg-[#F2C3CA] text-[#4A2E2B] border-[#EABAC2]/80 shadow-sm;
   }
 
   .btn-sage {
-    @apply btn-tactile bg-[#A8E6CF] hover:bg-[#96DFC3] text-[#265C46] border-[#6CC4A3] shadow-tactile-sage;
+    @apply btn-tactile bg-[#C6EEDB] hover:bg-[#B2E6CE] text-[#1D4E3B] border-[#98D9BC]/70 shadow-sm;
   }
 
   .btn-cocoa {
-    @apply btn-tactile bg-[#5C4033] hover:bg-[#4E3529] text-[#FFFDF5] border-[#3E2A20] shadow-tactile-cocoa;
+    @apply btn-tactile bg-[#2C2523] hover:bg-[#1E1918] text-[#FFFDF9] border-black/15 shadow-sm;
   }
 
   .btn-butter {
-    @apply btn-tactile bg-[#FFE28A] hover:bg-[#FDD86E] text-[#5C4033] border-[#D9A526] shadow-tactile-butter;
+    @apply btn-tactile bg-[#FBE7A1] hover:bg-[#F9DD83] text-[#4A3516] border-[#EAD07A]/70 shadow-sm;
   }
 
   .btn-cream {
-    @apply btn-tactile bg-[#FFFDF5] hover:bg-[#FFF6DC] text-[#5C4033] border-[#E5D4C0] shadow-tactile;
+    @apply btn-tactile bg-white/80 hover:bg-white text-[#4A352A] border-black/[0.08] shadow-sm;
+  }
+
+  /* Deep, Crisp Primary CTA Button ("Tạo bài tập ngay") */
+  .btn-primary-cta {
+    @apply inline-flex items-center justify-center gap-2 font-bold rounded-2xl transition-all duration-200 select-none text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:translate-y-0 disabled:shadow-none;
+    background: linear-gradient(135deg, #27272A 0%, #3F2E36 52%, #C96477 100%);
+    box-shadow:
+      0 10px 24px -6px rgba(185, 84, 106, 0.38),
+      0 2px 6px rgba(15, 23, 42, 0.14),
+      inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  }
+
+  .btn-primary-cta:hover:not(:disabled) {
+    transform: translateY(-1px);
+    box-shadow:
+      0 14px 30px -6px rgba(185, 84, 106, 0.48),
+      0 4px 10px rgba(15, 23, 42, 0.18),
+      inset 0 1px 0 rgba(255, 255, 255, 0.28);
+  }
+
+  .btn-primary-cta:active:not(:disabled) {
+    transform: translateY(0) scale(0.985);
+    box-shadow: 0 4px 12px -4px rgba(185, 84, 106, 0.35);
   }
 }
 
@@ -83,19 +139,19 @@
   perspective: 1100px;
 }
 
-/* Saved vocabulary dashed yellow/pink underline (CSS Custom Highlight API + React mark fallback) */
+/* Saved vocabulary dashed underline */
 ::highlight(mavis-saved-vocab) {
   background-color: rgba(255, 226, 138, 0.34);
   text-decoration-line: underline;
   text-decoration-style: dashed;
-  text-decoration-color: #E88D99;
+  text-decoration-color: #E07A8B;
   text-decoration-thickness: 2px;
   text-underline-offset: 4px;
 }
 
 .mavis-saved-word {
   background-color: rgba(255, 226, 138, 0.36);
-  border-bottom: 2px dashed #E88D99;
+  border-bottom: 2px dashed #E07A8B;
   border-radius: 4px;
   padding: 0 2px;
   transition: background-color 0.15s ease;
@@ -120,54 +176,104 @@
 
 /* Custom soft scrollbar */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #FFF8E3;
-  border-radius: 999px;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #DFC7B6;
+  background: rgba(120, 100, 90, 0.28);
   border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #C5A48F;
+  background: rgba(120, 100, 90, 0.45);
 }
 
 /* ==========================================================================
-   COZY NIGHT PASTEL THEME (activated via data-theme="night" — Auto or Night)
-   Warm twilight plum-cocoa surfaces with soft readable pastel accents.
+   TWILIGHT & NIGHT LUXURY FROSTED GLASS (activated via data-theme="night")
+   Slate-950/75 + blur-xl + hairline rgba(255,255,255,0.12) border
    ========================================================================== */
 html[data-theme='night'] {
   color-scheme: dark;
-  color: #F6ECE4;
-  background-color: #1A1520;
+  color: #F1F5F9;
+  background-color: #020617;
 }
 
 html[data-theme='night'] body {
-  background-color: #1A1520;
-  background-image: radial-gradient(rgba(250, 218, 221, 0.14) 1.2px, transparent 1.2px),
-    radial-gradient(rgba(255, 226, 138, 0.12) 1.2px, #1A1520 1.2px);
-  color: #F6ECE4;
+  background-color: #020617;
+  color: #F1F5F9;
 }
 
-html[data-theme='night'] .card-pastel {
-  background-color: rgba(38, 31, 46, 0.88);
-  backdrop-filter: blur(12px);
-  border-color: #443754;
-  box-shadow: 0 10px 28px -10px rgba(0, 0, 0, 0.55);
+html[data-theme='night'] .card-pastel,
+html[data-theme='night'] .page-header-glass {
+  background-color: rgba(2, 6, 23, 0.75) !important;
+  background-image: none !important;
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.12) !important;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35) !important;
 }
 
+html[data-theme='night'] .nav-glass-bar,
 html[data-theme='night'] header {
-  background-color: rgba(24, 19, 34, 0.86) !important;
-  border-color: #3D314C !important;
+  background-color: rgba(2, 6, 23, 0.78) !important;
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.36) !important;
 }
 
-/* Surface overrides */
+html[data-theme='night'] .nav-tab-bar {
+  background-color: rgba(255, 255, 255, 0.07) !important;
+}
+
+html[data-theme='night'] .nav-tab-inactive {
+  color: #E2E8F0 !important;
+}
+
+html[data-theme='night'] .nav-tab-inactive:hover {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+  color: #FFFFFF !important;
+}
+
+html[data-theme='night'] .glass-inset {
+  background-color: rgba(255, 255, 255, 0.05) !important;
+}
+
+html[data-theme='night'] .nav-control-btn {
+  background-color: rgba(255, 255, 255, 0.07) !important;
+  color: #F1F5F9 !important;
+}
+
+html[data-theme='night'] .nav-control-btn:hover {
+  background-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-theme='night'] .hover\:bg-black\/\[0\.04\]:hover,
+html[data-theme='night'] .hover\:bg-black\/\[0\.05\]:hover,
+html[data-theme='night'] .hover\:bg-black\/\[0\.06\]:hover {
+  background-color: rgba(255, 255, 255, 0.09) !important;
+}
+
+html[data-theme='night'] .bg-black\/\[0\.03\],
+html[data-theme='night'] .bg-black\/\[0\.04\],
+html[data-theme='night'] .bg-black\/\[0\.05\],
+html[data-theme='night'] .bg-black\/\[0\.06\],
+html[data-theme='night'] .bg-black\/\[0\.08\] {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+}
+
+html[data-theme='night'] .border-black\/\[0\.06\],
+html[data-theme='night'] .border-black\/\[0\.08\],
+html[data-theme='night'] .border-black\/\[0\.14\] {
+  border-color: rgba(255, 255, 255, 0.12) !important;
+}
+
+/* Soft translucent surface overrides in night mode (never opaque blocks!) */
 html[data-theme='night'] .bg-white,
 html[data-theme='night'] .bg-white\/95,
 html[data-theme='night'] .bg-white\/90,
@@ -176,46 +282,49 @@ html[data-theme='night'] .bg-white\/80,
 html[data-theme='night'] .bg-white\/75,
 html[data-theme='night'] .bg-\[\#FFFDF5\],
 html[data-theme='night'] .bg-\[\#FFFDF5\]\/95 {
-  background-color: #261F2F !important;
+  background-color: rgba(15, 23, 42, 0.68) !important;
 }
 
 html[data-theme='night'] .bg-\[\#FFF8E3\],
 html[data-theme='night'] .bg-\[\#FFF8E3\]\/90,
 html[data-theme='night'] .bg-\[\#FFF8E3\]\/80,
-html[data-theme='night'] .bg-\[\#FFF8E3\]\/75 {
-  background-color: #2F263A !important;
+html[data-theme='night'] .bg-\[\#FFF8E3\]\/75,
+html[data-theme='night'] .bg-\[\#FFF8E3\]\/70 {
+  background-color: rgba(255, 255, 255, 0.05) !important;
 }
 
 html[data-theme='night'] .bg-\[\#FCE8EA\],
+html[data-theme='night'] .bg-\[\#FCE8EA\]\/80,
 html[data-theme='night'] .bg-\[\#FCE8EA\]\/75,
+html[data-theme='night'] .bg-\[\#FCE8EA\]\/70,
 html[data-theme='night'] .bg-\[\#FCE8EA\]\/65,
 html[data-theme='night'] .bg-\[\#FCE8EA\]\/60 {
-  background-color: #3D2835 !important;
+  background-color: rgba(224, 122, 139, 0.16) !important;
 }
 
 html[data-theme='night'] .bg-\[\#FFF3CC\],
 html[data-theme='night'] .bg-\[\#FFF3CC\]\/75,
 html[data-theme='night'] .bg-\[\#FFF3CC\]\/70 {
-  background-color: #3B3222 !important;
+  background-color: rgba(251, 211, 102, 0.14) !important;
 }
 
 html[data-theme='night'] .bg-\[\#EEFAF5\],
 html[data-theme='night'] .bg-\[\#EEFAF5\]\/80,
 html[data-theme='night'] .bg-\[\#D4F5E6\] {
-  background-color: #1E362E !important;
+  background-color: rgba(52, 211, 153, 0.14) !important;
 }
 
 html[data-theme='night'] .bg-\[\#FFF0F1\],
 html[data-theme='night'] .bg-\[\#FFD9DC\],
 html[data-theme='night'] .bg-\[\#FFF8F8\] {
-  background-color: #3F242C !important;
+  background-color: rgba(244, 63, 94, 0.16) !important;
 }
 
 html[data-theme='night'] .bg-\[\#F7F3FF\] {
-  background-color: #302644 !important;
+  background-color: rgba(167, 139, 250, 0.15) !important;
 }
 
-/* Soft twilight gradients for hero banners & modals */
+/* Soft twilight gradients for modals & banners */
 html[data-theme='night'] [class*='from-[#FCE8EA]'],
 html[data-theme='night'] [class*='from-[#FFF8E3]'],
 html[data-theme='night'] [class*='from-[#FFF3CC]'],
@@ -223,122 +332,127 @@ html[data-theme='night'] [class*='from-[#FFFDF5]'],
 html[data-theme='night'] [class*='from-[#EEFAF5]'],
 html[data-theme='night'] [class*='from-[#FFF0F1]'],
 html[data-theme='night'] [class*='from-[#FFE3E6]'] {
-  background-image: linear-gradient(135deg, #32263E 0%, #261F2F 55%, #372B3A 100%) !important;
+  background-image: linear-gradient(135deg, rgba(15, 23, 42, 0.85) 0%, rgba(2, 6, 23, 0.8) 100%) !important;
 }
 
-/* Text colors for high night readability */
-html[data-theme='night'] .text-\[\#5C4033\] {
-  color: #F6ECE4 !important;
+/* High-readability Night Mode Typography */
+html[data-theme='night'] .text-\[\#5C4033\],
+html[data-theme='night'] .text-\[\#3D2B24\],
+html[data-theme='night'] .text-\[\#4A352A\] {
+  color: #F8FAFC !important;
 }
 
 html[data-theme='night'] .text-\[\#7D5D4E\],
 html[data-theme='night'] .text-\[\#8C6D5D\],
 html[data-theme='night'] .text-\[\#9B7B6B\] {
-  color: #C7B7B0 !important;
+  color: #94A3B8 !important;
 }
 
 html[data-theme='night'] .text-\[\#265C46\],
 html[data-theme='night'] .text-\[\#2E7D5E\],
 html[data-theme='night'] .text-\[\#1D5B42\] {
-  color: #9EE9CA !important;
+  color: #6EE7B7 !important;
 }
 
 html[data-theme='night'] .text-\[\#8F6500\],
 html[data-theme='night'] .text-\[\#9C6F04\] {
-  color: #FFE28A !important;
+  color: #FDE68A !important;
 }
 
 html[data-theme='night'] .text-\[\#B93440\],
 html[data-theme='night'] .text-\[\#C4454F\],
 html[data-theme='night'] .text-\[\#9E424E\],
 html[data-theme='night'] .text-\[\#9E2632\] {
-  color: #FFA3AC !important;
+  color: #FDA4AF !important;
 }
 
 html[data-theme='night'] .text-\[\#5E3A8C\] {
-  color: #D7C2FF !important;
+  color: #DDD6FE !important;
 }
 
 html[data-theme='night'] .text-\[\#2F4F8F\] {
-  color: #B4CEFF !important;
+  color: #BFDBFE !important;
 }
 
-/* Preserve dark cocoa contrast on bright pastel tactile buttons & highlights */
+/* Preserve readable button contrast in Night Mode */
 html[data-theme='night'] .btn-pink,
 html[data-theme='night'] .btn-butter,
 html[data-theme='night'] .bg-\[\#FADADD\],
 html[data-theme='night'] .bg-\[\#FFE28A\],
 html[data-theme='night'] .bg-\[\#FFE28A\]\/80 {
-  color: #3E2A20 !important;
+  color: #1E293B !important;
 }
 
 html[data-theme='night'] .btn-sage {
-  color: #194433 !important;
+  color: #064E3B !important;
 }
 
 html[data-theme='night'] .btn-cream {
-  background-color: #31273D !important;
-  border-color: #4D3F61 !important;
-  color: #F6ECE4 !important;
+  background-color: rgba(255, 255, 255, 0.08) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  color: #F1F5F9 !important;
 }
 
 html[data-theme='night'] .btn-cream:hover {
-  background-color: #3D314C !important;
+  background-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-theme='night'] .btn-cocoa {
+  background-color: #F8FAFC !important;
+  color: #0F172A !important;
+  border-color: rgba(255, 255, 255, 0.25) !important;
+}
+
+html[data-theme='night'] .btn-primary-cta {
+  background: linear-gradient(135deg, #E07A8B 0%, #D96B84 55%, #B85A8F 100%);
+  color: #FFFFFF !important;
+  box-shadow:
+    0 10px 26px -6px rgba(224, 122, 139, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
 html[data-theme='night'] .bg-\[\#5C4033\] {
-  background-color: #FADADD !important;
-  color: #3E2A20 !important;
-  border-color: #E8B4BA !important;
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  color: #0F172A !important;
+  border-color: transparent !important;
 }
 
 html[data-theme='night'] .bg-\[\#5C4033\] .text-\[\#FFFDF5\],
 html[data-theme='night'] .bg-\[\#5C4033\] .text-\[\#F3E5D8\] {
-  color: #3E2A20 !important;
+  color: #0F172A !important;
 }
 
-/* Borders & inputs in Night Mode */
+/* Hairline Night Mode Borders & Inputs */
 html[data-theme='night'] .border-\[\#EFE2D2\],
 html[data-theme='night'] .border-\[\#F2E8DC\],
 html[data-theme='night'] .border-\[\#F4ECE3\],
 html[data-theme='night'] .border-\[\#E5D4C0\],
 html[data-theme='night'] .border-\[\#EFE0B9\],
 html[data-theme='night'] .border-\[\#F0DEC9\] {
-  border-color: #443754 !important;
+  border-color: rgba(255, 255, 255, 0.1) !important;
 }
 
 html[data-theme='night'] .border-\[\#E8B4BA\],
 html[data-theme='night'] .border-\[\#F2C8CE\],
 html[data-theme='night'] .border-\[\#F3C8CE\] {
-  border-color: #784D5B !important;
+  border-color: rgba(224, 122, 139, 0.35) !important;
 }
 
 html[data-theme='night'] input,
 html[data-theme='night'] textarea,
 html[data-theme='night'] select {
-  background-color: #1F1927 !important;
-  color: #F6ECE4 !important;
-  border-color: #4D3F61 !important;
+  background-color: rgba(15, 23, 42, 0.65) !important;
+  color: #F8FAFC !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
 }
 
 html[data-theme='night'] input::placeholder,
 html[data-theme='night'] textarea::placeholder {
-  color: #93829C !important;
-}
-
-html[data-theme='night'] ::-webkit-scrollbar-track {
-  background: #1F1927;
+  color: #64748B !important;
 }
 
 html[data-theme='night'] ::-webkit-scrollbar-thumb {
-  background: #4B3C5E;
-}
-
-html[data-theme='night'] .page-header-glass {
-  background-color: rgba(15, 23, 42, 0.75) !important;
-  background-image: none !important;
-  border-color: rgba(255, 255, 255, 0.15) !important;
-  box-shadow: 0 10px 28px -6px rgba(2, 6, 23, 0.55) !important;
+  background: rgba(255, 255, 255, 0.16);
 }
 
 html[data-theme='night'] .page-header-title {
@@ -346,33 +460,33 @@ html[data-theme='night'] .page-header-title {
 }
 
 html[data-theme='night'] .page-header-desc {
-  color: #E2E8F0 !important;
+  color: #CBD5E1 !important;
 }
 
 html[data-theme='night'] .page-header-title .bg-\[\#FFE28A\]\/80,
 html[data-theme='night'] .page-header-title .bg-\[\#FADADD\]\/85 {
-  color: #1E293B !important;
+  color: #0F172A !important;
 }
 
 html[data-theme='night'] .glass-pill-btn {
-  background-color: rgba(30, 41, 59, 0.85) !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
+  background-color: rgba(15, 23, 42, 0.72) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
   color: #F1F5F9 !important;
 }
 
 html[data-theme='night'] .glass-pill-btn:hover {
-  background-color: rgba(51, 65, 85, 0.92) !important;
+  background-color: rgba(30, 41, 59, 0.86) !important;
 }
 
 html[data-theme='night'] .glass-pill-btn-active {
-  background-color: #FADADD !important;
-  border-color: #F4B8C2 !important;
-  color: #1E293B !important;
+  background-color: #FFFFFF !important;
+  border-color: #FFFFFF !important;
+  color: #0F172A !important;
 }
 
 html[data-theme='night'] .glass-pill-badge {
-  background-color: rgba(30, 41, 59, 0.85) !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
+  background-color: rgba(15, 23, 42, 0.72) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
   color: #E2E8F0 !important;
 }
 
@@ -381,12 +495,12 @@ html[data-theme='night'] .page-title-shadow {
 }
 
 html[data-theme='night'] .info-tip-btn {
-  background-color: rgba(255, 255, 255, 0.14) !important;
+  background-color: rgba(255, 255, 255, 0.12) !important;
   color: #E2E8F0 !important;
 }
 
 html[data-theme='night'] .info-tip-btn:hover {
-  background-color: rgba(255, 255, 255, 0.24) !important;
+  background-color: rgba(255, 255, 255, 0.22) !important;
 }
 
 @keyframes spinSlow {

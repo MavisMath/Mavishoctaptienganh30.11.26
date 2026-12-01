@@ -108,7 +108,7 @@ function buildMavisLockPowerShellScript({
     '        $browsers = Get-Process -Name $BrowserNames -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle }',
     '        foreach ($b in $browsers) {',
     '            $title = $b.MainWindowTitle',
-    '            if ($title -match "MavisStudy|localhost:5173") { continue }',
+    '            if ($title -match "Thamie Study|MavisStudy|localhost:5173") { continue }',
     '            foreach ($kw in $BlockedBrowserKeywords) {',
     '                if ($title -match [regex]::Escape($kw)) {',
     '                    $null = $b.CloseMainWindow()',
@@ -216,7 +216,7 @@ export default function UserProfileModal({
 
   useEffect(() => {
     if (!isOpen) return;
-    setNameInput(profile?.displayName || user?.displayName || 'Học viên Mavis');
+    setNameInput(profile?.displayName || user?.displayName || 'Học viên Thamie');
     setGoalInput(profile?.studyGoal || 'IELTS 7.0');
     setVocabGoalInput(dailyVocabGoal || 10);
     setSaving(false);
@@ -250,7 +250,7 @@ export default function UserProfileModal({
     const ok = await copyTextToClipboard(mavisHomeUrl);
     if (ok) {
       setCopiedMavisUrl(true);
-      onNotify?.('Đã copy đường dẫn mở MavisStudy!', 'success');
+      onNotify?.('Đã copy đường dẫn mở Thamie Study!', 'success');
       window.setTimeout(() => setCopiedMavisUrl(false), 2200);
     }
   };
@@ -282,7 +282,7 @@ export default function UserProfileModal({
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    const cleanName = nameInput.trim() || 'Học viên Mavis';
+    const cleanName = nameInput.trim() || 'Học viên Thamie';
     const cleanGoal = goalInput.trim() || 'IELTS 7.0';
     const cleanVocabGoal = Math.max(5, Math.min(100, Number(vocabGoalInput) || 10));
 

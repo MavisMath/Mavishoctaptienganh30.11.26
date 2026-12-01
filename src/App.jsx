@@ -19,8 +19,16 @@ import {
   Check,
   ChevronDown,
   Headphones,
+  User,
+  Crown,
+  Calculator,
+  Heart,
+  Moon,
+  Volume2,
+  VolumeX,
+  Sparkles,
 } from 'lucide-react';
-import MavisMascot from './components/MavisMascot';
+import ThamieLogo from './components/ThamieLogo';
 import UploadZone from './components/UploadZone';
 import InteractiveExercise from './components/InteractiveExercise';
 import SavedLibrary from './components/SavedLibrary';
@@ -122,14 +130,23 @@ import { DEMO_WORKSHEET } from './data/demoWorksheet';
 
 export default function App() {
   const { lang, setLang, t, languages } = useLanguage();
-  const { themeMode, effectiveTheme, setThemeMode, now, timeMeta } = useTheme();
+  const {
+    themeMode,
+    effectiveTheme,
+    setThemeMode,
+    effectsEnabled,
+    toggleEffectsEnabled,
+    now,
+    timeMeta,
+  } = useTheme();
 
+  // Compact HH:MM clock (no seconds, cleaner visual rhythm)
   const liveClockStr = useMemo(() => {
     const pad = (n) => String(n).padStart(2, '0');
-    return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
   }, [now]);
 
-  // Compact Navbar Dropdown State ('lang' | 'theme' | null) with outside-click & Escape auto-close
+  // Compact Navbar Dropdown State ('theme' | 'lang' | 'avatar' | null) with outside-click & Escape auto-close
   const [openNavMenu, setOpenNavMenu] = useState(null);
   const navDropdownRef = useRef(null);
 
@@ -1767,16 +1784,6 @@ export default function App() {
           badge: musicPlaying ? '♪' : pomodoroRunning ? '🍅' : null,
           badgeStyle: 'bg-[#EEFAF5] text-[#265C46] border border-[#A8E6CF]',
         },
-        ...(isAdmin
-          ? [
-              {
-                id: 'admin',
-                label: t('nav.admin'),
-                icon: null,
-                isAdminTab: true,
-              },
-            ]
-          : []),
       ];
 
   const isNavItemActive = (itemId) =>
@@ -1799,14 +1806,16 @@ export default function App() {
   if (isUserBanned) {
     return (
       <div className="min-h-screen relative flex items-center justify-center p-4">
-        <AmbientSkyCanvas />
+        <AmbientSkyCanvas effectsEnabled={effectsEnabled} />
         <ClickBurstOverlay />
         <div className="relative z-10 w-full max-w-lg rounded-3xl bg-[#FFFDF5]/95 backdrop-blur-md border-2 border-[#FF8B94] shadow-float overflow-hidden animate-pop-in">
           <div className="px-6 py-7 sm:px-8 bg-gradient-to-r from-[#FFE3E6] via-[#FFFDF5] to-[#FFF3CC] border-b-2 border-[#F2D3D6] text-center">
             <div className="flex items-center justify-center gap-2.5 mb-4">
-              <MavisMascot size={54} mood="happy" />
-              <div className="w-14 h-14 rounded-3xl bg-[#FFF0F1] border-2 border-[#FF8B94] flex items-center justify-center shadow-sm">
-                <Lock className="w-7 h-7 text-[#C4454F]" />
+              <span className="w-14 h-14 rounded-2xl glass-inset flex items-center justify-center text-[#5C4033]">
+                <ThamieLogo size={32} />
+              </span>
+              <div className="w-14 h-14 rounded-2xl bg-[#FFF0F1] flex items-center justify-center">
+                <Lock className="w-6 h-6 text-[#C4454F]" strokeWidth={1.75} />
               </div>
             </div>
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#FF8B94] text-white text-xs font-black mb-3">
@@ -1845,255 +1854,172 @@ export default function App() {
 
   return (
     <div className="min-h-screen relative flex flex-col">
-      {/* Live 24-Hour Ghibli Nature Landscape, Sun/Moon, 4-Layer Meadow/Stream, SVG Butterflies/Blossoms & Zen Mode */}
-      <AmbientSkyCanvas zenMode={isZenMode} />
+      {/* Layer 1 Video/Photo Backdrop + Layer 2 Living Sky & Nature Effects */}
+      <AmbientSkyCanvas zenMode={isZenMode} effectsEnabled={effectsEnabled} />
       {/* Top-most Full-Screen Click-Burst Overlay (z-[9999] — fires everywhere on pointerdown!) */}
       <ClickBurstOverlay />
 
-      {/* Top Navbar (hidden cleanly in Fullscreen Zen Mode) */}
+      {/* Single-Row Ultra-Compact 56px Frosted-Glass Navbar (hidden cleanly in Zen Mode) */}
       {!isZenMode && (
-      <header className="sticky top-0 z-40 bg-[#FFFDF5]/90 backdrop-blur-md border-b-2 border-[#EFE2D2]">
-        {/* Compact Top Utility Bar: Live Clock + 4-Language Switcher + 3-Mode Smart Theme */}
-        <div className="border-b border-[#EFE2D2]/85 bg-[#FFF8E3]/75">
-          <div className="max-w-7xl mx-auto px-3 sm:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-            {/* Real-time Clock & Time-of-Day Badge */}
-            <div
-              className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/90 border border-[#EFE2D2] font-extrabold text-[#5C4033] shadow-sm"
-              title={
-                effectiveTheme === 'night'
-                  ? t('theme.activeNightHint')
-                  : t('theme.activeDayHint')
-              }
+      <header ref={navDropdownRef} className="sticky top-0 z-40 nav-glass-bar">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
+          {/* LEFT: Minimalist Thamie SVG Brand Mark + Thamie Study + 9-Dot Ecosystem App Switcher */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
+            <button
+              type="button"
+              onClick={() => {
+                if (!isStudentMode) setLastQuickView('upload');
+                setActiveTab(isStudentMode ? 'study' : 'upload');
+              }}
+              className="flex items-center gap-2 shrink-0 group text-left pr-1"
             >
-              <span aria-hidden="true">{timeMeta.icon}</span>
-              <span className="font-mono tracking-tight text-xs">{liveClockStr}</span>
-              <span className="text-[#8C6D5D] font-bold hidden xs:inline">
-                · {t(`clock.${timeMeta.period}`)}
+              <ThamieLogo
+                size={26}
+                className="text-[#5C4033] group-hover:scale-105 transition-transform shrink-0"
+              />
+              <span className="font-display font-bold text-[17px] sm:text-lg tracking-tight text-[#5C4033] leading-none">
+                Thamie<span className="font-semibold text-[#D97A87] ml-1">Study</span>
               </span>
-            </div>
+            </button>
 
-            {/* Right Utility Controls: 2 Compact Dropdown Icon Buttons (Language & Theme) */}
-            <div ref={navDropdownRef} className="flex items-center gap-1.5 ml-auto relative">
-              {/* Button 1: Language Dropdown (🌐 VI / EN / ZH / FR) */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setOpenNavMenu((prev) => (prev === 'lang' ? null : 'lang'))
-                  }
-                  aria-haspopup="menu"
-                  aria-expanded={openNavMenu === 'lang'}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-extrabold transition-all shadow-sm ${
-                    openNavMenu === 'lang'
-                      ? 'bg-[#FADADD] text-[#5C4033] border-[#E8B4BA]'
-                      : 'bg-white/90 hover:bg-white text-[#5C4033] border-[#EFE2D2]'
-                  }`}
-                  title={t(`langMenu.${lang}`)}
-                >
-                  <span aria-hidden="true">🌐</span>
-                  <span className="tracking-wide">{lang.toUpperCase()}</span>
-                  <ChevronDown
-                    className={`w-3 h-3 opacity-70 transition-transform ${
-                      openNavMenu === 'lang' ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {openNavMenu === 'lang' && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float p-1.5 z-50 animate-pop-in"
-                  >
-                    {languages.map((item) => {
-                      const active = lang === item.code;
-                      return (
-                        <button
-                          key={item.code}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          onClick={() => {
-                            setLang(item.code);
-                            setOpenNavMenu(null);
-                          }}
-                          className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-between gap-2 transition-colors ${
-                            active
-                              ? 'bg-[#FCE8EA] text-[#5C4033]'
-                              : 'text-[#7D5D4E] hover:bg-[#FFF8E3] hover:text-[#5C4033]'
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2 truncate">
-                            <span className="text-sm leading-none">{item.flag}</span>
-                            <span className="truncate">{t(`langMenu.${item.code}`)}</span>
-                          </span>
-                          {active && <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Button 2: 2-Section Time-of-Day Theme Preset Dropdown */}
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setOpenNavMenu((prev) => (prev === 'theme' ? null : 'theme'))
-                  }
-                  aria-haspopup="menu"
-                  aria-expanded={openNavMenu === 'theme'}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl border text-xs font-extrabold transition-all shadow-sm ${
-                    openNavMenu === 'theme'
-                      ? 'bg-[#FADADD] text-[#5C4033] border-[#E8B4BA]'
-                      : 'bg-white/90 hover:bg-white text-[#5C4033] border-[#EFE2D2]'
-                  }`}
-                  title={
-                    themeMode === 'auto'
-                      ? t('theme.autoRealTime')
-                      : themeMode === 'dawn'
-                        ? t('theme.dawn')
-                        : themeMode === 'noon'
-                          ? t('theme.noon')
-                          : themeMode === 'sunset'
-                            ? t('theme.sunset')
-                            : themeMode === 'dusk'
-                              ? t('theme.dusk')
-                              : t('theme.deepNight')
-                  }
-                >
-                  <span aria-hidden="true" className="text-sm leading-none">
-                    {activeThemeIcon}
-                  </span>
-                  <ChevronDown
-                    className={`w-3 h-3 opacity-70 transition-transform ${
-                      openNavMenu === 'theme' ? 'rotate-180' : ''
-                    }`}
-                  />
-                </button>
-
-                {openNavMenu === 'theme' && (
-                  <div
-                    role="menu"
-                    className="absolute right-0 mt-1.5 w-60 rounded-2xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float p-1.5 z-50 animate-pop-in"
-                  >
-                    {/* Section 1: Real-time Automatic */}
-                    <button
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={themeMode === 'auto'}
-                      onClick={() => {
-                        setThemeMode('auto');
-                        setOpenNavMenu(null);
-                      }}
-                      className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-between gap-2 transition-colors ${
-                        themeMode === 'auto'
-                          ? 'bg-[#FCE8EA] text-[#5C4033]'
-                          : 'text-[#7D5D4E] hover:bg-[#FFF8E3] hover:text-[#5C4033]'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-2 truncate">
-                        <span className="text-sm leading-none">🕒</span>
-                        <span className="truncate">{t('theme.autoRealTime')}</span>
-                      </span>
-                      {themeMode === 'auto' && (
-                        <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" />
-                      )}
-                    </button>
-
-                    <div className="my-1.5 border-t border-dashed border-[#EFE2D2]" />
-                    <div className="px-3 py-1 text-[10px] font-black uppercase tracking-wider text-[#9B7B6B]">
-                      {t('theme.fixedTimeSection')}
-                    </div>
-
-                    {/* Section 2: 5 Fixed Time-of-Day Presets */}
-                    {[
-                      { id: 'dawn', icon: '🌅', label: t('theme.dawn') },
-                      { id: 'noon', icon: '☀️', label: t('theme.noon') },
-                      { id: 'sunset', icon: '🌇', label: t('theme.sunset') },
-                      { id: 'dusk', icon: '🌆', label: t('theme.dusk') },
-                      { id: 'night', icon: '🌙', label: t('theme.deepNight') },
-                    ].map((opt) => {
-                      const active = themeMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={active}
-                          onClick={() => {
-                            setThemeMode(opt.id);
-                            setOpenNavMenu(null);
-                          }}
-                          className={`w-full px-3 py-2 rounded-xl text-xs font-extrabold flex items-center justify-between gap-2 transition-colors ${
-                            active
-                              ? 'bg-[#FCE8EA] text-[#5C4033]'
-                              : 'text-[#7D5D4E] hover:bg-[#FFF8E3] hover:text-[#5C4033]'
-                          }`}
-                        >
-                          <span className="inline-flex items-center gap-2 truncate">
-                            <span className="text-sm leading-none">{opt.icon}</span>
-                            <span className="truncate">{opt.label}</span>
-                          </span>
-                          {active && <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Button 3: Interactive Sound Effects Toggle (🔊 On / 🔇 Off) */}
+            {/* Compact 9-Dot Ecosystem App Switcher */}
+            <div className="relative">
               <button
                 type="button"
-                data-sound-toggle="true"
-                onClick={handleToggleSoundEffects}
-                aria-pressed={soundEffectsEnabled}
-                aria-label={
-                  soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')
+                onClick={() =>
+                  setOpenNavMenu((prev) => (prev === 'apps' ? null : 'apps'))
                 }
-                title={soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')}
-                className={`inline-flex items-center justify-center px-2.5 py-1 rounded-xl border text-xs font-extrabold transition-all shadow-sm ${
-                  soundEffectsEnabled
-                    ? 'bg-white/90 hover:bg-white text-[#5C4033] border-[#EFE2D2]'
-                    : 'bg-[#F5EDE4]/85 hover:bg-white text-[#9B7B6B] border-[#E5D4C0] opacity-80'
+                aria-haspopup="menu"
+                aria-expanded={openNavMenu === 'apps'}
+                aria-label={t('apps.switcherTitle')}
+                title={t('apps.switcherTitle')}
+                className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-all ${
+                  openNavMenu === 'apps'
+                    ? 'bg-black/[0.09] text-[#5C4033]'
+                    : 'nav-tab-inactive'
                 }`}
               >
-                <span aria-hidden="true" className="text-sm leading-none">
-                  {soundEffectsEnabled ? '🔊' : '🔇'}
-                </span>
+                <svg
+                  width="15"
+                  height="15"
+                  viewBox="0 0 16 16"
+                  fill="currentColor"
+                  aria-hidden="true"
+                >
+                  <circle cx="3" cy="3" r="1.45" />
+                  <circle cx="8" cy="3" r="1.45" />
+                  <circle cx="13" cy="3" r="1.45" />
+                  <circle cx="3" cy="8" r="1.45" />
+                  <circle cx="8" cy="8" r="1.45" />
+                  <circle cx="13" cy="8" r="1.45" />
+                  <circle cx="3" cy="13" r="1.45" />
+                  <circle cx="8" cy="13" r="1.45" />
+                  <circle cx="13" cy="13" r="1.45" />
+                </svg>
               </button>
+
+              {openNavMenu === 'apps' && (
+                <div
+                  role="menu"
+                  className="absolute left-0 mt-2 w-[304px] rounded-2xl card-pastel p-3 z-50 animate-pop-in"
+                >
+                  <div className="px-1 pb-2 text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
+                    {t('apps.title')}
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      {
+                        id: 'study',
+                        name: 'Thamie Study',
+                        desc: t('apps.studyDesc'),
+                        icon: BookOpenCheck,
+                        accent: 'text-[#D97A87] bg-[#FCE8EA]/70',
+                        active: true,
+                      },
+                      {
+                        id: 'math',
+                        name: 'Thamie Math',
+                        desc: t('apps.mathDesc'),
+                        icon: Calculator,
+                        accent: 'text-sky-600 bg-sky-500/10',
+                        active: false,
+                      },
+                      {
+                        id: 'life',
+                        name: 'Thamie Life',
+                        desc: t('apps.lifeDesc'),
+                        icon: Heart,
+                        accent: 'text-emerald-600 bg-emerald-500/10',
+                        active: false,
+                      },
+                      {
+                        id: 'sleep',
+                        name: 'Thamie Sleep',
+                        desc: t('apps.sleepDesc'),
+                        icon: Moon,
+                        accent: 'text-indigo-500 bg-indigo-500/10',
+                        active: false,
+                      },
+                    ].map((appItem) => {
+                      const AppIcon = appItem.icon;
+                      return (
+                        <button
+                          key={appItem.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenNavMenu(null);
+                            if (appItem.active) {
+                              if (!isStudentMode) setLastQuickView('upload');
+                              setActiveTab(isStudentMode ? 'study' : 'upload');
+                            } else {
+                              notify(
+                                t('apps.comingSoonToast', { name: appItem.name }),
+                                'info'
+                              );
+                            }
+                          }}
+                          className={`group text-left p-2.5 rounded-xl transition-all flex flex-col gap-1.5 ${
+                            appItem.active
+                              ? 'bg-black/[0.06] ring-1 ring-[#E07A8B]/40'
+                              : 'glass-inset hover:bg-black/[0.06]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <span
+                              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${appItem.accent}`}
+                            >
+                              <AppIcon className="w-4 h-4" strokeWidth={1.75} />
+                            </span>
+                            <span
+                              className={`text-[9px] font-bold px-1.5 py-0.5 rounded-full leading-none ${
+                                appItem.active
+                                  ? 'bg-[#E07A8B]/15 text-[#B84B5E]'
+                                  : 'bg-black/[0.05] text-[#8C6D5D]'
+                              }`}
+                            >
+                              {appItem.active ? t('apps.current') : t('apps.comingSoon')}
+                            </span>
+                          </div>
+                          <div>
+                            <div className="text-xs font-extrabold text-[#5C4033] leading-tight">
+                              {appItem.name}
+                            </div>
+                            <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 line-clamp-2">
+                              {appItem.desc}
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-        </div>
 
-        <div className="max-w-7xl mx-auto px-3 sm:px-4 h-16 flex items-center justify-between gap-2">
-          {/* Brand Logo */}
-          <button
-            type="button"
-            onClick={() => {
-              if (!isStudentMode) setLastQuickView('upload');
-              setActiveTab(isStudentMode ? 'study' : 'upload');
-            }}
-            className="flex items-center gap-2 shrink-0 group text-left"
-          >
-            <MavisMascot
-              size={40}
-              mood="happy"
-              className="group-hover:rotate-6 transition-transform"
-            />
-            <div>
-              <span className="font-display font-bold text-xl tracking-tight text-[#5C4033] block leading-none">
-                Mavis<span className="text-[#D97A87]">Study</span>
-              </span>
-              <span className="text-[10px] font-extrabold text-[#9B7B6B] hidden sm:block">
-                {t('nav.tagline')}
-              </span>
-            </div>
-          </button>
-
-          {/* Desktop Navigation Tabs */}
-          <nav className="hidden lg:flex items-center gap-1 bg-[#FFF8E3] p-1.5 rounded-2xl border border-[#EFE2D2]">
+          {/* CENTER: Compact 6-Tab Navigation Switcher (High-Contrast Frosted Pill) */}
+          <nav className="hidden lg:flex items-center gap-0.5 nav-tab-bar p-1 rounded-2xl">
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = isNavItemActive(item.id);
@@ -2102,23 +2028,19 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => handleSelectNavItem(item.id)}
-                  className={`px-2 xl:px-3 py-2 rounded-xl text-xs xl:text-sm font-extrabold transition-all flex items-center gap-1.5 whitespace-nowrap ${
+                  className={`px-2.5 xl:px-3 py-1.5 rounded-xl text-xs xl:text-[13px] font-bold transition-all flex items-center gap-1.5 whitespace-nowrap ${
                     isActive
-                      ? item.isAdminTab
-                        ? 'bg-[#D9A526] text-white shadow-sm'
-                        : 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
-                      : item.isAdminTab
-                        ? 'bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E] hover:bg-[#FFE9A8]'
-                        : item.highlight
-                          ? 'bg-[#FCE8EA] text-[#5C4033] hover:bg-[#FADADD]'
-                          : 'text-[#7D5D4E] hover:bg-white/80 hover:text-[#5C4033]'
+                      ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                      : item.highlight
+                        ? 'bg-[#FCE8EA]/85 text-[#5C4033] hover:bg-[#FADADD]'
+                        : 'nav-tab-inactive'
                   }`}
                 >
-                  {Icon && <Icon className="w-4 h-4 shrink-0" />}
+                  {Icon && <Icon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />}
                   <span>{item.label}</span>
                   {item.badge !== null && item.badge !== undefined && (
                     <span
-                      className={`text-[11px] font-black px-1.5 py-0.5 rounded-full min-w-[20px] text-center ${
+                      className={`text-[10px] font-black px-1.5 py-0.5 rounded-full min-w-[18px] text-center leading-none ${
                         isActive ? 'bg-[#FFE28A] text-[#5C4033]' : item.badgeStyle
                       }`}
                     >
@@ -2130,78 +2052,416 @@ export default function App() {
             })}
           </nav>
 
-          {/* Right Controls: Streak, XP, Settings */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* RIGHT: Strictly 4 Compact Controls (Clock->Theme, Speaker, Language, Circular Avatar->Menu) */}
+          <div className="flex items-center gap-1.5 shrink-0 relative">
             {isStudentMode && (
               <button
                 type="button"
                 onClick={handleExitStudentMode}
-                className="hidden sm:inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border-2 border-[#EFE2D2] bg-[#FFF8E3] hover:bg-[#FADADD]/60 text-xs font-extrabold text-[#5C4033] transition-colors"
+                className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl glass-inset hover:bg-black/[0.06] text-xs font-bold text-[#5C4033] transition-colors"
                 title={t('nav.createNew')}
               >
-                <PlusCircle className="w-3.5 h-3.5" />
+                <PlusCircle className="w-3.5 h-3.5" strokeWidth={1.75} />
                 {t('nav.createNew')}
               </button>
             )}
-            <div
-              title={t('nav.streakTitle')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF0F1] border border-[#FFD4D8] text-xs font-black text-[#C4454F]"
-            >
-              <Flame className="w-4 h-4 fill-[#FF8B94] text-[#E05A66]" />
-              <span>{stats.streak}</span>
+
+            {/* 1. Compact Live Clock (HH:MM) -> Opens 5-Preset Time-of-Day Theme Menu */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() =>
+                  setOpenNavMenu((prev) => (prev === 'theme' ? null : 'theme'))
+                }
+                aria-haspopup="menu"
+                aria-expanded={openNavMenu === 'theme'}
+                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl text-xs font-bold transition-all ${
+                  openNavMenu === 'theme'
+                    ? 'bg-[#FCE8EA] text-[#5C4033]'
+                    : 'nav-control-btn'
+                }`}
+                title={
+                  themeMode === 'auto'
+                    ? t('theme.autoRealTime')
+                    : themeMode === 'dawn'
+                      ? t('theme.dawn')
+                      : themeMode === 'noon'
+                        ? t('theme.noon')
+                        : themeMode === 'sunset'
+                          ? t('theme.sunset')
+                          : themeMode === 'dusk'
+                            ? t('theme.dusk')
+                            : t('theme.deepNight')
+                }
+              >
+                <span aria-hidden="true" className="text-xs leading-none">
+                  {activeThemeIcon}
+                </span>
+                <span className="font-mono tracking-tight text-xs">{liveClockStr}</span>
+              </button>
+
+              {openNavMenu === 'theme' && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-60 rounded-2xl card-pastel p-1.5 z-50 animate-pop-in"
+                >
+                  {/* Section 1: Real-time Automatic */}
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={themeMode === 'auto'}
+                    onClick={() => {
+                      setThemeMode('auto');
+                      setOpenNavMenu(null);
+                    }}
+                    className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
+                      themeMode === 'auto'
+                        ? 'bg-[#FCE8EA] text-[#5C4033]'
+                        : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <span className="text-sm leading-none">🕒</span>
+                      <span className="truncate">{t('theme.autoRealTime')}</span>
+                    </span>
+                    {themeMode === 'auto' && (
+                      <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" strokeWidth={1.75} />
+                    )}
+                  </button>
+
+                  <div className="my-1.5 border-t border-black/[0.06]" />
+                  <div className="px-3 py-1 text-[10px] font-bold uppercase tracking-wider text-[#9B7B6B]">
+                    {t('theme.fixedTimeSection')}
+                  </div>
+
+                  {/* Section 2: 5 Fixed Time-of-Day Presets */}
+                  {[
+                    { id: 'dawn', icon: '🌅', label: t('theme.dawn') },
+                    { id: 'noon', icon: '☀️', label: t('theme.noon') },
+                    { id: 'sunset', icon: '🌇', label: t('theme.sunset') },
+                    { id: 'dusk', icon: '🌆', label: t('theme.dusk') },
+                    { id: 'night', icon: '🌙', label: t('theme.deepNight') },
+                  ].map((opt) => {
+                    const active = themeMode === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        onClick={() => {
+                          setThemeMode(opt.id);
+                          setOpenNavMenu(null);
+                        }}
+                        className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
+                          active
+                            ? 'bg-[#FCE8EA] text-[#5C4033]'
+                            : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <span className="text-sm leading-none">{opt.icon}</span>
+                          <span className="truncate">{opt.label}</span>
+                        </span>
+                        {active && (
+                          <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" strokeWidth={1.75} />
+                        )}
+                      </button>
+                    );
+                  })}
+
+                  <div className="my-1.5 border-t border-black/[0.06]" />
+                  {/* Section 3: Toggle Layer 2 Ambient Effects (ON -> pause Layer 1 video, OFF -> play Layer 1 video) */}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    aria-checked={effectsEnabled}
+                    onClick={toggleEffectsEnabled}
+                    className="w-full px-3 py-2 rounded-xl text-left flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#5C4033] flex items-center gap-1.5">
+                        <Sparkles
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            effectsEnabled ? 'text-[#D97A87]' : 'text-[#8C6D5D]'
+                          }`}
+                          strokeWidth={1.75}
+                        />
+                        <span className="truncate">{t('theme.effectsLabel')}</span>
+                      </div>
+                      <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 truncate">
+                        {effectsEnabled
+                          ? t('theme.effectsToggleDescOn')
+                          : t('theme.effectsToggleDescOff')}
+                      </div>
+                    </div>
+                    <span
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        effectsEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          effectsEnabled ? 'translate-x-4' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                </div>
+              )}
             </div>
 
-            <div
-              title={t('nav.xpTitle')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] text-xs font-black text-[#9C6F04]"
-            >
-              <Star className="w-4 h-4 fill-[#FFE28A] text-[#D9A526]" />
-              <span>{stats.xp}</span>
-            </div>
-
+            {/* 1B. Quick 1-Tap Toggle for Layer 2 Effects (ON -> Static Layer 1 Video, OFF -> Play Layer 1 Video) */}
             <button
               type="button"
-              onClick={() => setShowApiModal(true)}
-              className="p-2 rounded-xl border-2 border-[#EFE2D2] bg-[#FFFDF5] hover:bg-[#FFF8E3] text-[#7D5D4E] hover:text-[#5C4033] transition-all active:translate-y-[1px]"
-              title={t('nav.settingsTitle')}
-              aria-label={t('nav.settingsTitle')}
+              onClick={toggleEffectsEnabled}
+              aria-pressed={effectsEnabled}
+              aria-label={
+                effectsEnabled ? t('theme.effectsOnHint') : t('theme.effectsOffHint')
+              }
+              title={effectsEnabled ? t('theme.effectsOnHint') : t('theme.effectsOffHint')}
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-all ${
+                effectsEnabled
+                  ? 'nav-control-btn text-[#D97A87]'
+                  : 'nav-control-btn opacity-55'
+              }`}
             >
-              <SlidersHorizontal className="w-4 h-4" />
+              <Sparkles className="w-4 h-4" strokeWidth={1.75} />
             </button>
 
-            {/* User Account / Login Button */}
-            {authUser ? (
+            {/* 2. Compact Interactive Sound Effects Button (Thin Lucide Volume) */}
+            <button
+              type="button"
+              data-sound-toggle="true"
+              onClick={handleToggleSoundEffects}
+              aria-pressed={soundEffectsEnabled}
+              aria-label={
+                soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')
+              }
+              title={soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')}
+              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-all ${
+                soundEffectsEnabled
+                  ? 'nav-control-btn'
+                  : 'nav-control-btn opacity-55'
+              }`}
+            >
+              {soundEffectsEnabled ? (
+                <Volume2 className="w-4 h-4" strokeWidth={1.75} />
+              ) : (
+                <VolumeX className="w-4 h-4" strokeWidth={1.75} />
+              )}
+            </button>
+
+            {/* 3. Compact Language Code Pill (VI / EN / ZH / FR) */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => setShowProfileModal(true)}
-                className="inline-flex items-center gap-2 pl-1 pr-2.5 sm:pr-3 py-1 rounded-full border-2 border-[#E8B4BA] bg-[#FCE8EA]/75 hover:bg-[#FADADD] text-[#5C4033] transition-all active:translate-y-[1px]"
-                title={t('nav.profileTitle')}
+                onClick={() =>
+                  setOpenNavMenu((prev) => (prev === 'lang' ? null : 'lang'))
+                }
+                aria-haspopup="menu"
+                aria-expanded={openNavMenu === 'lang'}
+                className={`inline-flex items-center justify-center h-8 px-2.5 rounded-xl text-xs font-bold tracking-wide transition-all ${
+                  openNavMenu === 'lang'
+                    ? 'bg-[#FCE8EA] text-[#5C4033]'
+                    : 'nav-control-btn'
+                }`}
+                title={t(`langMenu.${lang}`)}
               >
-                <UserAvatar
-                  photoURL={userProfile?.photoURL || authUser.photoURL}
-                  displayName={userProfile?.displayName || authUser.displayName || authUser.email}
-                  size="sm"
-                />
-                <span className="hidden sm:inline text-xs font-extrabold max-w-[110px] truncate">
-                  {userProfile?.displayName || authUser.displayName || authUser.email?.split('@')[0]}
-                </span>
+                {lang.toUpperCase()}
               </button>
-            ) : (
+
+              {openNavMenu === 'lang' && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-48 rounded-2xl card-pastel p-1.5 z-50 animate-pop-in"
+                >
+                  {languages.map((item) => {
+                    const active = lang === item.code;
+                    return (
+                      <button
+                        key={item.code}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        onClick={() => {
+                          setLang(item.code);
+                          setOpenNavMenu(null);
+                        }}
+                        className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
+                          active
+                            ? 'bg-[#FCE8EA] text-[#5C4033]'
+                            : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
+                        }`}
+                      >
+                        <span className="inline-flex items-center gap-2 truncate">
+                          <span className="text-sm leading-none">{item.flag}</span>
+                          <span className="truncate">{t(`langMenu.${item.code}`)}</span>
+                        </span>
+                        {active && (
+                          <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" strokeWidth={1.75} />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 4. Circular User Avatar -> Opens Account Dropdown (Name, Streak, XP, Profile, Admin, Settings, Sign Out/In) */}
+            <div className="relative">
               <button
                 type="button"
-                onClick={() => setShowAuthModal(true)}
-                className="btn-pink px-3 py-1.5 text-xs shrink-0"
-                title={t('nav.loginTitle')}
+                onClick={() =>
+                  setOpenNavMenu((prev) => (prev === 'avatar' ? null : 'avatar'))
+                }
+                aria-haspopup="menu"
+                aria-expanded={openNavMenu === 'avatar'}
+                aria-label={authUser ? t('nav.profileTitle') : t('nav.loginTitle')}
+                title={
+                  authUser
+                    ? userProfile?.displayName || authUser.displayName || authUser.email
+                    : t('nav.guestLabel')
+                }
+                className={`relative w-8 h-8 rounded-full flex items-center justify-center transition-all overflow-hidden ${
+                  openNavMenu === 'avatar'
+                    ? 'ring-2 ring-[#E07A8B]/60'
+                    : 'ring-1 ring-black/[0.08] bg-black/[0.04] hover:ring-[#E07A8B]/50'
+                }`}
               >
-                <LogIn className="w-3.5 h-3.5" />
-                <span>{t('nav.login')}</span>
+                {authUser ? (
+                  <UserAvatar
+                    photoURL={userProfile?.photoURL || authUser.photoURL}
+                    displayName={userProfile?.displayName || authUser.displayName || authUser.email}
+                    size="sm"
+                  />
+                ) : (
+                  <User className="w-4 h-4 text-[#5C4033]" strokeWidth={1.75} />
+                )}
               </button>
-            )}
+
+              {openNavMenu === 'avatar' && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-64 rounded-2xl card-pastel p-2 z-50 animate-pop-in space-y-1.5"
+                >
+                  {/* User Identity + Streak & XP Summary (Borderless Inset) */}
+                  <div className="px-3 py-2.5 rounded-xl glass-inset">
+                    <div className="font-bold text-sm text-[#5C4033] truncate">
+                      {authUser
+                        ? userProfile?.displayName ||
+                          authUser.displayName ||
+                          authUser.email?.split('@')[0]
+                        : t('nav.guestLabel')}
+                    </div>
+                    {authUser?.email && (
+                      <div className="text-[11px] font-medium text-[#8C6D5D] truncate">
+                        {authUser.email}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-2 mt-2">
+                      <span
+                        title={t('nav.streakTitle')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#FFF0F1] text-xs font-bold text-[#C4454F]"
+                      >
+                        <Flame className="w-3.5 h-3.5 text-[#E05A66]" strokeWidth={1.75} />
+                        {stats.streak}
+                      </span>
+                      <span
+                        title={t('nav.xpTitle')}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#FFF3CC] text-xs font-bold text-[#9C6F04]"
+                      >
+                        <Star className="w-3.5 h-3.5 text-[#D9A526]" strokeWidth={1.75} />
+                        {stats.xp} XP
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Action Links */}
+                  <div className="space-y-0.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenNavMenu(null);
+                        setShowProfileModal(true);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-bold text-[#5C4033] hover:bg-black/[0.04] flex items-center gap-2.5 transition-colors"
+                    >
+                      <User className="w-4 h-4 text-[#D97A87] shrink-0" strokeWidth={1.75} />
+                      <span>{t('nav.profileMenu')}</span>
+                    </button>
+
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenNavMenu(null);
+                          setActiveTab('admin');
+                        }}
+                        className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors ${
+                          activeTab === 'admin'
+                            ? 'bg-[#FFF3CC] text-[#8F6500]'
+                            : 'text-[#8F6500] hover:bg-black/[0.04]'
+                        }`}
+                      >
+                        <Crown className="w-4 h-4 text-[#D9A526] shrink-0" strokeWidth={1.75} />
+                        <span>{t('nav.admin')}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenNavMenu(null);
+                        setShowApiModal(true);
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-bold text-[#5C4033] hover:bg-black/[0.04] flex items-center gap-2.5 transition-colors"
+                    >
+                      <SlidersHorizontal className="w-4 h-4 text-[#7D5D4E] shrink-0" strokeWidth={1.75} />
+                      <span>{t('nav.settingsMenu')}</span>
+                    </button>
+                  </div>
+
+                  <div className="border-t border-black/[0.06] pt-1">
+                    {authUser ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenNavMenu(null);
+                          handleSignOut();
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-bold text-[#B93440] hover:bg-[#FFF0F1] flex items-center gap-2.5 transition-colors"
+                      >
+                        <LogOut className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                        <span>{t('nav.signOut')}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setOpenNavMenu(null);
+                          setShowAuthModal(true);
+                        }}
+                        className="w-full px-3 py-2 rounded-xl text-xs font-bold text-[#265C46] bg-[#EEFAF5] hover:bg-[#D4F5E6] flex items-center gap-2.5 transition-colors"
+                      >
+                        <LogIn className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+                        <span>{t('nav.login')}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
         {/* Mobile / Tablet Navigation Tabs */}
-        <div className="lg:hidden border-t border-[#F2E8DC] px-3 py-2 flex items-center gap-1.5 overflow-x-auto bg-[#FFFDF5]">
+        <div className="lg:hidden border-t border-black/[0.06] px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = isNavItemActive(item.id);
@@ -2210,17 +2470,13 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectNavItem(item.id)}
-                className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1.5 transition-all ${
+                className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
                   isActive
-                    ? item.isAdminTab
-                      ? 'bg-[#D9A526] text-white'
-                      : 'bg-[#5C4033] text-[#FFFDF5]'
-                    : item.isAdminTab
-                      ? 'bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]'
-                      : 'bg-[#FFF8E3] text-[#7D5D4E] border border-[#EFE2D2]'
+                    ? 'bg-[#5C4033] text-[#FFFDF5]'
+                    : 'nav-tab-bar nav-tab-inactive'
                 }`}
               >
-                {Icon && <Icon className="w-3.5 h-3.5" />}
+                {Icon && <Icon className="w-3.5 h-3.5" strokeWidth={1.75} />}
                 <span>{item.label}</span>
                 {item.badge !== null && item.badge !== undefined && (
                   <span
@@ -2252,7 +2508,7 @@ export default function App() {
                 ? activeRoadmapDoc?.worksheet?.title || 'Học theo lộ trình'
                 : activeTab === 'mistakes'
                   ? 'Sổ tay lỗi sai'
-                  : 'MavisStudy'
+                  : 'Thamie Study'
           }
           flashcards={flashcards}
           activeTab={activeTab}
@@ -2478,25 +2734,25 @@ export default function App() {
         onStopAndClose={handleStopAndCloseMiniPlayer}
       />
 
-      {/* Toast Notifications */}
+      {/* Toast Notifications (Sleek 1-Layer Frosted Glass) */}
       <div className="fixed bottom-5 left-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto rounded-2xl border-2 px-4 py-3 shadow-float flex items-start gap-2.5 text-xs sm:text-sm font-bold animate-pop-in ${
+            className={`pointer-events-auto rounded-2xl card-pastel px-4 py-3 flex items-start gap-2.5 text-xs sm:text-sm font-bold animate-pop-in ${
               toast.type === 'success'
-                ? 'bg-[#EEFAF5] border-[#A8E6CF] text-[#265C46]'
+                ? 'text-[#265C46]'
                 : toast.type === 'error'
-                  ? 'bg-[#FFF0F1] border-[#FF8B94] text-[#B93440]'
-                  : 'bg-[#FFFDF5] border-[#E8B4BA] text-[#5C4033]'
+                  ? 'text-[#B93440]'
+                  : 'text-[#5C4033]'
             }`}
           >
             {toast.type === 'success' ? (
-              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+              <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" strokeWidth={1.75} />
             ) : toast.type === 'error' ? (
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" strokeWidth={1.75} />
             ) : (
-              <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#D97A87]" />
+              <Info className="w-4 h-4 shrink-0 mt-0.5 text-[#D97A87]" strokeWidth={1.75} />
             )}
             <span className="flex-1 leading-snug">{toast.message}</span>
             <button
@@ -2505,13 +2761,13 @@ export default function App() {
               className="opacity-65 hover:opacity-100 shrink-0"
               aria-label="Đóng thông báo"
             >
-              <X className="w-4 h-4" />
+              <X className="w-4 h-4" strokeWidth={1.75} />
             </button>
           </div>
         ))}
       </div>
 
-      {/* Draggable Floating Assistant ("Trợ lý Mavis" — hidden cleanly in Zen Mode) */}
+      {/* Draggable Floating Assistant ("Trợ lý Thamie" — hidden cleanly in Zen Mode) */}
       {!isUserBanned && !isZenMode && (
         <FloatingAssistant
           apiKey={apiKey}
@@ -2544,7 +2800,7 @@ export default function App() {
         onClose={() => setShowAuthModal(false)}
         onAuthSuccess={(signedInUser, via) => {
           const label =
-            signedInUser?.displayName || signedInUser?.email?.split('@')[0] || 'Mavis';
+            signedInUser?.displayName || signedInUser?.email?.split('@')[0] || 'Thamie';
           notify(
             via === 'register'
               ? t('toasts.welcomeNew', { name: label })

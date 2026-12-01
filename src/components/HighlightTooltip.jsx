@@ -331,7 +331,7 @@ export default function HighlightTooltip({
         explanation: '',
         example: contextSentence || '',
         exampleVi: '',
-        sourceTitle: worksheetTitle || 'Bài tập MavisStudy',
+        sourceTitle: worksheetTitle || 'Bài tập Thamie Study',
         deckId: 'daily',
         deckName: 'Từ vựng học hàng ngày',
         deck_name: 'Từ vựng học hàng ngày',

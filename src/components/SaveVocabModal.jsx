@@ -160,7 +160,7 @@ export default function SaveVocabModal({
             `Trích xuất từ ${cand.source === 'word_bank' ? 'Hộp từ vựng (Word Bank)' : 'Từ vựng trọng tâm'} của bài "${defaultDeckName}".`,
           example: aiData?.example_sentence || preset.example_sentence || '',
           exampleVi: aiData?.example_vi || preset.example_vi || '',
-          sourceTitle: defaultDeckName || 'Bài tập MavisStudy',
+          sourceTitle: defaultDeckName || 'Bài tập Thamie Study',
           deckId: targetDeckId,
           deckName: targetDeckName,
           deck_name: targetDeckName,
@@ -210,7 +210,7 @@ export default function SaveVocabModal({
                 Lưu từ vựng vào Thẻ ghi nhớ
               </h3>
               <p className="text-xs text-[#7D5D4E]">
-                Chọn từ cần học — Mavis AI sẽ tự tra phiên âm, dịch nghĩa &amp; tạo ví dụ!
+                Chọn từ cần học — Thamie AI sẽ tự tra phiên âm, dịch nghĩa &amp; tạo ví dụ!
               </p>
             </div>
           </div>
@@ -421,7 +421,7 @@ export default function SaveVocabModal({
             {isSaving ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Mavis AI đang dịch &amp; tạo thẻ...
+                Thamie AI đang dịch &amp; tạo thẻ...
               </>
             ) : (
               <>

@@ -3,7 +3,6 @@ import {
   UploadCloud,
   Image as ImageIcon,
   FileText,
-  ClipboardPaste,
   Sparkles,
   CheckCircle2,
   X,
@@ -16,8 +15,10 @@ import {
   Wand2,
   Headphones,
   Link2,
+  KeyRound,
+  ArrowRight,
 } from 'lucide-react';
-import MavisMascot from './MavisMascot';
+import ThamieLogo from './ThamieLogo';
 import Tooltip, { InfoTooltip } from './Tooltip';
 import { useLanguage } from '../context/LanguageContext';
 import {
@@ -39,19 +40,15 @@ import {
 } from '../utils/fileParser';
 
 const SCAN_MESSAGES = [
-  'Mavis đang bật kính lúp X-Quang quét tài liệu & trích xuất ngữ cảnh RAG...',
+  'Thamie đang quét tài liệu & trích xuất ngữ cảnh bài đọc...',
   'Đang đối chiếu đoạn văn gốc và tìm phần Đáp án (Answer Key) trong tài liệu...',
-  'Đang tạo các ô điền từ {{blank}}, phân tích tư duy chi tiết & bản dịch cả đoạn văn...',
-  'Sắp xong rồi nè! Đang hoàn thiện giao diện bài tập tương tác...',
+  'Đang tạo các ô điền từ tương tác, phân tích chi tiết & bản dịch chuẩn xác...',
+  'Sắp xong rồi! Đang hoàn thiện giao diện bài tập...',
 ];
 
 export default function UploadZone({
-  hasApiKey,
-  serverKeyConfigured,
-  hasUserApiKey,
   activeDocument = null,
   onResumeActiveDocument,
-  onOpenApiKeyModal,
   onGenerateWorksheet,
   onLoadDemo,
   onNotify,
@@ -63,19 +60,19 @@ export default function UploadZone({
 
   // Uploaded file states
   const [images, setImages] = useState([]);
-  const [docxData, setDocxData] = useState(null); // { fileName, text }
+  const [docxData, setDocxData] = useState(null);
   const [pastedText, setPastedText] = useState('');
 
   // PDF selector state
-  const [pdfState, setPdfState] = useState(null); // { pdfDoc, fileName, numPages, thumbnails, selectedPages }
+  const [pdfState, setPdfState] = useState(null);
   const [loadingPdf, setLoadingPdf] = useState(false);
 
-  // Optional Answer Key state
+  // Optional Answer Key state (collapsed by default)
   const [showAnswerKey, setShowAnswerKey] = useState(false);
   const [answerKeyImages, setAnswerKeyImages] = useState([]);
   const [answerKeyText, setAnswerKeyText] = useState('');
 
-  // Optional Listening Audio state (Local MP3/M4A/WAV -> IndexedDB, or Google Drive / YouTube link)
+  // Optional Listening Audio state (collapsed by default)
   const [showAudioBox, setShowAudioBox] = useState(false);
   const [audioFile, setAudioFile] = useState(null);
   const [audioUrlInput, setAudioUrlInput] = useState('');
@@ -372,13 +369,16 @@ export default function UploadZone({
     setPastedText('');
   };
 
+  const hasAnswerKeyAttached = answerKeyImages.length > 0 || Boolean(answerKeyText.trim());
+  const hasAudioAttached = Boolean(audioFile) || Boolean(audioUrlInput.trim());
+
   return (
-    <div className="max-w-5xl mx-auto px-4 pb-20 pt-4">
+    <div className="max-w-2xl mx-auto px-4 pb-24 pt-6 sm:pt-9 space-y-4">
       {/* Quick-Resume Strip if user has an active exercise open */}
       {activeDocument?.worksheet && onResumeActiveDocument && (
-        <div className="mb-4 rounded-2xl bg-gradient-to-r from-[#EEFAF5] via-[#FFFDF5] to-[#FCE8EA]/80 border-2 border-[#A8E6CF] px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm animate-pop-in">
-          <div className="flex items-center gap-2 min-w-0 text-xs sm:text-sm font-extrabold text-[#5C4033]">
-            <BookOpenCheck className="w-4 h-4 text-[#265C46] shrink-0" />
+        <div className="card-pastel px-4 py-3 flex flex-wrap items-center justify-between gap-2 animate-pop-in">
+          <div className="flex items-center gap-2.5 min-w-0 text-xs sm:text-sm font-bold text-[#5C4033]">
+            <BookOpenCheck className="w-4 h-4 text-[#265C46] shrink-0" strokeWidth={1.75} />
             <span className="truncate">
               {t('upload.activeBanner')} <strong>{activeDocument.worksheet.title}</strong>
             </span>
@@ -393,82 +393,72 @@ export default function UploadZone({
         </div>
       )}
 
-      {/* Minimal 1-Line Frosted Glass Header Bar */}
-      <div className="page-header-glass px-5 py-3.5 mb-5 flex items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-9 h-9 rounded-2xl bg-[#FADADD] border-2 border-[#EAB8BF] flex items-center justify-center shrink-0">
-            <BookOpenCheck className="w-4 h-4 text-[#5C4033]" />
-          </span>
-          <h1 className="page-header-title font-display text-xl sm:text-2xl truncate">
-            {t('nav.quickStudy')}
-          </h1>
-          <InfoTooltip content={t('upload.heroDesc')} position="bottom" />
-        </div>
-
-        <Tooltip content={t('library.openDemoBtn')} position="left">
-          <button
-            type="button"
-            onClick={onLoadDemo}
-            disabled={isProcessing}
-            className="btn-butter px-4 py-2 text-xs sm:text-sm shrink-0"
-          >
-            <Wand2 className="w-4 h-4" />
-            <span>{t('upload.tryDemoBtn')}</span>
-          </button>
-        </Tooltip>
-      </div>
-
-      {/* Main Input Card */}
-      <div className="card-pastel p-5 sm:p-6 relative">
+      {/* Single-Layer Luxury Frosted Glass Workspace */}
+      <div className="card-pastel p-6 sm:p-8 relative">
         {/* Scanning Overlay */}
         {isProcessing && (
-          <div className="absolute inset-0 z-20 rounded-2xl bg-[#FFFDF5]/95 backdrop-blur-sm flex flex-col items-center justify-center p-6 text-center animate-pop-in">
-            <div className="relative mb-4">
-              <div className="w-24 h-24 rounded-full bg-[#FADADD]/70 animate-ping absolute inset-0" />
-              <MavisMascot size={96} mood="thinking" className="relative z-10 animate-wiggle" />
+          <div className="absolute inset-0 z-20 rounded-3xl bg-white/90 backdrop-blur-xl flex flex-col items-center justify-center p-8 text-center animate-pop-in">
+            <div className="relative mb-5">
+              <div className="w-20 h-20 rounded-full bg-[#E07A8B]/20 animate-ping absolute inset-0" />
+              <div className="relative z-10 w-20 h-20 rounded-3xl glass-inset flex items-center justify-center text-[#5C4033]">
+                <ThamieLogo size={40} />
+              </div>
             </div>
-            <h3 className="font-display text-xl font-bold text-[#5C4033] mb-2">
-              Đang phân tích tài liệu...
+            <h3 className="font-display text-lg sm:text-xl font-bold text-[#5C4033] mb-2">
+              {t('upload.converting')}
             </h3>
-            <p className="text-[#7D5D4E] font-semibold max-w-md text-sm sm:text-base min-h-[48px]">
+            <p className="text-[#7D5D4E] font-medium max-w-sm text-sm min-h-[44px]">
               {SCAN_MESSAGES[scanMsgIndex]}
             </p>
           </div>
         )}
 
-        {/* Compact Mode Switch Tabs */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="inline-flex bg-[#FFF8E3] p-1 rounded-2xl border border-[#EFE2D2]">
+        {/* Top Bar: Mode Segmented Pill + Subtle Demo Action */}
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
+          <div className="inline-flex items-center gap-1 glass-inset p-1 rounded-2xl">
             <button
               type="button"
               onClick={() => setInputMode('file')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all flex items-center gap-1.5 ${
+              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
                 inputMode === 'file'
-                  ? 'bg-white text-[#5C4033] shadow-sm border border-[#EFE2D2]'
-                  : 'text-[#8C6D5D] hover:text-[#5C4033]'
+                  ? 'bg-white text-[#5C4033] shadow-sm'
+                  : 'text-[#7D5D4E] hover:text-[#5C4033]'
               }`}
             >
-              <UploadCloud className="w-4 h-4" />
+              <UploadCloud className="w-4 h-4" strokeWidth={1.75} />
               Ảnh / PDF / Word
             </button>
             <button
               type="button"
               onClick={() => setInputMode('text')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all flex items-center gap-1.5 ${
+              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
                 inputMode === 'text'
-                  ? 'bg-white text-[#5C4033] shadow-sm border border-[#EFE2D2]'
-                  : 'text-[#8C6D5D] hover:text-[#5C4033]'
+                  ? 'bg-white text-[#5C4033] shadow-sm'
+                  : 'text-[#7D5D4E] hover:text-[#5C4033]'
               }`}
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-4 h-4" strokeWidth={1.75} />
               Dán văn bản
             </button>
           </div>
 
-          <InfoTooltip content={t('upload.dropzoneHint')} position="left" />
+          <div className="flex items-center gap-2">
+            <InfoTooltip content={t('upload.dropzoneHint')} position="bottom" />
+            <Tooltip content={t('library.openDemoBtn')} position="left">
+              <button
+                type="button"
+                onClick={onLoadDemo}
+                disabled={isProcessing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-inset hover:bg-black/[0.06] text-xs font-bold text-[#5C4033] transition-colors shrink-0"
+              >
+                <Wand2 className="w-3.5 h-3.5 text-[#D97A87]" strokeWidth={1.75} />
+                <span>{t('upload.tryDemoBtn')}</span>
+              </button>
+            </Tooltip>
+          </div>
         </div>
 
-        {/* Mode 1: Clean Minimal File Upload Dropzone */}
+        {/* Mode 1: Airy Borderless Dropzone */}
         {inputMode === 'file' ? (
           <div>
             <div
@@ -483,10 +473,10 @@ export default function UploadZone({
                 handleFiles(e.dataTransfer.files, false);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className={`cursor-pointer rounded-3xl border-2 border-dashed transition-all p-7 sm:p-10 text-center ${
+              className={`cursor-pointer rounded-2xl transition-all px-6 py-10 sm:py-12 text-center ${
                 isDragging
-                  ? 'border-[#E88D99] bg-[#FCE8EA]/80 scale-[1.01]'
-                  : 'border-[#DEC9B3] bg-[#FFFDF5] hover:bg-[#FFF8E3]/70 hover:border-[#CCA98A]'
+                  ? 'bg-[#FCE8EA]/70 ring-2 ring-[#E07A8B]/50 scale-[1.005]'
+                  : 'glass-inset hover:bg-black/[0.05] border border-dashed border-black/[0.14]'
               }`}
             >
               <input
@@ -501,29 +491,32 @@ export default function UploadZone({
                 }}
               />
 
-              <div className="w-14 h-14 mx-auto mb-3.5 rounded-2xl bg-[#FADADD] border-2 border-[#EAB8BF] flex items-center justify-center shadow-tactile-pink">
-                <UploadCloud className="w-7 h-7 text-[#5C4033]" />
+              <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-white/80 text-[#5C4033] flex items-center justify-center shadow-sm">
+                <UploadCloud className="w-6 h-6" strokeWidth={1.75} />
               </div>
 
               <h2 className="font-display text-base sm:text-lg font-bold text-[#5C4033]">
                 {t('upload.dropzoneShort')}
               </h2>
+              <p className="text-xs text-[#7D5D4E] mt-1.5 font-medium">
+                PNG · JPG · PDF · Word (.docx)
+              </p>
             </div>
 
             {/* Loading PDF thumbnails */}
             {loadingPdf && (
-              <div className="mt-5 p-5 rounded-2xl bg-[#FFF8E3] border border-[#F1DFB5] flex items-center justify-center gap-3 text-sm font-bold text-[#5C4033]">
-                <Loader2 className="w-5 h-5 animate-spin text-[#D9A526]" />
-                Đang tạo ảnh thu nhỏ các trang PDF để bạn lựa chọn...
+              <div className="mt-4 p-4 rounded-2xl glass-inset flex items-center justify-center gap-3 text-sm font-semibold text-[#5C4033]">
+                <Loader2 className="w-4 h-4 animate-spin text-[#D97A87]" strokeWidth={1.75} />
+                Đang tạo ảnh thu nhỏ các trang PDF...
               </div>
             )}
 
             {/* Uploaded Images Preview */}
             {images.length > 0 && (
-              <div className="mt-5 p-4 rounded-2xl bg-[#FFF8E3]/70 border-2 border-[#EFE2D2]">
+              <div className="mt-4 p-4 rounded-2xl glass-inset">
                 <div className="flex items-center justify-between mb-3">
-                  <span className="text-sm font-extrabold text-[#5C4033] flex items-center gap-2">
-                    <ImageIcon className="w-4 h-4 text-[#D97A87]" />
+                  <span className="text-xs sm:text-sm font-bold text-[#5C4033] flex items-center gap-2">
+                    <ImageIcon className="w-4 h-4 text-[#D97A87]" strokeWidth={1.75} />
                     Đã sẵn sàng {images.length} trang ảnh
                   </span>
                   <div className="flex items-center gap-2">
@@ -531,15 +524,15 @@ export default function UploadZone({
                       <button
                         type="button"
                         onClick={() => fileInputRef.current?.click()}
-                        className="text-xs font-extrabold text-[#5C4033] bg-white hover:bg-[#FADADD]/40 px-3 py-1.5 rounded-xl border border-[#E5D4C0] inline-flex items-center gap-1"
+                        className="text-xs font-bold text-[#5C4033] bg-white/80 hover:bg-white px-2.5 py-1 rounded-lg inline-flex items-center gap-1 transition-colors"
                       >
-                        <Plus className="w-3.5 h-3.5" /> Thêm ảnh
+                        <Plus className="w-3.5 h-3.5" strokeWidth={1.75} /> Thêm ảnh
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={clearUploads}
-                      className="text-xs font-bold text-[#B93440] hover:underline px-2 py-1"
+                      className="text-xs font-semibold text-[#B93440] hover:underline px-1.5 py-1"
                     >
                       Xóa hết
                     </button>
@@ -549,14 +542,14 @@ export default function UploadZone({
                   {images.map((img, idx) => (
                     <div
                       key={img.id}
-                      className="relative group rounded-2xl overflow-hidden border-2 border-[#E5D4C0] bg-white aspect-[3/4]"
+                      className="relative group rounded-xl overflow-hidden bg-white aspect-[3/4] shadow-sm"
                     >
                       <img
                         src={img.dataUrl}
                         alt={img.name}
                         className="w-full h-full object-cover"
                       />
-                      <span className="absolute bottom-1.5 left-1.5 bg-[#5C4033]/85 text-[#FFFDF5] text-[11px] font-bold px-2 py-0.5 rounded-lg">
+                      <span className="absolute bottom-1.5 left-1.5 bg-slate-900/75 text-white text-[10px] font-bold px-2 py-0.5 rounded-md backdrop-blur-sm">
                         Trang {idx + 1}
                       </span>
                       <button
@@ -564,10 +557,10 @@ export default function UploadZone({
                         onClick={() =>
                           setImages((prev) => prev.filter((item) => item.id !== img.id))
                         }
-                        className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-[#FF8B94] text-white flex items-center justify-center shadow hover:bg-[#EB5E6A]"
+                        className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-900/70 text-white flex items-center justify-center hover:bg-rose-500 transition-colors"
                         title="Xóa ảnh này"
                       >
-                        <X className="w-4 h-4" />
+                        <X className="w-3.5 h-3.5" strokeWidth={1.75} />
                       </button>
                     </div>
                   ))}
@@ -577,34 +570,33 @@ export default function UploadZone({
 
             {/* PDF Page Selector */}
             {pdfState && (
-              <div className="mt-5 p-4 sm:p-5 rounded-2xl bg-[#FFF8E3]/80 border-2 border-[#EFE2D2]">
+              <div className="mt-4 p-4 rounded-2xl glass-inset">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <div>
-                    <h3 className="text-sm sm:text-base font-extrabold text-[#5C4033] flex items-center gap-2">
-                      <FileCheck2 className="w-4 h-4 text-[#2E7D5E]" />
-                      {pdfState.fileName} ({pdfState.numPages} trang)
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-bold text-[#5C4033] flex items-center gap-2 truncate">
+                      <FileCheck2 className="w-4 h-4 text-[#2E7D5E] shrink-0" strokeWidth={1.75} />
+                      <span className="truncate">
+                        {pdfState.fileName} ({pdfState.numPages} trang)
+                      </span>
                     </h3>
                     <p className="text-xs text-[#7D5D4E] mt-0.5">
-                      Nhấn chọn từ 1 đến 3 trang bạn muốn làm bài (đang chọn trang:{' '}
-                      <span className="font-extrabold text-[#5C4033]">
+                      Chọn 1–3 trang (đang chọn:{' '}
+                      <span className="font-bold text-[#5C4033]">
                         {pdfState.selectedPages.join(', ')}
                       </span>
-                      ) —{' '}
-                      <span className="text-[#265C46] font-extrabold">
-                        RAG tự động đọc cả đoạn văn gốc &amp; đáp án cuối file PDF để đối chiếu!
-                      </span>
+                      )
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={clearUploads}
-                    className="text-xs font-bold text-[#B93440] bg-white px-3 py-1.5 rounded-xl border border-[#FFD9DC] hover:bg-[#FFF0F1]"
+                    className="text-xs font-bold text-[#B93440] bg-white/80 px-2.5 py-1 rounded-lg hover:bg-white transition-colors"
                   >
-                    Đổi file khác
+                    Đổi file
                   </button>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3 max-h-80 overflow-y-auto pr-1">
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5 max-h-72 overflow-y-auto pr-1">
                   {pdfState.thumbnails.map((thumb) => {
                     const selected = pdfState.selectedPages.includes(thumb.pageNumber);
                     return (
@@ -612,10 +604,10 @@ export default function UploadZone({
                         type="button"
                         key={thumb.pageNumber}
                         onClick={() => togglePdfPage(thumb.pageNumber)}
-                        className={`relative rounded-2xl overflow-hidden border-2 transition-all text-left bg-white ${
+                        className={`relative rounded-xl overflow-hidden transition-all text-left bg-white ${
                           selected
-                            ? 'border-[#5CC49E] ring-2 ring-[#A8E6CF] scale-[0.99]'
-                            : 'border-[#E5D4C0] hover:border-[#CCA98A] opacity-85 hover:opacity-100'
+                            ? 'ring-2 ring-emerald-500 shadow-sm'
+                            : 'opacity-80 hover:opacity-100'
                         }`}
                       >
                         <img
@@ -624,20 +616,22 @@ export default function UploadZone({
                           className="w-full aspect-[3/4] object-cover"
                         />
                         <div
-                          className={`px-2 py-1.5 text-xs font-extrabold flex items-center justify-between ${
-                            selected ? 'bg-[#D4F5E6] text-[#265C46]' : 'bg-[#FFFDF5] text-[#5C4033]'
+                          className={`px-2 py-1 text-[11px] font-bold flex items-center justify-between ${
+                            selected ? 'bg-[#D4F5E6] text-[#265C46]' : 'bg-white text-[#5C4033]'
                           }`}
                         >
-                          <span>Trang {thumb.pageNumber}</span>
-                          {selected && <CheckCircle2 className="w-4 h-4 text-[#2E7D5E]" />}
+                          <span>Tr. {thumb.pageNumber}</span>
+                          {selected && (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-[#2E7D5E]" strokeWidth={1.75} />
+                          )}
                         </div>
                       </button>
                     );
                   })}
                 </div>
                 {pdfState.numPages > 24 && (
-                  <p className="text-xs text-[#8C6D5D] mt-2 italic">
-                    * Đang hiển thị trước 24 trang đầu tiên của file PDF để tối ưu tốc độ trình duyệt.
+                  <p className="text-[11px] text-[#8C6D5D] mt-2 italic">
+                    * Đang hiển thị trước 24 trang đầu tiên của file PDF.
                   </p>
                 )}
               </div>
@@ -645,23 +639,23 @@ export default function UploadZone({
 
             {/* DOCX Preview */}
             {docxData && (
-              <div className="mt-5 p-4 rounded-2xl bg-[#EEFAF5] border-2 border-[#A8E6CF]">
+              <div className="mt-4 p-4 rounded-2xl glass-inset">
                 <div className="flex items-center justify-between gap-2 mb-2">
-                  <div className="flex items-center gap-2 font-extrabold text-sm text-[#265C46]">
-                    <FileCheck2 className="w-4 h-4" />
-                    Đã trích xuất Word: {docxData.fileName}
+                  <div className="flex items-center gap-2 font-bold text-sm text-[#265C46]">
+                    <FileCheck2 className="w-4 h-4" strokeWidth={1.75} />
+                    {docxData.fileName}
                   </div>
                   <button
                     type="button"
                     onClick={clearUploads}
-                    className="text-xs font-bold text-[#B93440] hover:underline"
+                    className="text-xs font-semibold text-[#B93440] hover:underline"
                   >
                     Xóa file
                   </button>
                 </div>
-                <pre className="text-xs sm:text-sm text-[#5C4033] bg-white/90 rounded-xl p-3 max-h-48 overflow-y-auto whitespace-pre-wrap font-sans border border-[#C6EEDB]">
-                  {docxData.text.slice(0, 1400)}
-                  {docxData.text.length > 1400 ? '\n... (còn nữa)' : ''}
+                <pre className="text-xs text-[#5C4033] bg-white/75 rounded-xl p-3 max-h-40 overflow-y-auto whitespace-pre-wrap font-sans">
+                  {docxData.text.slice(0, 1200)}
+                  {docxData.text.length > 1200 ? '\n... (còn nữa)' : ''}
                 </pre>
               </div>
             )}
@@ -669,239 +663,225 @@ export default function UploadZone({
         ) : (
           /* Mode 2: Paste Raw Text */
           <div>
-            <label className="block text-sm font-extrabold text-[#5C4033] mb-2">
-              Dán trực tiếp đề bài, đoạn văn đục lỗ hoặc câu hỏi trắc nghiệm vào đây:
-            </label>
             <textarea
               value={pastedText}
               onChange={(e) => setPastedText(e.target.value)}
-              rows={8}
-              placeholder={`Ví dụ:\n1. She usually _____ (go) to the library on Saturdays.\n2. If it _____ (rain) tomorrow, we will stay at home.\n3. Choose the best answer:\n   What is the capital of Japan?\n   A. Seoul  B. Tokyo  C. Kyoto  D. Osaka`}
-              className="w-full rounded-2xl border-2 border-[#E5D4C0] bg-[#FFFDF5] p-4 text-sm sm:text-base text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:border-[#E8B4BA] focus:bg-white transition-all"
+              rows={7}
+              placeholder={`Dán trực tiếp đề bài, đoạn văn đục lỗ hoặc câu hỏi trắc nghiệm vào đây...\n\nVí dụ:\n1. She usually _____ (go) to the library on Saturdays.\n2. If it _____ (rain) tomorrow, we will stay at home.`}
+              className="w-full rounded-2xl border border-black/[0.08] bg-white/75 p-4 text-sm text-[#5C4033] placeholder-[#A89388] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30 transition-all"
             />
           </div>
         )}
 
-        {/* Optional Answer Key Attachment */}
-        <div className="mt-4 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFFDF5] overflow-visible">
-          <button
-            type="button"
-            onClick={() => setShowAnswerKey((v) => !v)}
-            className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[#FFF8E3]/60 transition-colors rounded-2xl"
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-7 rounded-xl bg-[#FADADD] flex items-center justify-center text-sm shrink-0">
-                🔑
-              </span>
-              <span className="text-sm font-extrabold text-[#5C4033]">
-                Đính kèm đáp án
-              </span>
-              <InfoTooltip
-                content="Tùy chọn — bỏ trống nếu muốn AI tự giải và kiểm chứng đáp án"
-                position="top"
-              />
-            </div>
-            <div className="flex items-center gap-2">
-              {(answerKeyImages.length > 0 || answerKeyText.trim()) && (
-                <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
-                  Đã đính kèm
+        {/* 2 Slim Collapsed 1-Line Optional Rows (Answer Key & Listening Audio) */}
+        <div className="mt-4 space-y-2">
+          {/* Row 1: Optional Answer Key */}
+          <div className="rounded-xl glass-inset overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAnswerKey((v) => !v)}
+              aria-expanded={showAnswerKey}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-black/[0.04] transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <KeyRound className="w-4 h-4 text-[#D97A87] shrink-0" strokeWidth={1.75} />
+                <span className="text-xs sm:text-sm font-semibold text-[#5C4033] truncate">
+                  Đính kèm đáp án
                 </span>
-              )}
+                {hasAnswerKeyAttached && (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] shrink-0">
+                    Đã đính kèm
+                  </span>
+                )}
+              </div>
               {showAnswerKey ? (
-                <ChevronUp className="w-5 h-5 text-[#8C6D5D]" />
+                <ChevronUp className="w-4 h-4 text-[#8C6D5D] shrink-0" strokeWidth={1.75} />
               ) : (
-                <ChevronDown className="w-5 h-5 text-[#8C6D5D]" />
+                <ChevronDown className="w-4 h-4 text-[#8C6D5D] shrink-0" strokeWidth={1.75} />
               )}
-            </div>
-          </button>
+            </button>
 
-          {showAnswerKey && (
-            <div className="p-4 border-t border-[#EFE2D2] bg-white space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => answerKeyInputRef.current?.click()}
-                  className="btn-cream px-3.5 py-2 text-xs"
-                >
-                  <UploadCloud className="w-4 h-4" />
-                  Tải ảnh / PDF / Word đáp án
-                </button>
-                <input
-                  ref={answerKeyInputRef}
-                  type="file"
-                  accept={ACCEPTED_EXTENSIONS}
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    handleFiles(e.target.files, true);
-                    e.target.value = '';
-                  }}
-                />
-                {answerKeyImages.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {answerKeyImages.map((img) => (
-                      <div
-                        key={img.id}
-                        className="inline-flex items-center gap-1.5 bg-[#FCE8EA] px-2.5 py-1 rounded-xl text-xs font-bold text-[#5C4033] border border-[#F2C6CD]"
-                      >
-                        <img
-                          src={img.dataUrl}
-                          alt={img.name}
-                          className="w-5 h-5 rounded object-cover"
-                        />
-                        <span className="max-w-[140px] truncate">{img.name}</span>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setAnswerKeyImages((prev) => prev.filter((i) => i.id !== img.id))
-                          }
-                          className="text-[#B93440] hover:scale-110"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <textarea
-                value={answerKeyText}
-                onChange={(e) => setAnswerKeyText(e.target.value)}
-                rows={2}
-                placeholder="Hoặc dán nhanh chuỗi đáp án vào đây (VD: 1. goes, 2. reading, 3. B, 4. A...)"
-                className="w-full rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] p-3 text-xs sm:text-sm text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Optional Listening Audio Attachment */}
-        <div className="mt-3 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFFDF5] overflow-visible">
-          <button
-            type="button"
-            onClick={() => setShowAudioBox((v) => !v)}
-            className="w-full px-4 py-2.5 flex items-center justify-between text-left hover:bg-[#FFF8E3]/60 transition-colors rounded-2xl"
-          >
-            <div className="flex items-center gap-2.5">
-              <span className="w-7 h-7 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] flex items-center justify-center text-sm shrink-0">
-                <Headphones className="w-4 h-4 text-[#5C4033]" />
-              </span>
-              <span className="text-sm font-extrabold text-[#5C4033]">
-                Thêm file nghe / Link audio
-              </span>
-              <InfoTooltip
-                content="Tùy chọn cho bài Listening — hỗ trợ MP3/M4A/WAV, Google Drive hoặc YouTube"
-                position="top"
-              />
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              {(audioFile || audioUrlInput.trim()) && (
-                <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
-                  Đã gắn audio
-                </span>
-              )}
-              {showAudioBox ? (
-                <ChevronUp className="w-5 h-5 text-[#8C6D5D]" />
-              ) : (
-                <ChevronDown className="w-5 h-5 text-[#8C6D5D]" />
-              )}
-            </div>
-          </button>
-
-          {showAudioBox && (
-            <div className="p-4 border-t border-[#EFE2D2] bg-white space-y-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => audioFileInputRef.current?.click()}
-                  className="btn-pink px-3.5 py-2 text-xs"
-                >
-                  <Headphones className="w-4 h-4" />
-                  Chọn file MP3 / M4A / WAV từ máy
-                </button>
-                <input
-                  ref={audioFileInputRef}
-                  type="file"
-                  accept={ACCEPTED_AUDIO_EXTENSIONS}
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) {
-                      if (!isSupportedAudioFile(f)) {
-                        onNotify?.('Vui lòng chọn file âm thanh MP3, M4A hoặc WAV nhé!', 'error');
-                      } else {
-                        setAudioFile(f);
-                        setAudioUrlInput('');
-                        onNotify?.(`Đã gắn file nghe "${f.name}" (${formatFileSize(f.size)})! 🎧`, 'success');
-                      }
-                    }
-                    e.target.value = '';
-                  }}
-                />
-
-                {audioFile && (
-                  <div className="inline-flex items-center gap-2 bg-[#EEFAF5] px-3 py-1.5 rounded-xl text-xs font-extrabold text-[#265C46] border border-[#A8E6CF]">
-                    <Headphones className="w-3.5 h-3.5 shrink-0" />
-                    <span className="max-w-[200px] truncate">{audioFile.name}</span>
-                    <span className="opacity-75">({formatFileSize(audioFile.size)})</span>
-                    <button
-                      type="button"
-                      onClick={() => setAudioFile(null)}
-                      className="text-[#B93440] hover:scale-110"
-                      title="Gỡ file nghe"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              <div>
-                <div className="relative">
-                  <Link2 className="w-4 h-4 text-[#9B7B6B] absolute left-3 top-1/2 -translate-y-1/2" />
+            {showAnswerKey && (
+              <div className="px-3.5 pb-3.5 pt-2 space-y-2.5 animate-pop-in">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => answerKeyInputRef.current?.click()}
+                    className="btn-cream px-3 py-1.5 text-xs"
+                  >
+                    <UploadCloud className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    Tải ảnh / PDF / Word đáp án
+                  </button>
                   <input
-                    type="url"
-                    value={audioUrlInput}
+                    ref={answerKeyInputRef}
+                    type="file"
+                    accept={ACCEPTED_EXTENSIONS}
+                    multiple
+                    className="hidden"
                     onChange={(e) => {
-                      setAudioUrlInput(e.target.value);
-                      if (e.target.value.trim()) setAudioFile(null);
+                      handleFiles(e.target.files, true);
+                      e.target.value = '';
                     }}
-                    placeholder="Hoặc dán link Google Drive (tự chuyển sang phát trực tiếp) / link YouTube..."
-                    className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] text-xs sm:text-sm text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
                   />
-                </div>
-                {(() => {
-                  const previewParsed = audioUrlInput.trim()
-                    ? parseAudioLink(audioUrlInput.trim())
-                    : null;
-                  if (!previewParsed) return null;
-                  return (
-                    <div className="mt-1.5 text-[11px] font-extrabold text-[#265C46] flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                      {previewParsed.sourceType === 'gdrive'
-                        ? 'Đã nhận diện link Google Drive — tự động chuyển sang uc?export=download để phát trực tiếp!'
-                        : previewParsed.sourceType === 'youtube'
-                          ? 'Đã nhận diện link YouTube — sẽ ghim trình phát ngay trên đầu bài nghe!'
-                          : 'Đã nhận diện link âm thanh trực tuyến!'}
+                  {answerKeyImages.map((img) => (
+                    <div
+                      key={img.id}
+                      className="inline-flex items-center gap-1.5 bg-white/80 px-2 py-1 rounded-lg text-xs font-semibold text-[#5C4033]"
+                    >
+                      <img
+                        src={img.dataUrl}
+                        alt={img.name}
+                        className="w-4 h-4 rounded object-cover"
+                      />
+                      <span className="max-w-[130px] truncate">{img.name}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAnswerKeyImages((prev) => prev.filter((i) => i.id !== img.id))
+                        }
+                        className="text-[#B93440]"
+                      >
+                        <X className="w-3 h-3" strokeWidth={1.75} />
+                      </button>
                     </div>
-                  );
-                })()}
+                  ))}
+                </div>
+
+                <textarea
+                  value={answerKeyText}
+                  onChange={(e) => setAnswerKeyText(e.target.value)}
+                  rows={2}
+                  placeholder="Hoặc dán nhanh chuỗi đáp án (VD: 1. goes, 2. reading, 3. B...)"
+                  className="w-full rounded-xl border border-black/[0.08] bg-white/80 p-2.5 text-xs text-[#5C4033] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
+                />
               </div>
-            </div>
-          )}
+            )}
+          </div>
+
+          {/* Row 2: Optional Listening Audio */}
+          <div className="rounded-xl glass-inset overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAudioBox((v) => !v)}
+              aria-expanded={showAudioBox}
+              className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-black/[0.04] transition-colors"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Headphones className="w-4 h-4 text-[#D97A87] shrink-0" strokeWidth={1.75} />
+                <span className="text-xs sm:text-sm font-semibold text-[#5C4033] truncate">
+                  Thêm file nghe
+                </span>
+                {hasAudioAttached && (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] shrink-0">
+                    Đã gắn audio
+                  </span>
+                )}
+              </div>
+              {showAudioBox ? (
+                <ChevronUp className="w-4 h-4 text-[#8C6D5D] shrink-0" strokeWidth={1.75} />
+              ) : (
+                <ChevronDown className="w-4 h-4 text-[#8C6D5D] shrink-0" strokeWidth={1.75} />
+              )}
+            </button>
+
+            {showAudioBox && (
+              <div className="px-3.5 pb-3.5 pt-2 space-y-2.5 animate-pop-in">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => audioFileInputRef.current?.click()}
+                    className="btn-cream px-3 py-1.5 text-xs"
+                  >
+                    <Headphones className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    Chọn MP3 / M4A / WAV từ máy
+                  </button>
+                  <input
+                    ref={audioFileInputRef}
+                    type="file"
+                    accept={ACCEPTED_AUDIO_EXTENSIONS}
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) {
+                        if (!isSupportedAudioFile(f)) {
+                          onNotify?.('Vui lòng chọn file âm thanh MP3, M4A hoặc WAV nhé!', 'error');
+                        } else {
+                          setAudioFile(f);
+                          setAudioUrlInput('');
+                          onNotify?.(`Đã gắn file nghe "${f.name}" (${formatFileSize(f.size)})!`, 'success');
+                        }
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+
+                  {audioFile && (
+                    <div className="inline-flex items-center gap-1.5 bg-[#EEFAF5] px-2.5 py-1 rounded-lg text-xs font-bold text-[#265C46]">
+                      <Headphones className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                      <span className="max-w-[180px] truncate">{audioFile.name}</span>
+                      <span className="opacity-70">({formatFileSize(audioFile.size)})</span>
+                      <button
+                        type="button"
+                        onClick={() => setAudioFile(null)}
+                        className="text-[#B93440]"
+                        title="Gỡ file nghe"
+                      >
+                        <X className="w-3 h-3" strokeWidth={1.75} />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <div className="relative">
+                    <Link2
+                      className="w-3.5 h-3.5 text-[#9B7B6B] absolute left-3 top-1/2 -translate-y-1/2"
+                      strokeWidth={1.75}
+                    />
+                    <input
+                      type="url"
+                      value={audioUrlInput}
+                      onChange={(e) => {
+                        setAudioUrlInput(e.target.value);
+                        if (e.target.value.trim()) setAudioFile(null);
+                      }}
+                      placeholder="Hoặc dán link Google Drive / YouTube..."
+                      className="w-full pl-8 pr-3 py-2 rounded-xl border border-black/[0.08] bg-white/80 text-xs text-[#5C4033] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
+                    />
+                  </div>
+                  {(() => {
+                    const previewParsed = audioUrlInput.trim()
+                      ? parseAudioLink(audioUrlInput.trim())
+                      : null;
+                    if (!previewParsed) return null;
+                    return (
+                      <div className="mt-1.5 text-[11px] font-bold text-[#265C46] flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                        {previewParsed.sourceType === 'gdrive'
+                          ? 'Đã nhận diện link Google Drive — tự động phát trực tiếp!'
+                          : previewParsed.sourceType === 'youtube'
+                            ? 'Đã nhận diện link YouTube — sẽ ghim trình phát trên đầu bài nghe!'
+                            : 'Đã nhận diện link âm thanh trực tuyến!'}
+                      </div>
+                    );
+                  })()}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Submit CTA */}
-        <div className="mt-5 flex justify-end">
+        {/* Crisp, Deep Primary Submit CTA */}
+        <div className="mt-6">
           <button
             type="button"
             onClick={handleSubmit}
             disabled={isProcessing || !hasContentReady}
-            className="btn-pink px-7 py-3 text-sm sm:text-base w-full sm:w-auto"
+            className="btn-primary-cta w-full py-3.5 px-6 text-sm sm:text-[15px]"
           >
-            <Sparkles className="w-5 h-5" />
-            Tạo bài tập ngay
+            <Sparkles className="w-4 h-4" strokeWidth={1.75} />
+            <span>Tạo bài tập ngay</span>
+            <ArrowRight className="w-4 h-4 opacity-80" strokeWidth={1.75} />
           </button>
         </div>
       </div>

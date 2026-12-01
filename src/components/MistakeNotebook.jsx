@@ -309,8 +309,8 @@ export default function MistakeNotebook({
     <div className="max-w-5xl mx-auto px-4 pb-20 pt-4">
       <div className="page-header-glass px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-9 h-9 rounded-2xl bg-[#FFD9DC] border-2 border-[#FF8B94] flex items-center justify-center shrink-0">
-            <BookX className="w-4 h-4 text-[#B93440]" />
+          <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#B93440]">
+            <BookX className="w-4.5 h-4.5" strokeWidth={1.75} />
           </span>
           <h2 className="page-header-title font-display text-xl sm:text-2xl truncate">
             {t('mistakes.title')}
@@ -325,7 +325,7 @@ export default function MistakeNotebook({
               onClick={() => startPractice(activeMistakes)}
               className="btn-sage px-4 py-2 text-xs sm:text-sm"
             >
-              <Play className="w-4 h-4" />
+              <Play className="w-4 h-4" strokeWidth={1.75} />
               {t('mistakes.drillBtn')} ({activeMistakes.length})
             </button>
           )}
@@ -343,8 +343,8 @@ export default function MistakeNotebook({
 
       {/* High-Contrast Filter Tabs */}
       <div className="flex flex-wrap items-center gap-2 mb-5">
-        <span className="glass-pill-badge w-8 h-8 rounded-xl text-xs font-extrabold inline-flex items-center justify-center">
-          <Filter className="w-3.5 h-3.5" />
+        <span className="glass-pill-badge w-8 h-8 rounded-xl text-xs font-bold inline-flex items-center justify-center">
+          <Filter className="w-3.5 h-3.5" strokeWidth={1.75} />
         </span>
         {[
           { id: 'active', label: `${t('mistakes.filterActive')} (${activeMistakes.length})` },
@@ -438,21 +438,24 @@ export default function MistakeNotebook({
               </p>
 
               <div className="flex flex-wrap gap-2 text-xs sm:text-sm mb-3">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#FFF0F1] border border-[#FF8B94] text-[#B93440] font-bold">
-                  <XCircle className="w-3.5 h-3.5 shrink-0" />
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#FFF0F1] text-[#B93440] font-semibold">
+                  <XCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                   Bạn từng điền:{' '}
                   <span className="line-through">
                     {m.userWrongAnswer || '(bỏ trống)'}
                   </span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#D4F5E6] border border-[#8ADAB9] text-[#265C46] font-extrabold">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#D4F5E6] text-[#265C46] font-bold">
+                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                   Đáp án chuẩn: {m.correctAnswer}
                 </span>
               </div>
 
-              <div className="p-3 rounded-xl bg-[#FFFDF5] border border-[#EFE2D2] text-xs sm:text-sm text-[#5C4033] leading-relaxed">
-                <strong className="text-[#8F6500]">💡 Giải thích: </strong>
+              <div className="p-3.5 rounded-xl glass-inset text-xs sm:text-sm text-[#5C4033] leading-relaxed">
+                <span className="inline-flex items-center gap-1 font-bold text-[#8F6500] mr-1">
+                  <Lightbulb className="w-3.5 h-3.5 inline" strokeWidth={1.75} />
+                  Giải thích:
+                </span>
                 {m.explanationVi}
               </div>
             </div>

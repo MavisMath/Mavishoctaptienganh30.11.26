@@ -90,7 +90,7 @@ export default function ApiKeyModal({
             </div>
             <div>
               <h3 className="font-display font-bold text-lg text-[#5C4033]">
-                Cài đặt Trợ lý AI Mavis
+                Cài đặt Trợ lý AI Thamie
               </h3>
               <p className="text-xs text-[#7D5D4E]">
                 Hệ thống AI chạy sẵn phía máy chủ — không cần nhập API Key
@@ -138,7 +138,7 @@ export default function ApiKeyModal({
               ))}
             </select>
             <p className="text-[11px] text-[#8C6D5D] mt-1">
-              Mavis tự động chuyển sang model dự phòng nếu model chính đang cao tải.
+              Thamie tự động chuyển sang model dự phòng nếu model chính đang cao tải.
             </p>
           </div>
 

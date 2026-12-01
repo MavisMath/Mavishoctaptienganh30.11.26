@@ -102,7 +102,7 @@ export function normalizeFlashcard(raw, decks = []) {
     meaning: meaningVi,
     explanation,
     exampleVi,
-    sourceTitle: String(raw.sourceTitle || deckName || 'MavisStudy').trim(),
+    sourceTitle: String(raw.sourceTitle || deckName || 'Thamie Study').trim(),
     deckId,
     deckName,
     status: raw.status === 'mastered' ? 'mastered' : 'learning',
@@ -377,7 +377,7 @@ export function saveDailyVocabGoal(goal) {
 
 export function getLocalUserProfile() {
   const defaults = {
-    displayName: 'Học viên Mavis',
+    displayName: 'Học viên Thamie',
     studyGoal: 'IELTS 7.0',
     photoURL: '',
   };
@@ -666,7 +666,7 @@ export function resetLocalUserWorkspaceToGuest() {
     completedCount: 0,
   };
   const defaultProfile = {
-    displayName: 'Học viên Mavis',
+    displayName: 'Học viên Thamie',
     studyGoal: 'IELTS 7.0',
     photoURL: '',
   };

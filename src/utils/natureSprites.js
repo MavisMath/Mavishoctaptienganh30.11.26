@@ -21,122 +21,130 @@ function svgToImage(svgMarkup) {
 
 const BUTTERFLY_VARIANTS = [
   {
-    id: 'sakuraFairy', // Hồng phấn thanh thoát
-    upperInner: '#FFF6FA',
-    upperMid: '#FFC4DC',
-    upperOuter: '#F48EB4',
-    lowerInner: '#FFEBF3',
-    lowerOuter: '#EC7EA8',
-    edgeStroke: '#CC5884',
-    veinColor: '#FFFFFF',
-    veinAccent: '#DE6E99',
-    bodyColor: '#6B4250',
+    id: 'ghibliSakuraPink', // Hồng phấn Ghibli đúng dáng bướm bên trái nền thảo nguyên
+    upperInner: '#FFF4F8',
+    upperMid: '#FFB5CF',
+    upperOuter: '#EC7DA4',
+    lowerInner: '#FFE9F2',
+    lowerOuter: '#E5749C',
+    edgeStroke: '#9A4465',
+    veinColor: '#FFF9FB',
+    veinAccent: '#B8557A',
+    spotColor: '#FFF7FA',
+    bodyColor: '#5C3844',
   },
   {
-    id: 'peachSwallowtail', // Hồng đào trong suốt
-    upperInner: '#FFF8F4',
-    upperMid: '#FFD2C6',
-    upperOuter: '#FA96A8',
-    lowerInner: '#FFEDE6',
-    lowerOuter: '#F2849A',
-    edgeStroke: '#D5627E',
-    veinColor: '#FFFDFB',
-    veinAccent: '#E3778E',
-    bodyColor: '#694440',
+    id: 'ghibliSkyBlue', // Xanh dương pastel Ghibli đúng dáng bướm bên phải nền thảo nguyên
+    upperInner: '#F4F8FF',
+    upperMid: '#B9D2FF',
+    upperOuter: '#84A8EB',
+    lowerInner: '#EBF2FF',
+    lowerOuter: '#799EE2',
+    edgeStroke: '#4D6CA8',
+    veinColor: '#FFFFFF',
+    veinAccent: '#5E7EC0',
+    spotColor: '#F5F9FF',
+    bodyColor: '#424D68',
   },
   {
-    id: 'orchidFairy', // Hồng tím tiên
-    upperInner: '#FEF6FF',
-    upperMid: '#F2C2F0',
-    upperOuter: '#D689E2',
-    lowerInner: '#F9E2FC',
-    lowerOuter: '#C676D4',
-    edgeStroke: '#9E50B5',
-    veinColor: '#FFFFFF',
-    veinAccent: '#BB66CC',
-    bodyColor: '#5B3F61',
+    id: 'ghibliButterYellow', // Vàng kem pastel Ghibli đúng dáng bướm vàng bên phải
+    upperInner: '#FFFDF0',
+    upperMid: '#FFF0AC',
+    upperOuter: '#F2CE6E',
+    lowerInner: '#FFF9D8',
+    lowerOuter: '#E9C25B',
+    edgeStroke: '#9E7C2E',
+    veinColor: '#FFFFF7',
+    veinAccent: '#BA943C',
+    spotColor: '#FFFDF2',
+    bodyColor: '#5B492D',
   },
 ];
 
 /**
- * Graceful pointed Swallowtail / Fairy butterfly right-wing pair (NO circular/oval wings!)
- * Body axis sits at x=10, y=82 inside a 140x168 viewBox.
+ * Lush, painterly Studio Ghibli butterfly right-wing pair matching the exact butterflies
+ * painted in the Thamie meadow artwork: generously arched softly-rounded forewing,
+ * full scalloped hindwing, fine botanical veins, and delicate creamy margin accents.
  */
 function buildButterflyRightWingSvg(v) {
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="140" height="168" viewBox="0 0 140 168">
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="160" height="168" viewBox="0 0 160 168">
   <defs>
-    <linearGradient id="uf_${v.id}" x1="5%" y1="58%" x2="96%" y2="8%">
-      <stop offset="0%" stop-color="${v.upperInner}" stop-opacity="0.82"/>
-      <stop offset="48%" stop-color="${v.upperMid}" stop-opacity="0.68"/>
-      <stop offset="88%" stop-color="${v.upperOuter}" stop-opacity="0.78"/>
+    <radialGradient id="uf_${v.id}" cx="16%" cy="56%" r="86%">
+      <stop offset="0%" stop-color="${v.upperInner}" stop-opacity="0.96"/>
+      <stop offset="48%" stop-color="${v.upperMid}" stop-opacity="0.92"/>
+      <stop offset="86%" stop-color="${v.upperOuter}" stop-opacity="0.94"/>
+      <stop offset="100%" stop-color="${v.edgeStroke}" stop-opacity="0.92"/>
+    </radialGradient>
+    <radialGradient id="lh_${v.id}" cx="18%" cy="22%" r="82%">
+      <stop offset="0%" stop-color="${v.lowerInner}" stop-opacity="0.95"/>
+      <stop offset="56%" stop-color="${v.upperMid}" stop-opacity="0.9"/>
+      <stop offset="92%" stop-color="${v.lowerOuter}" stop-opacity="0.92"/>
       <stop offset="100%" stop-color="${v.edgeStroke}" stop-opacity="0.88"/>
-    </linearGradient>
-    <linearGradient id="lh_${v.id}" x1="12%" y1="10%" x2="72%" y2="95%">
-      <stop offset="0%" stop-color="${v.lowerInner}" stop-opacity="0.78"/>
-      <stop offset="65%" stop-color="${v.lowerOuter}" stop-opacity="0.7"/>
-      <stop offset="100%" stop-color="${v.edgeStroke}" stop-opacity="0.84"/>
-    </linearGradient>
+    </radialGradient>
   </defs>
-  <!-- Sweeping Pointed Forewing (Swallowtail / Fairy silhouette) -->
-  <path d="M 10 74
-           C 22 48, 56 18, 128 8
-           C 134 11, 130 24, 121 38
-           C 112 52, 108 62, 101 70
-           C 88 83, 52 84, 10 81 Z"
-        fill="url(#uf_${v.id})" stroke="${v.edgeStroke}" stroke-width="1.8" stroke-linejoin="round" stroke-opacity="0.76"/>
-  <!-- Slender Elongated Hindwing with Delicate Curved Swallowtail Tail -->
-  <path d="M 10 80
-           C 38 78, 86 83, 88 100
-           C 90 112, 78 122, 65 126
-           C 62 136, 61 149, 53 160
-           C 48 164, 44 159, 46 149
-           C 48 139, 46 130, 38 126
-           C 25 120, 14 104, 10 89 Z"
-        fill="url(#lh_${v.id})" stroke="${v.edgeStroke}" stroke-width="1.65" stroke-linejoin="round" stroke-opacity="0.74"/>
-  <!-- Delicate Gossamer Forewing & Hindwing Veins -->
-  <g fill="none" stroke="${v.veinAccent}" stroke-width="1.05" stroke-linecap="round" opacity="0.56">
-    <path d="M 11 75 C 44 52, 82 28, 127 11"/>
-    <path d="M 11 76 C 48 58, 86 42, 120 35"/>
-    <path d="M 11 78 C 46 69, 80 62, 108 58"/>
-    <path d="M 52 46 C 68 31, 86 18, 106 11"/>
-    <path d="M 58 61 C 76 54, 93 49, 112 47"/>
-    <!-- Hindwing veins sweeping into tail -->
-    <path d="M 11 82 C 38 89, 64 95, 85 102"/>
-    <path d="M 11 84 C 34 100, 50 118, 54 154"/>
-    <path d="M 11 86 C 24 102, 34 114, 42 126"/>
+  <!-- Lush Arched Ghibli Forewing (full, soft apex, painterly curves) -->
+  <path d="M 10 72
+           C 22 38, 66 8, 122 10
+           C 144 11, 152 28, 146 49
+           C 141 68, 126 83, 102 88
+           C 74 94, 38 90, 10 82 Z"
+        fill="url(#uf_${v.id})" stroke="${v.edgeStroke}" stroke-width="2.1" stroke-linejoin="round" stroke-opacity="0.72"/>
+  <!-- Full Gently Scalloped Ghibli Hindwing -->
+  <path d="M 10 81
+           C 42 79, 92 84, 106 100
+           C 116 112, 112 132, 96 144
+           C 81 155, 58 156, 42 146
+           C 24 134, 13 112, 10 91 Z"
+        fill="url(#lh_${v.id})" stroke="${v.edgeStroke}" stroke-width="1.95" stroke-linejoin="round" stroke-opacity="0.7"/>
+  <!-- Soft Botanical Painterly Veins -->
+  <g fill="none" stroke="${v.veinAccent}" stroke-width="1.25" stroke-linecap="round" opacity="0.52">
+    <path d="M 12 74 C 48 48, 88 26, 134 18"/>
+    <path d="M 12 75 C 54 56, 98 42, 142 36"/>
+    <path d="M 12 77 C 56 68, 96 61, 134 58"/>
+    <path d="M 12 79 C 52 79, 86 79, 114 77"/>
+    <path d="M 60 44 C 78 29, 98 18, 118 12"/>
+    <path d="M 12 83 C 46 92, 82 101, 105 112"/>
+    <path d="M 12 85 C 44 103, 74 120, 92 138"/>
+    <path d="M 12 87 C 34 108, 52 128, 66 149"/>
+    <path d="M 12 89 C 24 110, 34 126, 43 142"/>
   </g>
-  <!-- Luminous Translucent White Inner Highlights (slender pointed strokes, no ovals) -->
-  <g fill="none" stroke="${v.veinColor}" stroke-width="1.15" stroke-linecap="round" opacity="0.62">
-    <path d="M 16 73 C 46 53, 80 34, 114 18"/>
-    <path d="M 22 76 C 52 65, 80 56, 102 52"/>
-    <path d="M 18 85 C 36 98, 48 112, 52 134"/>
+  <!-- Luminous Sunlit Inner Wing Sheen -->
+  <g fill="none" stroke="${v.veinColor}" stroke-width="1.4" stroke-linecap="round" opacity="0.58">
+    <path d="M 22 68 C 52 46, 86 30, 118 22"/>
+    <path d="M 26 75 C 58 63, 92 54, 120 49"/>
+    <path d="M 24 91 C 48 104, 70 116, 84 129"/>
   </g>
-  <!-- Delicate Pointed Iridescent Wing Accent Streaks -->
-  <path d="M 96 24 L 116 15 L 106 29 Z" fill="${v.veinColor}" opacity="0.52"/>
-  <path d="M 88 38 L 106 32 L 96 44 Z" fill="${v.veinColor}" opacity="0.44"/>
-  <path d="M 62 104 L 76 105 L 66 114 Z" fill="${v.veinColor}" opacity="0.42"/>
+  <!-- Delicate Creamy Border Accents (like real Ghibli painted butterflies) -->
+  <g fill="${v.spotColor}" opacity="0.75">
+    <ellipse cx="136" cy="24" rx="4.2" ry="2.2" transform="rotate(-24 136 24)"/>
+    <ellipse cx="138" cy="40" rx="3.8" ry="2.0" transform="rotate(-10 138 40)"/>
+    <ellipse cx="130" cy="56" rx="3.4" ry="1.8" transform="rotate(8 130 56)"/>
+    <ellipse cx="96" cy="133" rx="3.2" ry="1.8" transform="rotate(36 96 133)"/>
+    <ellipse cx="76" cy="145" rx="3.0" ry="1.7" transform="rotate(14 76 145)"/>
+  </g>
 </svg>`;
 }
 
 function buildButterflyBodySvg(v) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="168" viewBox="0 0 64 168">
-  <!-- Slender Curved Antennae -->
-  <g fill="none" stroke="${v.bodyColor}" stroke-width="1.45" stroke-linecap="round">
-    <path d="M 30.5 55 C 26 35, 17 20, 10 15"/>
-    <path d="M 33.5 55 C 38 35, 47 20, 54 15"/>
+  <!-- Gracefully Curved Antennae with Delicate Bulb Tips -->
+  <g fill="none" stroke="${v.bodyColor}" stroke-width="1.5" stroke-linecap="round">
+    <path d="M 30 56 C 25 36, 16 21, 9 15"/>
+    <path d="M 34 56 C 39 36, 48 21, 55 15"/>
   </g>
-  <path d="M 9 15 L 12 13 L 11 17 Z" fill="${v.edgeStroke}"/>
-  <path d="M 55 15 L 52 13 L 53 17 Z" fill="${v.edgeStroke}"/>
-  <!-- Slender Tapered Fairy Butterfly Body (Path, not bulky ovals) -->
-  <path d="M 32 52
-           C 35 53, 36 58, 35.5 68
-           C 35 78, 34.5 92, 33.8 112
-           C 33.2 122, 32.6 128, 32 130
-           C 31.4 128, 30.8 122, 30.2 112
-           C 29.5 92, 29 78, 28.5 68
-           C 28 58, 29 53, 32 52 Z"
+  <circle cx="9" cy="15" r="2.0" fill="${v.bodyColor}"/>
+  <circle cx="55" cy="15" r="2.0" fill="${v.bodyColor}"/>
+  <!-- Soft Head, Thorax & Slender Tapered Abdomen -->
+  <circle cx="32" cy="55" r="4.1" fill="${v.bodyColor}"/>
+  <path d="M 32 56
+           C 36.2 58, 37.2 66, 36.2 78
+           C 35.4 92, 34.6 108, 33.8 122
+           C 33.2 130, 32.6 135, 32 137
+           C 31.4 135, 30.8 130, 30.2 122
+           C 29.4 108, 28.6 92, 27.8 78
+           C 26.8 66, 27.8 58, 32 56 Z"
         fill="${v.bodyColor}"/>
-  <path d="M 31.2 58 L 31.2 84" stroke="#FFF4F8" stroke-width="0.9" stroke-linecap="round" opacity="0.38"/>
+  <path d="M 30.8 62 L 30.8 92" stroke="#FFF6FA" stroke-width="1.0" stroke-linecap="round" opacity="0.34"/>
 </svg>`;
 }
 

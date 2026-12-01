@@ -8,14 +8,13 @@ function rand(min, max) {
 }
 
 /**
- * Draws a pointed Swallowtail / Fairy butterfly using pre-rendered SVG wing & body sprites
- * with silky 3D wing-flapping perspective compression.
- * `wingspan` is the total horizontal tip-to-tip width in CSS pixels.
+ * Draws our lush Studio Ghibli butterfly sprite (160x168 wings, 64x168 body)
+ * with graceful 3D wing-flapping perspective compression.
  */
 export function drawFairyButterfly(ctx, x, y, wingspan, heading, flapPhase, alpha, variant) {
-  const flapX = 0.22 + 0.78 * Math.abs(Math.sin(flapPhase));
-  const wingW = wingspan * 0.56;
-  const wingH = wingW * (168 / 140);
+  const flapX = 0.26 + 0.74 * Math.abs(Math.sin(flapPhase));
+  const wingW = wingspan * 0.54;
+  const wingH = wingW * (168 / 160);
 
   ctx.save();
   ctx.translate(x, y);
@@ -23,65 +22,121 @@ export function drawFairyButterfly(ctx, x, y, wingspan, heading, flapPhase, alph
   ctx.globalAlpha = alpha;
 
   if (variant && isSpriteReady(variant.wingRight) && isSpriteReady(variant.body)) {
-    // Right pointed wing
     ctx.save();
     ctx.scale(flapX, 1);
-    ctx.drawImage(variant.wingRight, -wingW * 0.07, -wingH * 0.49, wingW, wingH);
+    ctx.drawImage(variant.wingRight, -wingW * 0.06, -wingH * 0.49, wingW, wingH);
     ctx.restore();
 
-    // Mirrored Left pointed wing
     ctx.save();
     ctx.scale(-flapX, 1);
-    ctx.drawImage(variant.wingRight, -wingW * 0.07, -wingH * 0.49, wingW, wingH);
+    ctx.drawImage(variant.wingRight, -wingW * 0.06, -wingH * 0.49, wingW, wingH);
     ctx.restore();
 
-    // Slender fairy butterfly body & curved antennae
-    const bodyW = wingW * (64 / 140);
+    const bodyW = wingW * (64 / 160);
     ctx.drawImage(variant.body, -bodyW / 2, -wingH * 0.49, bodyW, wingH);
-  } else {
-    // Crisp pointed vector fallback during first ~10ms before SVG decode finishes (no ovals!)
-    const s = wingspan * 0.5;
-    for (const side of [-1, 1]) {
-      ctx.save();
-      ctx.scale(side * flapX, 1);
-      ctx.fillStyle = 'rgba(255, 192, 218, 0.72)';
-      ctx.beginPath();
-      ctx.moveTo(0, -s * 0.08);
-      ctx.quadraticCurveTo(s * 0.45, -s * 0.65, s * 1.05, -s * 0.85);
-      ctx.quadraticCurveTo(s * 0.92, -s * 0.15, 0, s * 0.06);
-      ctx.closePath();
-      ctx.fill();
-      ctx.beginPath();
-      ctx.moveTo(0, s * 0.05);
-      ctx.quadraticCurveTo(s * 0.72, s * 0.12, s * 0.56, s * 0.52);
-      ctx.lineTo(s * 0.38, s * 0.88);
-      ctx.quadraticCurveTo(s * 0.18, s * 0.52, 0, s * 0.22);
-      ctx.closePath();
-      ctx.fill();
-      ctx.restore();
-    }
   }
-
   ctx.restore();
 }
 
 /**
- * Top-most Full-Screen Interactive Click-Burst Overlay (`fixed inset-0 pointer-events-none z-[9999]`).
- * Listens globally on `window` `pointerdown` so clicking ANY button, tab, exercise card,
- * answer box, modal, or empty background space triggers the burst right at the cursor!
- *
- * - Daytime: 2–3 large pointed Swallowtail/Fairy butterflies + 3–4 thin delicate sakura petals
- *            at soft gentle opacity (0.50 – 0.70), fanning softly outward and dissolving.
- * - Nighttime: 6–8 slender sparkling stars spreading lightly then falling slowly downward.
+ * Draws a wide expanding translucent water-bubble / ripple ring that gently dissolves.
+ */
+function drawWaterBubbleRing(ctx, p, progress, alpha) {
+  const eased = 1 - Math.pow(1 - progress, 2.3);
+  const r = p.startR + (p.maxR - p.startR) * eased;
+  const lineW = Math.max(0.8, p.lineWidth * (1 - progress * 0.6));
+
+  ctx.save();
+  // Soft inner bubble sheen halo
+  const grad = ctx.createRadialGradient(p.x, p.y, Math.max(1, r * 0.72), p.x, p.y, r + 4);
+  grad.addColorStop(0, `rgba(${p.color}, 0)`);
+  grad.addColorStop(0.75, `rgba(${p.color}, ${(alpha * 0.24).toFixed(3)})`);
+  grad.addColorStop(0.95, `rgba(${p.highlight}, ${(alpha * 0.65).toFixed(3)})`);
+  grad.addColorStop(1, `rgba(${p.color}, 0)`);
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r + 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Crisp translucent water-bubble outer contour
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+  ctx.strokeStyle = `rgba(${p.highlight}, ${(alpha * 0.85).toFixed(3)})`;
+  ctx.lineWidth = lineW;
+  ctx.stroke();
+
+  // Subtle curved bubble highlight glint (top-left arc)
+  if (r > 18 && alpha > 0.08) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r * 0.91, -Math.PI * 0.82, -Math.PI * 0.42);
+    ctx.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.62).toFixed(3)})`;
+    ctx.lineWidth = Math.max(1, lineW * 0.85);
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+/**
+ * Draws a large soft glowing round star orb ("sao tròn") or glowing firefly ("đom đóm").
+ */
+function drawGlowingOrb(ctx, p, timeSec, alpha) {
+  const pulse = 0.68 + 0.32 * Math.sin(timeSec * p.twinkleSpeed + p.twinklePhase);
+  const a = alpha * pulse;
+  if (a <= 0.015) return;
+
+  const glowR = p.glowR * (0.9 + 0.22 * pulse);
+  ctx.save();
+  const halo = ctx.createRadialGradient(p.x, p.y, 0.5, p.x, p.y, glowR);
+  halo.addColorStop(0, `rgba(${p.coreRgb}, ${(a * 0.95).toFixed(3)})`);
+  halo.addColorStop(0.32, `rgba(${p.midRgb}, ${(a * 0.58).toFixed(3)})`);
+  halo.addColorStop(0.68, `rgba(${p.outerRgb}, ${(a * 0.2).toFixed(3)})`);
+  halo.addColorStop(1, `rgba(${p.outerRgb}, 0)`);
+  ctx.fillStyle = halo;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, glowR, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Smooth luminous round core
+  ctx.globalAlpha = Math.min(1, a * 0.96);
+  ctx.fillStyle = p.coreHex;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, p.coreR * (0.92 + 0.14 * pulse), 0, Math.PI * 2);
+  ctx.fill();
+
+  // Subtle pearlescent bubble glint on big round stars
+  if (p.coreR >= 5) {
+    ctx.globalAlpha = a * 0.65;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.beginPath();
+    ctx.arc(p.x - p.coreR * 0.28, p.y - p.coreR * 0.28, p.coreR * 0.32, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+/**
+ * Full-Screen Interactive Click-Burst Overlay (`fixed inset-0 pointer-events-none z-[9999]`).
+ * - Respects `effectsEnabled`: when user turns OFF effects, click bursts stop too!
+ * - Expands outward in wide water-bubble rings (145px–215px radius):
+ *   - Daytime: 2–3 BIG lush Ghibli butterflies (58–84px) + 4–5 BIG 5-petal sakura blossoms (28–46px) + petals.
+ *   - Nighttime: wide moonlit bubble rings + BIG soft round stars ("sao tròn") + BIG glowing fireflies ("đom đóm")
+ *                expanding wide and slowly dissolving cleanly.
  */
 export default function ClickBurstOverlay() {
-  const { effectiveDecimalHour } = useTheme();
+  const { effectiveDecimalHour, effectsEnabled } = useTheme();
   const canvasRef = useRef(null);
-  const hourRef = useRef(effectiveDecimalHour ?? 10.0);
+  const stateRef = useRef({
+    decimalHour: effectiveDecimalHour ?? 10.0,
+    effectsEnabled: Boolean(effectsEnabled),
+  });
 
   useEffect(() => {
-    hourRef.current = effectiveDecimalHour ?? 10.0;
-  }, [effectiveDecimalHour]);
+    stateRef.current = {
+      decimalHour: effectiveDecimalHour ?? 10.0,
+      effectsEnabled: Boolean(effectsEnabled),
+    };
+  }, [effectiveDecimalHour, effectsEnabled]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -113,84 +168,195 @@ export default function ClickBurstOverlay() {
     let dirty = false;
 
     const spawnBurst = (x, y) => {
-      const atmo = getAtmosphereAtHour(hourRef.current);
+      if (!stateRef.current.effectsEnabled) return;
+      const atmo = getAtmosphereAtHour(stateRef.current.decimalHour);
+
+      // Wide concentric water-bubble ripples (both Day & Night!)
+      particles.push(
+        {
+          kind: 'bubbleRing',
+          x,
+          y,
+          startR: 12,
+          maxR: atmo.isDay ? rand(155, 200) : rand(165, 215),
+          lineWidth: 2.2,
+          color: atmo.isDay ? '255, 198, 220' : '176, 224, 255',
+          highlight: atmo.isDay ? '255, 245, 250' : '236, 248, 255',
+          age: 0,
+          duration: rand(1.1, 1.45),
+          baseAlpha: 0.52,
+        },
+        {
+          kind: 'bubbleRing',
+          x,
+          y,
+          startR: 6,
+          maxR: atmo.isDay ? rand(95, 130) : rand(105, 140),
+          lineWidth: 1.6,
+          color: atmo.isDay ? '186, 228, 255' : '255, 244, 184',
+          highlight: atmo.isDay ? '255, 252, 244' : '255, 250, 220',
+          age: 0,
+          duration: rand(0.85, 1.15),
+          baseAlpha: 0.44,
+        }
+      );
 
       if (atmo.isDay) {
-        // 2–3 large pointed fairy butterflies (wingspan 44px–64px, gentle opacity 0.50–0.70)
-        const butterflyCount = Math.random() < 0.55 ? 3 : 2;
-        const baseStartAngle = rand(0, Math.PI * 2);
+        // 1. 2–3 BIG Lush Ghibli Butterflies fanning wide outward (58px – 84px!)
+        const butterflyCount = Math.random() < 0.5 ? 3 : 2;
+        const baseAngle = rand(0, Math.PI * 2);
         for (let i = 0; i < butterflyCount; i++) {
-          const angle = baseStartAngle + (Math.PI * 2 * i) / butterflyCount + rand(-0.35, 0.35);
-          const speed = rand(48, 92);
+          const angle = baseAngle + (Math.PI * 2 * i) / butterflyCount + rand(-0.35, 0.35);
+          const speed = rand(100, 168);
           particles.push({
             kind: 'butterfly',
+            x: x + Math.cos(angle) * 10,
+            y: y + Math.sin(angle) * 10,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - rand(22, 44),
+            wingspan: rand(58, 84),
+            flapPhase: rand(0, Math.PI * 2),
+            flapSpeed: rand(6.2, 8.8),
+            swayPhase: rand(0, Math.PI * 2),
+            variantIdx: i % sprites.butterflies.length,
+            age: 0,
+            duration: rand(1.85, 2.55),
+            baseAlpha: rand(0.76, 0.94),
+          });
+        }
+
+        // 2. 4–5 BIG 5-Petal Sakura Blossoms fanning out in a wide ring (28px – 46px!)
+        const blossomCount = Math.random() < 0.5 ? 5 : 4;
+        const blossomBase = rand(0, Math.PI * 2);
+        for (let i = 0; i < blossomCount; i++) {
+          const angle = blossomBase + (Math.PI * 2 * i) / blossomCount + rand(-0.28, 0.28);
+          const speed = rand(115, 195);
+          particles.push({
+            kind: 'blossom',
+            x: x + Math.cos(angle) * 8,
+            y: y + Math.sin(angle) * 8,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed - rand(12, 30),
+            size: rand(28, 46),
+            rot: rand(0, Math.PI * 2),
+            rotSpeed: rand(-2.0, 2.0),
+            tiltPhase: rand(0, Math.PI * 2),
+            tiltSpeed: rand(1.6, 3.0),
+            swayPhase: rand(0, Math.PI * 2),
+            variantIdx: i % sprites.blossoms.length,
+            age: 0,
+            duration: rand(1.65, 2.3),
+            baseAlpha: rand(0.78, 0.94),
+          });
+        }
+
+        // 3. 3–4 Large Airy Sakura Petals drifting wide (20px – 32px)
+        const petalCount = 4;
+        for (let i = 0; i < petalCount; i++) {
+          const angle = rand(0, Math.PI * 2);
+          const speed = rand(90, 175);
+          particles.push({
+            kind: 'petal',
             x: x + rand(-6, 6),
             y: y + rand(-6, 6),
             vx: Math.cos(angle) * speed,
-            vy: Math.sin(angle) * speed - rand(24, 46),
-            wingspan: rand(44, 64),
-            flapPhase: rand(0, Math.PI * 2),
-            flapSpeed: rand(10.5, 14.5),
-            swayPhase: rand(0, Math.PI * 2),
-            variantIdx: Math.floor(rand(0, sprites.butterflies.length)),
-            age: 0,
-            duration: rand(1.45, 2.05),
-            baseAlpha: rand(0.52, 0.68),
-          });
-        }
-
-        // 3–4 delicate thin sakura petals fanning gently outward
-        const petalCount = Math.floor(rand(3, 5));
-        for (let i = 0; i < petalCount; i++) {
-          const angle = rand(0, Math.PI * 2);
-          const speed = rand(38, 86);
-          particles.push({
-            kind: 'petal',
-            x: x + rand(-4, 4),
-            y: y + rand(-4, 4),
-            vx: Math.cos(angle) * speed,
-            vy: Math.sin(angle) * speed - rand(10, 28),
-            size: rand(15, 23),
+            vy: Math.sin(angle) * speed - rand(10, 24),
+            size: rand(20, 32),
             rot: rand(0, Math.PI * 2),
-            rotSpeed: rand(-2.8, 2.8),
+            rotSpeed: rand(-2.4, 2.4),
             tiltPhase: rand(0, Math.PI * 2),
-            tiltSpeed: rand(2.4, 4.4),
+            tiltSpeed: rand(2.0, 3.6),
             swayPhase: rand(0, Math.PI * 2),
             variantIdx: i % sprites.thinPetals.length,
             age: 0,
-            duration: rand(1.3, 1.9),
-            baseAlpha: rand(0.5, 0.7),
+            duration: rand(1.55, 2.15),
+            baseAlpha: rand(0.68, 0.88),
           });
         }
       } else {
-        // Nighttime: 6–8 slender sparkling stars fanning softly then falling slowly downward
-        const starCount = Math.floor(rand(6, 9));
-        for (let i = 0; i < starCount; i++) {
-          const angle = (Math.PI * 2 * i) / starCount + rand(-0.28, 0.28);
-          const speed = rand(32, 76);
+        // NIGHTTIME: Wide expanding circle of BIG Soft Round Stars ("sao tròn") + BIG Glowing Fireflies ("đom đóm")
+        const roundStarCount = 6;
+        const startAng = rand(0, Math.PI * 2);
+        for (let i = 0; i < roundStarCount; i++) {
+          const angle = startAng + (Math.PI * 2 * i) / roundStarCount + rand(-0.24, 0.24);
+          const speed = rand(110, 195);
+          const isWarmGold = i % 2 === 0;
           particles.push({
-            kind: 'star',
-            x: x + rand(-4, 4),
-            y: y + rand(-4, 4),
+            kind: 'roundStar',
+            x: x + Math.cos(angle) * 8,
+            y: y + Math.sin(angle) * 8,
             vx: Math.cos(angle) * speed,
-            vy: Math.sin(angle) * speed * 0.55 - rand(8, 20),
-            fallSpeed: rand(18, 38), // Slow, peaceful downward stardust fall
-            size: rand(14, 24),
-            rot: rand(0, Math.PI * 2),
-            rotSpeed: rand(-1.0, 1.0),
+            vy: Math.sin(angle) * speed * 0.85 - rand(8, 22),
+            driftY: rand(10, 24),
+            coreR: rand(6.5, 12.5),
+            glowR: rand(30, 54),
+            coreHex: isWarmGold ? '#FFF9D6' : '#EFF7FF',
+            coreRgb: isWarmGold ? '255, 250, 214' : '238, 248, 255',
+            midRgb: isWarmGold ? '255, 230, 148' : '180, 224, 255',
+            outerRgb: isWarmGold ? '255, 206, 98' : '136, 196, 255',
             twinklePhase: rand(0, Math.PI * 2),
-            twinkleSpeed: rand(5.5, 10.5),
+            twinkleSpeed: rand(3.2, 6.2),
             swayPhase: rand(0, Math.PI * 2),
             age: 0,
-            duration: rand(1.9, 2.7),
-            baseAlpha: rand(0.75, 0.95),
+            duration: rand(2.0, 2.85),
+            baseAlpha: rand(0.75, 0.94),
+          });
+        }
+
+        // BIG Glowing Yellow-Green Fireflies fanning out wide like floating lantern bubbles
+        const fireflyCount = 5;
+        const ffStart = startAng + Math.PI / roundStarCount;
+        for (let i = 0; i < fireflyCount; i++) {
+          const angle = ffStart + (Math.PI * 2 * i) / fireflyCount + rand(-0.28, 0.28);
+          const speed = rand(90, 175);
+          particles.push({
+            kind: 'firefly',
+            x: x + Math.cos(angle) * 8,
+            y: y + Math.sin(angle) * 8,
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed * 0.9 - rand(12, 28),
+            driftY: rand(-14, 10),
+            coreR: rand(5.0, 8.5),
+            glowR: rand(28, 50),
+            coreHex: '#F3FFA8',
+            coreRgb: '245, 255, 170',
+            midRgb: '204, 252, 118',
+            outerRgb: '158, 238, 92',
+            twinklePhase: rand(0, Math.PI * 2),
+            twinkleSpeed: rand(4.0, 7.2),
+            swayPhase: rand(0, Math.PI * 2),
+            age: 0,
+            duration: rand(2.1, 3.0),
+            baseAlpha: rand(0.74, 0.94),
+          });
+        }
+
+        // 3 Medium Crisp 4-Point Sparkling Stars for gentle celestial accent
+        for (let i = 0; i < 3; i++) {
+          const angle = rand(0, Math.PI * 2);
+          const speed = rand(75, 145);
+          particles.push({
+            kind: 'star',
+            x: x + rand(-6, 6),
+            y: y + rand(-6, 6),
+            vx: Math.cos(angle) * speed,
+            vy: Math.sin(angle) * speed * 0.7 - rand(10, 22),
+            fallSpeed: rand(14, 28),
+            size: rand(22, 34),
+            rot: rand(0, Math.PI * 2),
+            rotSpeed: rand(-0.9, 0.9),
+            twinklePhase: rand(0, Math.PI * 2),
+            twinkleSpeed: rand(4.5, 8.0),
+            swayPhase: rand(0, Math.PI * 2),
+            age: 0,
+            duration: rand(1.9, 2.6),
+            baseAlpha: rand(0.76, 0.95),
           });
         }
       }
 
-      // Cap total active burst particles to keep 60fps silky even on rapid tapping
-      if (particles.length > 64) {
-        particles.splice(0, particles.length - 64);
+      if (particles.length > 90) {
+        particles.splice(0, particles.length - 90);
       }
     };
 
@@ -215,6 +381,17 @@ export default function ClickBurstOverlay() {
       lastFrameMs = nowMs;
       const timeSec = nowMs / 1000;
 
+      // Clear immediately if user toggled all effects OFF
+      if (!stateRef.current.effectsEnabled) {
+        if (particles.length > 0 || dirty) {
+          particles.length = 0;
+          ctx.clearRect(0, 0, width, height);
+          dirty = false;
+        }
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+
       if (particles.length > 0) {
         ctx.clearRect(0, 0, width, height);
 
@@ -228,14 +405,16 @@ export default function ClickBurstOverlay() {
 
           const progress = p.age / p.duration;
           const fadeIn = Math.min(1, p.age / 0.12);
-          const fadeOut = Math.max(0, 1 - Math.pow(progress, 1.5));
+          const fadeOut = Math.max(0, 1 - Math.pow(progress, 1.35));
           const alpha = fadeIn * fadeOut * p.baseAlpha;
 
-          if (p.kind === 'butterfly') {
-            const drag = Math.pow(0.28, dt);
+          if (p.kind === 'bubbleRing') {
+            drawWaterBubbleRing(ctx, p, progress, alpha);
+          } else if (p.kind === 'butterfly') {
+            const drag = Math.pow(0.24, dt);
             p.vx *= drag;
-            p.vy = p.vy * drag - 16 * dt;
-            p.x += (p.vx + Math.sin(timeSec * 4.8 + p.swayPhase) * 22) * dt;
+            p.vy = p.vy * drag - 12 * dt;
+            p.x += (p.vx + Math.sin(timeSec * 3.4 + p.swayPhase) * 16) * dt;
             p.y += p.vy * dt;
             p.flapPhase += p.flapSpeed * dt;
 
@@ -250,17 +429,20 @@ export default function ClickBurstOverlay() {
               alpha,
               sprites.butterflies[p.variantIdx]
             );
-          } else if (p.kind === 'petal') {
-            const drag = Math.pow(0.32, dt);
+          } else if (p.kind === 'blossom' || p.kind === 'petal') {
+            const drag = Math.pow(0.26, dt);
             p.vx *= drag;
             p.vy = p.vy * drag + 16 * dt;
-            p.x += (p.vx + Math.sin(timeSec * 3.2 + p.swayPhase) * 18) * dt;
+            p.x += (p.vx + Math.sin(timeSec * 2.6 + p.swayPhase) * 16) * dt;
             p.y += p.vy * dt;
             p.rot += p.rotSpeed * dt;
             p.tiltPhase += p.tiltSpeed * dt;
 
-            const sprite = sprites.thinPetals[p.variantIdx];
-            const tiltX = 0.42 + 0.58 * Math.abs(Math.cos(p.tiltPhase));
+            const sprite =
+              p.kind === 'blossom'
+                ? sprites.blossoms[p.variantIdx]
+                : sprites.thinPetals[p.variantIdx];
+            const tiltX = 0.45 + 0.55 * Math.abs(Math.cos(p.tiltPhase));
             ctx.save();
             ctx.translate(p.x, p.y);
             ctx.rotate(p.rot);
@@ -270,27 +452,29 @@ export default function ClickBurstOverlay() {
               ctx.drawImage(sprite, -p.size / 2, -p.size / 2, p.size, p.size);
             }
             ctx.restore();
+          } else if (p.kind === 'roundStar' || p.kind === 'firefly') {
+            const drag = Math.pow(0.22, dt);
+            p.vx *= drag;
+            p.vy += (p.driftY - p.vy) * Math.min(1, dt * 1.9);
+            p.x += (p.vx + Math.sin(timeSec * 2.1 + p.swayPhase) * 14) * dt;
+            p.y += p.vy * dt;
+            drawGlowingOrb(ctx, p, timeSec, alpha);
           } else if (p.kind === 'star') {
             const drag = Math.pow(0.22, dt);
             p.vx *= drag;
-            p.vy += (p.fallSpeed - p.vy) * Math.min(1, dt * 2.3);
-            p.x += (p.vx + Math.sin(timeSec * 2.2 + p.swayPhase) * 13) * dt;
+            p.vy += (p.fallSpeed - p.vy) * Math.min(1, dt * 2.0);
+            p.x += (p.vx + Math.sin(timeSec * 2.0 + p.swayPhase) * 12) * dt;
             p.y += p.vy * dt;
             p.rot += p.rotSpeed * dt;
 
-            const twinkle = 0.52 + 0.48 * Math.sin(timeSec * p.twinkleSpeed + p.twinklePhase);
-            const sz = p.size * (0.85 + 0.25 * twinkle);
+            const twinkle = 0.55 + 0.45 * Math.sin(timeSec * p.twinkleSpeed + p.twinklePhase);
+            const sz = p.size * (0.86 + 0.24 * twinkle);
             ctx.save();
             ctx.translate(p.x, p.y);
             ctx.rotate(p.rot);
             ctx.globalAlpha = alpha * twinkle;
             if (isSpriteReady(sprites.goldStar)) {
               ctx.drawImage(sprites.goldStar, -sz / 2, -sz / 2, sz, sz);
-            } else {
-              ctx.fillStyle = '#FFF2AA';
-              ctx.beginPath();
-              ctx.arc(0, 0, sz * 0.25, 0, Math.PI * 2);
-              ctx.fill();
             }
             ctx.restore();
           }

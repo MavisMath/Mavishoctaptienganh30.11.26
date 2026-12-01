@@ -118,7 +118,7 @@ export async function loadOrInitUserProfile(authUser, localDefaults = {}) {
     String(authUser?.displayName || '').trim() ||
     String(localDefaults.displayName || '').trim() ||
     String(authUser?.email || '').split('@')[0] ||
-    'Học viên Mavis';
+    'Học viên Thamie';
 
   const baseProfile = {
     uid: authUser?.uid || '',

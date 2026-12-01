@@ -41,11 +41,11 @@ export default function SavedLibrary({
       .length;
 
   return (
-    <div className="max-w-5xl mx-auto px-4 pb-20 pt-4">
+    <div className="max-w-5xl mx-auto px-4 pb-20 pt-5">
       <div className="page-header-glass px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <span className="w-9 h-9 rounded-2xl bg-[#FFF3CC] border-2 border-[#F2D57E] flex items-center justify-center shrink-0">
-            <FolderOpen className="w-4 h-4 text-[#5C4033]" />
+          <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#5C4033]">
+            <FolderOpen className="w-4.5 h-4.5" strokeWidth={1.75} />
           </span>
           <h2 className="page-header-title font-display text-xl sm:text-2xl truncate">
             {t('library.title')}
@@ -53,8 +53,12 @@ export default function SavedLibrary({
           <InfoTooltip content={t('library.subtitle')} position="bottom" />
         </div>
 
-        <button type="button" onClick={onCreateNew} className="btn-pink px-4 py-2 text-xs sm:text-sm shrink-0">
-          <PlusCircle className="w-4 h-4" />
+        <button
+          type="button"
+          onClick={onCreateNew}
+          className="btn-cocoa px-4 py-2 text-xs sm:text-sm shrink-0"
+        >
+          <PlusCircle className="w-4 h-4" strokeWidth={1.75} />
           {t('library.createNew')}
         </button>
       </div>
@@ -62,21 +66,24 @@ export default function SavedLibrary({
       {/* Search bar */}
       {documents.length > 0 && (
         <div className="relative mb-5">
-          <Search className="w-4 h-4 text-slate-500 absolute left-4 top-1/2 -translate-y-1/2 z-10" />
+          <Search
+            className="w-4 h-4 text-[#8C6D5D] absolute left-4 top-1/2 -translate-y-1/2 z-10"
+            strokeWidth={1.75}
+          />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('library.searchPlaceholder')}
-            className="w-full pl-11 pr-4 py-3 rounded-2xl border-2 border-white/75 bg-white/85 backdrop-blur-md text-sm font-semibold text-slate-800 placeholder-slate-500 shadow-sm focus:outline-none focus:border-[#E8B4BA]"
+            className="w-full pl-11 pr-4 py-3 rounded-2xl card-pastel text-sm font-medium text-[#5C4033] placeholder-[#8C6D5D] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
           />
         </div>
       )}
 
       {filtered.length === 0 ? (
         <div className="card-pastel p-10 text-center">
-          <div className="w-16 h-16 mx-auto mb-4 rounded-2xl bg-[#FFF8E3] border-2 border-[#EFE2D2] flex items-center justify-center text-3xl">
-            📚
+          <div className="w-14 h-14 mx-auto mb-4 rounded-2xl glass-inset flex items-center justify-center text-[#7D5D4E]">
+            <FolderOpen className="w-6 h-6" strokeWidth={1.5} />
           </div>
           <h3 className="font-display text-xl font-bold text-[#5C4033]">
             {documents.length === 0 ? t('library.emptyTitle') : t('library.noMatchTitle')}
@@ -84,12 +91,12 @@ export default function SavedLibrary({
           <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
             {documents.length === 0 ? t('library.emptyDesc') : t('library.noMatchDesc')}
           </p>
-          <div className="mt-5 flex flex-wrap justify-center gap-3">
-            <button type="button" onClick={onCreateNew} className="btn-pink px-5 py-2.5 text-sm">
-              <Sparkles className="w-4 h-4" />
+          <div className="mt-6 flex flex-wrap justify-center gap-3">
+            <button type="button" onClick={onCreateNew} className="btn-primary-cta px-5 py-2.5 text-sm">
+              <Sparkles className="w-4 h-4" strokeWidth={1.75} />
               {t('library.uploadNewBtn')}
             </button>
-            <button type="button" onClick={onLoadDemo} className="btn-butter px-5 py-2.5 text-sm">
+            <button type="button" onClick={onLoadDemo} className="btn-cream px-5 py-2.5 text-sm">
               {t('library.openDemoBtn')}
             </button>
           </div>
@@ -107,13 +114,13 @@ export default function SavedLibrary({
             return (
               <div
                 key={doc.id}
-                className={`card-pastel p-4 sm:p-5 flex flex-col justify-between transition-all hover:-translate-y-0.5 ${
-                  isActive ? 'ring-2 ring-[#FADADD] border-[#E8B4BA]' : ''
+                className={`card-pastel p-5 flex flex-col justify-between transition-all hover:-translate-y-0.5 ${
+                  isActive ? 'ring-2 ring-[#E07A8B]/50' : ''
                 }`}
               >
                 <div className="flex gap-4">
-                  {/* Thumbnail or Icon */}
-                  <div className="w-16 h-20 rounded-xl border-2 border-[#EFE2D2] bg-[#FFF8E3] overflow-hidden shrink-0 flex items-center justify-center">
+                  {/* Borderless Soft-Inset Thumbnail */}
+                  <div className="w-16 h-20 rounded-xl glass-inset overflow-hidden shrink-0 flex items-center justify-center">
                     {thumb ? (
                       <img
                         src={thumb}
@@ -121,29 +128,29 @@ export default function SavedLibrary({
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <FileText className="w-7 h-7 text-[#C4A693]" />
+                      <FileText className="w-6 h-6 text-[#9B7B6B]" strokeWidth={1.75} />
                     )}
                   </div>
 
                   <div className="flex-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                      <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FCE8EA] text-[#5C4033] border border-[#F3C8CE]">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full glass-inset text-[#5C4033]">
                         {doc.worksheet?.subject || 'Tổng hợp'}
                       </span>
                       {doc.isRemix && (
-                        <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]">
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
                           Biến hóa ✨
                         </span>
                       )}
                       {graded && (
                         <span
-                          className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 ${
+                          className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 ${
                             graded.percent >= 80
                               ? 'bg-[#D4F5E6] text-[#265C46]'
                               : 'bg-[#FFD9DC] text-[#B93440]'
                           }`}
                         >
-                          <CheckCircle2 className="w-3 h-3" />
+                          <CheckCircle2 className="w-3 h-3" strokeWidth={1.75} />
                           {graded.percent}%
                         </span>
                       )}
@@ -153,30 +160,30 @@ export default function SavedLibrary({
                       {doc.worksheet?.title || 'Bài tập chưa đặt tên'}
                     </h3>
 
-                    <div className="flex items-center gap-3 mt-2 text-xs text-[#8C6D5D] font-semibold">
+                    <div className="flex items-center gap-3 mt-2 text-xs text-[#8C6D5D] font-medium">
                       <span className="inline-flex items-center gap-1">
-                        <Clock className="w-3.5 h-3.5" />
+                        <Clock className="w-3.5 h-3.5" strokeWidth={1.75} />
                         {new Date(doc.updatedAt || doc.createdAt).toLocaleDateString('vi-VN')}
                       </span>
                       <span>
-                        {answered}/{total} câu
+                        {answered}/{total} {t('library.questionsUnit')}
                       </span>
                     </div>
                   </div>
                 </div>
 
-                {/* Progress bar */}
+                {/* Borderless Progress Track */}
                 <div className="mt-4">
-                  <div className="w-full h-2.5 rounded-full bg-[#FFF3CC]/70 overflow-hidden border border-[#F0DFB7]">
+                  <div className="w-full h-1.5 rounded-full glass-inset overflow-hidden">
                     <div
                       className="h-full rounded-full transition-all duration-300"
                       style={{
                         width: `${progressPct}%`,
                         backgroundColor: graded
                           ? graded.percent >= 80
-                            ? '#5CC49E'
-                            : '#FF8B94'
-                          : '#F4B8BF',
+                            ? '#34D399'
+                            : '#F472B6'
+                          : '#E07A8B',
                       }}
                     />
                   </div>
@@ -188,16 +195,16 @@ export default function SavedLibrary({
                     onClick={() => onOpenDocument(doc.id)}
                     className="btn-sage px-4 py-2 text-xs sm:text-sm flex-1"
                   >
-                    <Play className="w-4 h-4" />
-                    {graded ? 'Xem lại / Làm tiếp' : answered > 0 ? 'Tiếp tục làm bài' : 'Bắt đầu làm bài'}
+                    <Play className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    {graded ? t('library.reviewBtn') : t('library.continueBtn')}
                   </button>
                   <button
                     type="button"
                     onClick={() => onDeleteDocument(doc.id)}
-                    className="p-2.5 rounded-xl border-2 border-[#FFD9DC] bg-[#FFF0F1] text-[#B93440] hover:bg-[#FFD9DC] transition-colors"
-                    title="Xóa tài liệu này"
+                    className="p-2.5 rounded-xl glass-inset hover:bg-rose-500/15 text-[#B93440] transition-colors"
+                    title={t('library.deleteTitle')}
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-4 h-4" strokeWidth={1.75} />
                   </button>
                 </div>
               </div>

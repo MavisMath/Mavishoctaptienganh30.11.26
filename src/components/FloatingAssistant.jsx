@@ -1,29 +1,27 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Send, X, Sparkles, KeyRound, Loader2, Trash2, GripHorizontal } from 'lucide-react';
-import MavisMascot from './MavisMascot';
+import ThamieLogo from './ThamieLogo';
 import { askMavisAssistant } from '../services/geminiService';
 
 export default function FloatingAssistant({
   apiKey,
-  isAiReady,
   model,
   activeDocument,
   onOpenApiKeyModal,
 }) {
   const [isOpen, setIsOpen] = useState(false);
-  const [showBubble, setShowBubble] = useState(true);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [messages, setMessages] = useState([
     {
       id: 'welcome',
       role: 'model',
-      text: 'Chào bạn! Mình là Trợ lý Mavis ⭐ Bạn đang thắc mắc câu nào hay muốn giải thích lại ngữ pháp bằng ví dụ đời thường thì cứ hỏi mình nhé!',
+      text: 'Chào bạn! Mình là Trợ lý Thamie ✨ Bạn đang thắc mắc câu nào hay muốn giải thích lại ngữ pháp bằng ví dụ đời thường thì cứ hỏi mình nhé!',
     },
   ]);
 
   // Draggable position (bottom-right offset)
-  const [pos, setPos] = useState({ x: 0, y: 0 }); // offset relative to bottom-right anchor
+  const [pos, setPos] = useState({ x: 0, y: 0 });
   const dragRef = useRef({
     dragging: false,
     moved: false,
@@ -43,13 +41,6 @@ export default function FloatingAssistant({
     }
   }, [messages, isOpen]);
 
-  // Determine mascot mood based on active progress
-  const mood = isSending
-    ? 'thinking'
-    : gradedResult && gradedResult.percent >= 80
-      ? 'celebrate'
-      : 'happy';
-
   const quickPrompts = activeWorksheet
     ? gradedResult
       ? [
@@ -63,7 +54,7 @@ export default function FloatingAssistant({
           'Giải thích lại câu 1 bằng ví dụ đời thường giúp mình',
         ]
     : [
-        'MavisStudy có những tính năng học tập nào thú vị?',
+        'Thamie Study có những tính năng học tập nào thú vị?',
         'Cho mình mẹo học tiếng Anh không bị quên từ vựng',
         'Cách học ngữ pháp nhanh qua bài tập điền từ',
       ];
@@ -104,7 +95,6 @@ export default function FloatingAssistant({
     dragRef.current.dragging = false;
     if (!wasMoved) {
       setIsOpen((v) => !v);
-      setShowBubble(false);
     }
   };
 
@@ -139,7 +129,7 @@ export default function FloatingAssistant({
         {
           id: `err_${Date.now()}`,
           role: 'model',
-          text: `Ối, Mavis gặp chút trục trặc: ${err.message}`,
+          text: `Ối, Thamie gặp chút trục trặc: ${err.message}`,
         },
       ]);
     } finally {
@@ -149,22 +139,24 @@ export default function FloatingAssistant({
 
   return (
     <>
-      {/* Chat Drawer */}
+      {/* Minimalist Frosted-Glass Chat Drawer */}
       {isOpen && (
-        <div className="fixed bottom-24 right-4 sm:right-6 z-50 w-[92vw] max-w-[390px] h-[520px] max-h-[76vh] rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float flex flex-col overflow-hidden animate-pop-in">
+        <div className="fixed bottom-24 right-4 sm:right-6 z-50 w-[92vw] max-w-[390px] h-[520px] max-h-[76vh] rounded-3xl card-pastel flex flex-col overflow-hidden animate-pop-in">
           {/* Header */}
-          <div className="px-4 py-3 bg-gradient-to-r from-[#FADADD] via-[#FCE8EA] to-[#FFF3CC] border-b-2 border-[#EFE2D2] flex items-center justify-between gap-2">
+          <div className="px-4 py-3.5 glass-inset rounded-none flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
-              <MavisMascot size={38} mood={mood} className="shrink-0" />
+              <span className="w-9 h-9 rounded-xl bg-black/[0.04] text-[#5C4033] flex items-center justify-center shrink-0">
+                <ThamieLogo size={24} />
+              </span>
               <div className="min-w-0">
-                <h3 className="font-display font-bold text-sm text-[#5C4033] leading-tight flex items-center gap-1">
-                  Trợ lý Mavis
-                  <Sparkles className="w-3.5 h-3.5 text-[#D97A87]" />
+                <h3 className="font-display font-bold text-sm text-[#5C4033] leading-tight flex items-center gap-1.5">
+                  Trợ lý Thamie
+                  <Sparkles className="w-3.5 h-3.5 text-[#E07A8B]" strokeWidth={1.75} />
                 </h3>
-                <p className="text-[11px] font-bold text-[#7D5D4E] truncate">
+                <p className="text-[11px] font-semibold text-[#7D5D4E] truncate">
                   {activeWorksheet
                     ? `Đang xem: ${activeWorksheet.title}`
-                    : 'Sẵn sàng giải đáp mọi thắc mắc!'}
+                    : 'Sẵn sàng giải đáp mọi thắc mắc'}
                 </p>
               </div>
             </div>
@@ -177,28 +169,28 @@ export default function FloatingAssistant({
                     {
                       id: 'welcome',
                       role: 'model',
-                      text: 'Mình đã làm mới khung chat rồi! Bạn cần Mavis hỗ trợ câu nào tiếp theo nè? ⭐',
+                      text: 'Mình đã làm mới khung chat rồi! Bạn cần Thamie hỗ trợ câu nào tiếp theo nhé? ✨',
                     },
                   ])
                 }
-                className="p-1.5 rounded-xl hover:bg-white/60 text-[#7D5D4E]"
+                className="p-1.5 rounded-xl hover:bg-black/[0.05] text-[#7D5D4E] transition-colors"
                 title="Làm mới cuộc trò chuyện"
               >
-                <Trash2 className="w-4 h-4" />
+                <Trash2 className="w-4 h-4" strokeWidth={1.75} />
               </button>
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                className="p-1.5 rounded-xl hover:bg-white/60 text-[#5C4033]"
+                className="p-1.5 rounded-xl hover:bg-black/[0.05] text-[#5C4033] transition-colors"
                 title="Thu gọn"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" strokeWidth={1.75} />
               </button>
             </div>
           </div>
 
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 bg-[#FFFDF5]">
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
             {messages.map((msg) => (
               <div
                 key={msg.id}
@@ -208,7 +200,7 @@ export default function FloatingAssistant({
                   className={`max-w-[86%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap ${
                     msg.role === 'user'
                       ? 'bg-[#5C4033] text-[#FFFDF5] rounded-br-md font-semibold'
-                      : 'bg-white border-2 border-[#EFE2D2] text-[#5C4033] rounded-bl-md shadow-sm'
+                      : 'glass-inset text-[#5C4033] rounded-bl-md'
                   }`}
                 >
                   {msg.text}
@@ -222,7 +214,7 @@ export default function FloatingAssistant({
                         }}
                         className="btn-butter px-3 py-1.5 text-xs"
                       >
-                        <KeyRound className="w-3.5 h-3.5" />
+                        <KeyRound className="w-3.5 h-3.5" strokeWidth={1.75} />
                         Nhập Gemini API Key
                       </button>
                     </div>
@@ -233,9 +225,9 @@ export default function FloatingAssistant({
 
             {isSending && (
               <div className="flex justify-start">
-                <div className="bg-white border-2 border-[#EFE2D2] rounded-2xl rounded-bl-md px-3.5 py-2.5 text-xs font-bold text-[#8C6D5D] inline-flex items-center gap-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D97A87]" />
-                  Mavis đang suy nghĩ...
+                <div className="glass-inset rounded-2xl rounded-bl-md px-3.5 py-2.5 text-xs font-bold text-[#8C6D5D] inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E07A8B]" strokeWidth={1.75} />
+                  Thamie đang suy nghĩ...
                 </div>
               </div>
             )}
@@ -243,17 +235,17 @@ export default function FloatingAssistant({
           </div>
 
           {/* Quick Prompt Chips */}
-          <div className="px-3 pt-2 pb-1.5 bg-[#FFF8E3]/70 border-t border-[#EFE2D2] flex gap-1.5 overflow-x-auto">
+          <div className="px-3 pt-2 pb-1.5 flex gap-1.5 overflow-x-auto">
             {quickPrompts.map((prompt, i) => (
               <button
                 key={i}
                 type="button"
                 disabled={isSending}
                 onClick={() => sendMessage(prompt)}
-                className="shrink-0 text-[11px] font-bold px-2.5 py-1 rounded-full bg-white hover:bg-[#FADADD]/50 text-[#5C4033] border border-[#E5D4C0] transition-colors max-w-[230px] truncate"
+                className="shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-full glass-inset hover:bg-black/[0.06] text-[#5C4033] transition-colors max-w-[230px] truncate"
                 title={prompt}
               >
-                ✨ {prompt}
+                {prompt}
               </button>
             ))}
           </div>
@@ -264,28 +256,28 @@ export default function FloatingAssistant({
               e.preventDefault();
               sendMessage();
             }}
-            className="p-3 bg-white border-t border-[#EFE2D2] flex items-center gap-2"
+            className="p-3 flex items-center gap-2"
           >
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Hỏi Mavis bất kỳ câu nào trong bài..."
-              className="flex-1 px-3.5 py-2.5 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFFDF5] text-xs sm:text-sm text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:border-[#E8B4BA]"
+              placeholder="Hỏi Thamie bất kỳ câu nào trong bài..."
+              className="flex-1 px-3.5 py-2.5 rounded-2xl border border-black/[0.08] bg-white/80 text-xs sm:text-sm text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
             />
             <button
               type="submit"
               disabled={!input.trim() || isSending}
-              className="btn-pink p-2.5 rounded-2xl shrink-0"
+              className="btn-cocoa p-2.5 rounded-2xl shrink-0"
               aria-label="Gửi tin nhắn"
             >
-              <Send className="w-4 h-4" />
+              <Send className="w-4 h-4" strokeWidth={1.75} />
             </button>
           </form>
         </div>
       )}
 
-      {/* Draggable Floating Mascot Button (compact round icon; shows tooltip ONLY on hover!) */}
+      {/* Draggable Minimalist Floating Thamie Logo Trigger */}
       <div
         style={{
           transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
@@ -304,27 +296,27 @@ export default function FloatingAssistant({
               setIsOpen((v) => !v);
             }
           }}
-          aria-label="Trợ lý Mavis"
-          className="group relative w-14 h-14 rounded-full bg-gradient-to-br from-[#FFF8E3] to-[#FADADD] border-2 border-[#5C4033] shadow-float hover:scale-105 active:scale-95 transition-transform cursor-grab active:cursor-grabbing flex items-center justify-center"
+          aria-label="Trợ lý Thamie"
+          className="group relative w-12 h-12 rounded-2xl card-pastel hover:scale-105 active:scale-95 transition-all cursor-grab active:cursor-grabbing flex items-center justify-center text-[#5C4033]"
         >
-          {/* Hover-only frosted tooltip (hidden by default!) */}
+          {/* Hover-only frosted tooltip */}
           {!isOpen && (
             <span
               role="tooltip"
               className="pointer-events-none select-none hidden sm:block absolute right-full top-1/2 -translate-y-1/2 mr-2.5 whitespace-nowrap px-3 py-1.5 rounded-xl bg-slate-900/90 text-white border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-bold opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
             >
               {gradedResult && gradedResult.percent >= 80
-                ? 'Hỏi Mavis phân tích thêm ✨'
+                ? 'Hỏi Thamie phân tích thêm ✨'
                 : activeWorksheet
-                  ? 'Hỏi Trợ lý Mavis về bài này 💡'
-                  : 'Hỏi Trợ lý Mavis ✨'}
+                  ? 'Hỏi Trợ lý Thamie về bài này'
+                  : 'Hỏi Trợ lý Thamie ✨'}
             </span>
           )}
-          <MavisMascot size={46} mood={mood} />
-          <span className="absolute -top-1 -left-1 w-4.5 h-4.5 rounded-full bg-white border border-[#E5D4C0] flex items-center justify-center text-[#9B7B6B] opacity-0 group-hover:opacity-100 transition-opacity">
-            <GripHorizontal className="w-3 h-3" />
+          <ThamieLogo size={26} />
+          <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-white/90 border border-black/10 flex items-center justify-center text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity">
+            <GripHorizontal className="w-2.5 h-2.5" strokeWidth={1.75} />
           </span>
-          <span className="absolute -bottom-0.5 right-0 w-3 h-3 rounded-full bg-[#5CC49E] border-2 border-white" />
+          <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white/90" />
         </div>
       </div>
     </>

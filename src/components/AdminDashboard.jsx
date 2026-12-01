@@ -195,7 +195,7 @@ export default function AdminDashboard({ currentUser, onNotify }) {
             Khu vực dành riêng cho Quản trị viên
           </h2>
           <p className="text-sm text-[#7D5D4E] mt-1.5">
-            Tài khoản hiện tại không có quyền truy cập trang Quản trị MavisStudy.
+            Tài khoản hiện tại không có quyền truy cập trang Quản trị Thamie Study.
           </p>
         </div>
       </div>
@@ -208,8 +208,8 @@ export default function AdminDashboard({ currentUser, onNotify }) {
       <div className="page-header-glass p-4 sm:p-5 mb-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <span className="w-9 h-9 rounded-2xl bg-[#FFE28A] border-2 border-[#E6C35A] flex items-center justify-center shrink-0">
-              <Crown className="w-4 h-4 text-[#8F6500]" />
+            <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#D9A526]">
+              <Crown className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
             <h1 className="page-header-title font-display text-xl sm:text-2xl truncate">
               {t('admin.title')}
@@ -223,58 +223,58 @@ export default function AdminDashboard({ currentUser, onNotify }) {
             type="button"
             disabled={loading}
             onClick={loadUsers}
-            className="btn-pink px-4 py-2.5 text-xs sm:text-sm shrink-0 self-start md:self-center"
+            className="btn-cocoa px-4 py-2 text-xs sm:text-sm shrink-0 self-start md:self-center"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} strokeWidth={1.75} />
             {t('admin.refresh')}
           </button>
         </div>
 
-        {/* 4 Quick Stat Cards */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-5">
-          <div className="p-4 rounded-2xl bg-white/95 border-2 border-[#EFE2D2] flex items-center gap-3">
-            <span className="w-11 h-11 rounded-2xl bg-[#FCE8EA] border border-[#F2C8CE] flex items-center justify-center shrink-0">
-              <Users className="w-5 h-5 text-[#D97A87]" />
+        {/* 4 Quick Stat Cards (Borderless Soft Tints) */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4">
+          <div className="p-4 rounded-2xl glass-inset flex items-center gap-3">
+            <span className="w-10 h-10 rounded-xl bg-[#FCE8EA]/70 flex items-center justify-center shrink-0 text-[#D97A87]">
+              <Users className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
             <div>
-              <div className="text-[11px] font-extrabold text-[#8C6D5D]">{t('admin.statTotal')}</div>
-              <div className="font-display font-black text-2xl text-[#5C4033] leading-tight">
+              <div className="text-[11px] font-semibold text-[#8C6D5D]">{t('admin.statTotal')}</div>
+              <div className="font-display font-bold text-2xl text-[#5C4033] leading-tight">
                 {stats.total}
               </div>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white/95 border-2 border-[#A8E6CF] flex items-center gap-3">
-            <span className="w-11 h-11 rounded-2xl bg-[#EEFAF5] border border-[#A8E6CF] flex items-center justify-center shrink-0">
-              <Activity className="w-5 h-5 text-[#265C46]" />
+          <div className="p-4 rounded-2xl glass-inset flex items-center gap-3">
+            <span className="w-10 h-10 rounded-xl bg-[#EEFAF5] flex items-center justify-center shrink-0 text-[#265C46]">
+              <Activity className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
             <div>
-              <div className="text-[11px] font-extrabold text-[#2E7D5E]">{t('admin.statToday')}</div>
-              <div className="font-display font-black text-2xl text-[#265C46] leading-tight">
+              <div className="text-[11px] font-semibold text-[#2E7D5E]">{t('admin.statToday')}</div>
+              <div className="font-display font-bold text-2xl text-[#265C46] leading-tight">
                 {stats.activeToday}
               </div>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white/95 border-2 border-[#F2D57E] flex items-center gap-3">
-            <span className="w-11 h-11 rounded-2xl bg-[#FFF3CC] border border-[#F2D57E] flex items-center justify-center shrink-0">
-              <Sparkles className="w-5 h-5 text-[#B8820D]" />
+          <div className="p-4 rounded-2xl glass-inset flex items-center gap-3">
+            <span className="w-10 h-10 rounded-xl bg-[#FFF3CC] flex items-center justify-center shrink-0 text-[#B8820D]">
+              <Sparkles className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
             <div>
-              <div className="text-[11px] font-extrabold text-[#8F6500]">{t('admin.statPro')}</div>
-              <div className="font-display font-black text-2xl text-[#9C6F04] leading-tight">
+              <div className="text-[11px] font-semibold text-[#8F6500]">{t('admin.statPro')}</div>
+              <div className="font-display font-bold text-2xl text-[#9C6F04] leading-tight">
                 {stats.proCount}
               </div>
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-white/95 border-2 border-[#FFD9DC] flex items-center gap-3">
-            <span className="w-11 h-11 rounded-2xl bg-[#FFF0F1] border border-[#FF8B94] flex items-center justify-center shrink-0">
-              <Ban className="w-5 h-5 text-[#B93440]" />
+          <div className="p-4 rounded-2xl glass-inset flex items-center gap-3">
+            <span className="w-10 h-10 rounded-xl bg-[#FFF0F1] flex items-center justify-center shrink-0 text-[#B93440]">
+              <Ban className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
             <div>
-              <div className="text-[11px] font-extrabold text-[#B93440]">{t('admin.statBanned')}</div>
-              <div className="font-display font-black text-2xl text-[#B93440] leading-tight">
+              <div className="text-[11px] font-semibold text-[#B93440]">{t('admin.statBanned')}</div>
+              <div className="font-display font-bold text-2xl text-[#B93440] leading-tight">
                 {stats.bannedCount}
               </div>
             </div>
@@ -373,7 +373,7 @@ export default function AdminDashboard({ currentUser, onNotify }) {
               Chưa có người dùng phù hợp với bộ lọc này.
             </p>
             <p className="text-xs text-[#8C6D5D] mt-1">
-              Mỗi người dùng đăng nhập vào MavisStudy sẽ tự động xuất hiện tại đây!
+              Mỗi người dùng đăng nhập vào Thamie Study sẽ tự động xuất hiện tại đây!
             </p>
           </div>
         ) : (

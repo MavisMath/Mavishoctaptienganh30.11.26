@@ -242,17 +242,17 @@ export default function StudyJournalPanel({
     <div className="mt-7 space-y-6">
       {/* Main Study Journal & Daily Check-In Card */}
       <div className="card-pastel p-5 sm:p-6 space-y-5">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-dashed border-[#EFE2D2]">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-black/[0.06]">
           <div>
             <h2 className="font-display text-xl sm:text-2xl font-bold text-[#5C4033]">
               {t('selfStudy.journalTitle')}
             </h2>
-            <p className="text-xs sm:text-sm font-semibold text-[#7D5D4E] mt-0.5">
+            <p className="text-xs sm:text-sm font-medium text-[#7D5D4E] mt-0.5">
               {t('selfStudy.journalSub')}
             </p>
           </div>
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#FFF3CC] border border-[#F2D57E] text-xs font-black text-[#8F6500] shrink-0 self-start sm:self-center">
-            <Calendar className="w-3.5 h-3.5" />
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full glass-inset text-xs font-bold text-[#8F6500] shrink-0 self-start sm:self-center">
+            <Calendar className="w-3.5 h-3.5" strokeWidth={1.75} />
             {todayStr}
           </span>
         </div>
@@ -260,9 +260,9 @@ export default function StudyJournalPanel({
         <form onSubmit={handleSaveTodayLog} className="space-y-5">
           {/* Row 1: Actual Study Minutes (Auto from timer + Editable for paper study) */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div className="p-4 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] space-y-2.5">
-              <label className="block text-xs sm:text-sm font-extrabold text-[#5C4033]">
-                ⏱️ {t('selfStudy.journalMinutesLabel')}
+            <div className="p-4 rounded-2xl glass-inset space-y-2.5">
+              <label className="block text-xs sm:text-sm font-bold text-[#5C4033]">
+                {t('selfStudy.journalMinutesLabel')}
               </label>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -274,9 +274,9 @@ export default function StudyJournalPanel({
                     setHasManualMinutes(true);
                     setMinutesInput(Math.max(0, Math.min(1440, Number(e.target.value) || 0)));
                   }}
-                  className="w-28 px-3.5 py-2 rounded-xl border-2 border-[#E5D4C0] bg-white text-base font-black text-[#265C46] focus:outline-none focus:border-[#E8B4BA]"
+                  className="w-24 px-3 py-2 rounded-xl border border-black/[0.08] bg-white/80 text-base font-bold text-[#265C46] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
                 />
-                <span className="text-xs font-extrabold text-[#7D5D4E]">
+                <span className="text-xs font-semibold text-[#7D5D4E]">
                   {t('selfStudy.minutesUnit')}
                 </span>
                 <button
@@ -285,7 +285,7 @@ export default function StudyJournalPanel({
                     setHasManualMinutes(true);
                     setMinutesInput((m) => Math.min(1440, (Number(m) || 0) + 15));
                   }}
-                  className="px-2.5 py-1.5 rounded-xl bg-[#EEFAF5] hover:bg-[#D4F5E6] border border-[#A8E6CF] text-[11px] font-black text-[#265C46]"
+                  className="px-2.5 py-1.5 rounded-xl bg-[#EEFAF5] hover:bg-[#D4F5E6] text-[11px] font-bold text-[#265C46] transition-colors"
                 >
                   +15
                 </button>
@@ -295,7 +295,7 @@ export default function StudyJournalPanel({
                     setHasManualMinutes(true);
                     setMinutesInput((m) => Math.min(1440, (Number(m) || 0) + 30));
                   }}
-                  className="px-2.5 py-1.5 rounded-xl bg-[#EEFAF5] hover:bg-[#D4F5E6] border border-[#A8E6CF] text-[11px] font-black text-[#265C46]"
+                  className="px-2.5 py-1.5 rounded-xl bg-[#EEFAF5] hover:bg-[#D4F5E6] text-[11px] font-bold text-[#265C46] transition-colors"
                 >
                   +30
                 </button>
@@ -306,22 +306,22 @@ export default function StudyJournalPanel({
                       setHasManualMinutes(false);
                       setMinutesInput(actualStudyMinutes);
                     }}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#FFF8E3] border border-[#EFE0B9] text-[11px] font-extrabold text-[#7D5D4E] inline-flex items-center gap-1"
+                    className="px-2.5 py-1.5 rounded-xl bg-black/[0.05] text-[11px] font-bold text-[#7D5D4E] inline-flex items-center gap-1"
                   >
-                    <RefreshCw className="w-3 h-3" />
+                    <RefreshCw className="w-3 h-3" strokeWidth={1.75} />
                     {t('selfStudy.journalUseTimerBtn')}
                   </button>
                 )}
               </div>
-              <p className="text-[11px] font-semibold text-[#8C6D5D]">
+              <p className="text-[11px] font-medium text-[#8C6D5D]">
                 {t('selfStudy.journalMinutesAutoHint')}
               </p>
             </div>
 
             {/* 1-5 Star Effectiveness Rating */}
-            <div className="p-4 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] space-y-2.5">
-              <label className="block text-xs sm:text-sm font-extrabold text-[#5C4033]">
-                ⭐ {t('selfStudy.journalRatingLabel')} ({rating}/5)
+            <div className="p-4 rounded-2xl glass-inset space-y-2.5">
+              <label className="block text-xs sm:text-sm font-bold text-[#5C4033]">
+                {t('selfStudy.journalRatingLabel')} ({rating}/5)
               </label>
               <div className="flex items-center gap-2 pt-1">
                 {[1, 2, 3, 4, 5].map((starVal) => {
@@ -331,19 +331,20 @@ export default function StudyJournalPanel({
                       key={starVal}
                       type="button"
                       onClick={() => setRating(starVal)}
-                      className={`p-2 rounded-2xl border-2 transition-all active:scale-95 ${
+                      className={`p-2 rounded-xl transition-all active:scale-95 ${
                         filled
-                          ? 'bg-[#FFF3CC] border-[#F2D57E] shadow-sm'
-                          : 'bg-white border-[#EFE2D2] hover:bg-[#FFF8E3]'
+                          ? 'bg-[#FFF3CC] shadow-sm'
+                          : 'bg-black/[0.04] hover:bg-black/[0.08]'
                       }`}
                       aria-label={`${starVal} / 5`}
                     >
                       <Star
-                        className={`w-6 h-6 transition-colors ${
+                        className={`w-5 h-5 transition-colors ${
                           filled
                             ? 'fill-[#FFE28A] text-[#D9A526]'
-                            : 'text-[#D6C5B8]'
+                            : 'text-[#B5A59C]'
                         }`}
+                        strokeWidth={1.75}
                       />
                     </button>
                   );
@@ -354,7 +355,7 @@ export default function StudyJournalPanel({
 
           {/* Row 2: Completion Level (4 quick pills) */}
           <div>
-            <label className="block text-xs sm:text-sm font-extrabold text-[#5C4033] mb-2">
+            <label className="block text-xs sm:text-sm font-bold text-[#5C4033] mb-2">
               {t('selfStudy.journalCompletionLabel')}
             </label>
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
@@ -365,10 +366,10 @@ export default function StudyJournalPanel({
                     key={opt.id}
                     type="button"
                     onClick={() => setCompletionLevel(opt.id)}
-                    className={`px-3.5 py-2.5 rounded-2xl border-2 text-xs sm:text-sm font-extrabold transition-all text-left ${
+                    className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all text-left ${
                       active
-                        ? 'bg-[#5C4033] text-[#FFFDF5] border-[#3E2A20] shadow-tactile-cocoa'
-                        : 'bg-white text-[#5C4033] border-[#EFE2D2] hover:border-[#E8B4BA] hover:bg-[#FFF8E3]'
+                        ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                        : 'glass-inset text-[#5C4033] hover:bg-black/[0.06]'
                     }`}
                   >
                     {opt.label}
@@ -380,7 +381,7 @@ export default function StudyJournalPanel({
 
           {/* Row 3: Mood & Energy (4 emotion pills) */}
           <div>
-            <label className="block text-xs sm:text-sm font-extrabold text-[#5C4033] mb-2">
+            <label className="block text-xs sm:text-sm font-bold text-[#5C4033] mb-2">
               {t('selfStudy.journalMoodLabel')}
             </label>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
@@ -391,10 +392,10 @@ export default function StudyJournalPanel({
                     key={opt.id}
                     type="button"
                     onClick={() => setMood(opt.id)}
-                    className={`px-3.5 py-2.5 rounded-2xl border-2 text-xs sm:text-sm font-extrabold transition-all text-left ${
+                    className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all text-left ${
                       active
-                        ? 'bg-[#FADADD] text-[#5C4033] border-[#E08A95] shadow-tactile-pink'
-                        : 'bg-white text-[#5C4033] border-[#EFE2D2] hover:border-[#E8B4BA] hover:bg-[#FFF8E3]'
+                        ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40 shadow-sm'
+                        : 'glass-inset text-[#5C4033] hover:bg-black/[0.06]'
                     }`}
                   >
                     {opt.label}
@@ -406,8 +407,8 @@ export default function StudyJournalPanel({
 
           {/* Row 4: Daily Personal Note */}
           <div>
-            <label className="block text-xs sm:text-sm font-extrabold text-[#5C4033] mb-1.5 flex items-center gap-1.5">
-              <BookOpen className="w-4 h-4 text-[#D97A87]" />
+            <label className="block text-xs sm:text-sm font-bold text-[#5C4033] mb-1.5 flex items-center gap-1.5">
+              <BookOpen className="w-4 h-4 text-[#D97A87]" strokeWidth={1.75} />
               {t('selfStudy.journalNoteLabel')}
             </label>
             <textarea
@@ -415,7 +416,7 @@ export default function StudyJournalPanel({
               value={note}
               onChange={(e) => setNote(e.target.value)}
               placeholder={t('selfStudy.journalNotePlaceholder')}
-              className="w-full px-4 py-3 rounded-2xl border-2 border-[#E5D4C0] bg-white text-sm font-medium text-[#5C4033] focus:outline-none focus:border-[#E8B4BA] resize-y"
+              className="w-full px-4 py-3 rounded-2xl border border-black/[0.08] bg-white/80 text-sm font-medium text-[#5C4033] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30 resize-y"
             />
           </div>
 

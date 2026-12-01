@@ -415,7 +415,7 @@ export async function saveUserProfileGroup(uid, profile, stats, options = {}) {
     const payload = {
       uid,
       email,
-      displayName: String(profile?.displayName || 'Học viên Mavis').trim(),
+      displayName: String(profile?.displayName || 'Học viên Thamie').trim(),
       photoURL: String(profile?.photoURL || auth?.currentUser?.photoURL || '').trim(),
       studyGoal: String(profile?.studyGoal || 'IELTS 7.0').trim(),
       dailyVocabGoal: Math.max(5, Math.min(100, Number(profile?.dailyVocabGoal) || 10)),
@@ -487,7 +487,7 @@ export async function recordUserExerciseActivity(uid, { profile, stats }) {
     const patch = {
       uid,
       email,
-      displayName: String(profile?.displayName || auth?.currentUser?.displayName || 'Học viên Mavis').trim(),
+      displayName: String(profile?.displayName || auth?.currentUser?.displayName || 'Học viên Thamie').trim(),
       photoURL: String(profile?.photoURL || auth?.currentUser?.photoURL || '').trim(),
       lastActive: nowIso,
       totalExercises,
@@ -528,7 +528,7 @@ export async function fetchAllUsersForAdmin() {
       users.push({
         uid: data.uid || d.id,
         email,
-        displayName: String(data.displayName || email.split('@')[0] || 'Học viên Mavis').trim(),
+        displayName: String(data.displayName || email.split('@')[0] || 'Học viên Thamie').trim(),
         photoURL: String(data.photoURL || '').trim(),
         studyGoal: String(data.studyGoal || '').trim(),
         lastActive: data.lastActive || data.updatedAt || data.createdAt || null,
@@ -829,7 +829,7 @@ export async function syncUserDataOnLogin(authUser, guestData = null) {
     String(authUser?.displayName || '').trim() ||
     String(guestData?.profile?.displayName || '').trim() ||
     String(authUser?.email || '').split('@')[0] ||
-    'Học viên Mavis';
+    'Học viên Thamie';
 
   const fallbackProfile = {
     uid: uid || '',

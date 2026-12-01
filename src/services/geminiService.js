@@ -505,7 +505,7 @@ export async function parseDocumentToWorksheet({
   answerKeyText = '',
   ragContext = null,
 }) {
-  const systemPrompt = `Bạn là Mavis — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
+  const systemPrompt = `Bạn là Thamie — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
 NHIỆM VỤ:
 0. TỰ ĐỘNG NHẬN DIỆN NGÔN NGỮ TÀI LIỆU ("detected_language": "en" | "zh" | "fr") & XỬ LÝ CHUYÊN SÂU THEO TỪNG NGÔN NGỮ:
    - Nếu là TIẾNG PHÁP ("fr" — DELF/DALF, giáo trình ngữ pháp, tiếng Pháp thương mại):
@@ -615,7 +615,7 @@ NHIỆM VỤ:
   const normalized = normalizeWorksheet(parsed);
   if (!normalized.sections.length) {
     throw new Error(
-      'Mavis không tìm thấy câu hỏi bài tập rõ ràng trong tài liệu này. Bạn thử chụp rõ nét hơn hoặc dán thêm văn bản nhé!'
+      'Thamie không tìm thấy câu hỏi bài tập rõ ràng trong tài liệu này. Bạn thử chụp rõ nét hơn hoặc dán thêm văn bản nhé!'
     );
   }
   return normalized;
@@ -714,7 +714,7 @@ export async function verifyAndExplainWithRag({
 
   const parts = [
     {
-      text: `Bạn là hệ thống đối chiếu RAG và giải thích chuyên sâu đa ngôn ngữ (Tiếng Anh / Tiếng Trung / Tiếng Pháp) của MavisStudy.
+      text: `Bạn là hệ thống đối chiếu RAG và giải thích chuyên sâu đa ngôn ngữ (Tiếng Anh / Tiếng Trung / Tiếng Pháp) của Thamie Study.
 NHIỆM VỤ KHI CHẤM ĐIỂM:
 1. Đối chiếu TỪNG CÂU HỎI trong bài tập dưới đây với ĐOẠN VĂN GỐC và PHẦN ĐÁP ÁN (Answer Key) trích xuất từ tài liệu PDF/Word (nếu có).
 2. Nếu tài liệu gốc có Answer Key, BẮT BUỘC sửa lại correct_answer khớp tuyệt đối 100% với Answer Key (không tự đoán khác đáp án sách!).
@@ -838,7 +838,7 @@ export async function gradeTranslationWithAI({
   };
 
   const ragSnippet = ragContext?.answerKeyContext || ragContext?.passageContext || '';
-  const prompt = `Bạn là giáo viên chấm bài dịch / tự luận thân thiện của MavisStudy (môn: ${subject}).
+  const prompt = `Bạn là giáo viên chấm bài dịch / tự luận thân thiện của Thamie Study (môn: ${subject}).
 Đề bài: "${questionText}"
 Đáp án tham khảo (sách giáo khoa): "${referenceAnswer}"
 Các biến thể chấp nhận khác: ${JSON.stringify(acceptableVariants)}
@@ -1063,7 +1063,7 @@ export async function autofillVocabularyWithAI({
 - example_sentence: 1 câu ví dụ Tiếng Pháp ngắn gọn, tự nhiên chứa từ này.`,
   };
 
-  const prompt = `Bạn là từ điển đa ngôn ngữ thông minh của MavisStudy.
+  const prompt = `Bạn là từ điển đa ngôn ngữ thông minh của Thamie Study.
 Người học muốn tạo Thẻ Ghi Nhớ cho từ / cụm từ: "${cleanTerm}"
 
 ${langRuleMap[targetLang]}
@@ -1223,7 +1223,7 @@ ${JSON.stringify(summaryItems.slice(0, 15))}`;
     contents: prompt,
     generationConfig: {
       systemInstruction:
-        'Bạn là Mavis — người kể chuyện sáng tạo tạo đề luyện tập tương tự theo đúng JSON schema, giọng văn vui tươi và dễ hiểu.',
+        'Bạn là Thamie — người kể chuyện sáng tạo tạo đề luyện tập tương tự theo đúng JSON schema, giọng văn vui tươi và dễ hiểu.',
       responseMimeType: 'application/json',
       responseSchema: WORKSHEET_SCHEMA,
       temperature: 0.7,
@@ -1268,9 +1268,9 @@ Chi tiết câu hỏi & bài làm của người học:
 ${JSON.stringify(compactSections)}`;
   }
 
-  const systemInstruction = `Bạn là "Trợ lý Mavis" — một bạn sao nhỏ dễ thương, ấm áp và thông minh đồng hành cùng học viên trong ứng dụng MavisStudy.
+  const systemInstruction = `Bạn là "Trợ lý Thamie" — một bạn sao nhỏ dễ thương, ấm áp và thông minh đồng hành cùng học viên trong ứng dụng MavisStudy.
 PHONG CÁCH TRẢ LỜI:
-- Luôn dùng tiếng Việt tự nhiên, gần gũi, xưng "Mavis" và gọi người học là "bạn".
+- Luôn dùng tiếng Việt tự nhiên, gần gũi, xưng "Thamie" và gọi người học là "bạn".
 - Giải thích ngắn gọn, dùng ví dụ đời thường dễ hình dung, tránh lý thuyết học thuật khô khan.
 - Nếu bài đang làm chưa nộp và người học chỉ hỏi gợi ý, hãy hướng dẫn tư duy trước thay vì tuôn đáp án ngay (trừ khi bạn ấy yêu cầu xem đáp án rõ ràng).
 - Dùng gạch đầu dòng ngắn gọn và emoji tinh tế (✨, 💡, 🌟) để dễ đọc trong khung chat nhỏ.
@@ -1295,7 +1295,7 @@ ${contextBlock}`;
       temperature: 0.6,
     },
   });
-  return (response.text || 'Mavis chưa nghĩ ra câu trả lời, bạn hỏi lại giúp Mavis nhé!').trim();
+  return (response.text || 'Thamie chưa nghĩ ra câu trả lời, bạn hỏi lại giúp Thamie nhé!').trim();
 }
 
 export async function analyzeBookUnitsWithAI({
@@ -1374,7 +1374,7 @@ export async function analyzeBookUnitsWithAI({
 
   const parts = [
     {
-      text: `Bạn là chuyên gia lập lộ trình học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung HSK, Tiếng Pháp DELF/DALF & Thương mại) từ sách giáo trình của MavisStudy.
+      text: `Bạn là chuyên gia lập lộ trình học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung HSK, Tiếng Pháp DELF/DALF & Thương mại) từ sách giáo trình của Thamie Study.
 Thông tin cuốn sách PDF:
 - Tên lộ trình / cuốn sách: "${bookTitle}"
 - Tổng số trang PDF thực tế: ${totalPages} trang (đánh số từ trang 1 đến trang ${totalPages})
@@ -1579,7 +1579,7 @@ export async function analyzeStudyLogsAndRescheduleRoadmap({
     endPage: s.endPage,
   }));
 
-  const prompt = `Bạn là cố vấn học tập thông minh của MavisStudy. Hãy viết toàn bộ nội dung phản hồi bằng ngôn ngữ: ${outputLangName}.
+  const prompt = `Bạn là cố vấn học tập thông minh của Thamie Study. Hãy viết toàn bộ nội dung phản hồi bằng ngôn ngữ: ${outputLangName}.
 
 NGÀY HÔM NAY: ${safeToday}
 
@@ -1676,7 +1676,7 @@ export async function testGeminiConnection(apiKey = '', model = DEFAULT_MODEL) {
     const response = await callGeminiProxy({
       apiKey,
       model,
-      contents: 'Trả lời đúng 1 câu tiếng Việt ngắn gọn: "Mavis đã sẵn sàng đồng hành cùng bạn!"',
+      contents: 'Trả lời đúng 1 câu tiếng Việt ngắn gọn: "Thamie đã sẵn sàng đồng hành cùng bạn!"',
     });
     const sourceLabel =
       response.keySource === 'user'
