@@ -1,7 +1,8 @@
 {
-  "name": "mavis-study",
+  "name": "thamie-study",
+  "description": "Thamie Study — Interactive AI language & PDF study workspace with 24h Ghibli ambiance, 4-tier plans, Pomodoro studio & Duolingo-style Web Audio SFX.",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
