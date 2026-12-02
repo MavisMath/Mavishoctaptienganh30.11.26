@@ -327,10 +327,11 @@ export function ThemeProvider({ children }) {
     [themeMode, now]
   );
 
-  // Apply data-theme, data-sky-phase & data-bg-style cleanly on <html>
+  // Apply data-theme, Tailwind `.dark` class, data-sky-phase & data-bg-style cleanly on <html>
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-theme', effectiveTheme);
+      document.documentElement.classList.toggle('dark', effectiveTheme === 'night');
       document.documentElement.setAttribute('data-sky-phase', skyPhase);
       document.documentElement.setAttribute('data-bg-style', backgroundStyle);
     }

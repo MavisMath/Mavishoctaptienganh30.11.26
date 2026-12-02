@@ -34,6 +34,7 @@ import {
   FileDown,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
+import SavedKeywordHighlighter from './SavedKeywordHighlighter';
 import { playTap, playSuccess, playError, playCelebration } from '../utils/soundEffects';
 import ListeningAudioPlayer from './ListeningAudioPlayer';
 import SaveVocabModal from './SaveVocabModal';
@@ -47,6 +48,37 @@ import {
   deleteAudioFileFromDB,
   formatFileSize,
 } from '../utils/indexedDbHelper';
+import {
+  loadExerciseDraft,
+  saveExerciseDraft,
+  clearExerciseDraft,
+} from '../utils/sessionDraftStore';
+
+function resolveExerciseDraftState(doc) {
+  const baseAnswers = doc?.userAnswers || {};
+  const baseHints = doc?.hintLevels || {};
+  const baseAssisted = doc?.assistedItems || {};
+  if (!doc?.id || doc?.gradedResult) {
+    return {
+      userAnswers: baseAnswers,
+      hintLevels: baseHints,
+      assistedItems: baseAssisted,
+    };
+  }
+  const savedDraft = loadExerciseDraft(doc.id);
+  if (!savedDraft) {
+    return {
+      userAnswers: baseAnswers,
+      hintLevels: baseHints,
+      assistedItems: baseAssisted,
+    };
+  }
+  return {
+    userAnswers: { ...baseAnswers, ...savedDraft.userAnswers },
+    hintLevels: { ...baseHints, ...savedDraft.hintLevels },
+    assistedItems: { ...baseAssisted, ...savedDraft.assistedItems },
+  };
+}
 
 /**
  * Safely renders **bold** markdown fragments as highlighted pastel spans
@@ -61,7 +93,8 @@ function renderRichBoldText(text) {
     return (
       <strong
         key={idx}
-        className="font-black text-[#5C4033] bg-[#FFE28A]/80 px-1.5 py-0.5 rounded-md border border-[#F2D57E]/90 mx-0.5"
+        data-no-vocab-highlight="true"
+        className="font-black text-amber-950 dark:text-amber-200 bg-amber-200/80 dark:bg-amber-500/25 px-1.5 py-0.5 rounded-md border border-amber-300/90 dark:border-amber-400/35 mx-0.5"
       >
         {match[1]}
       </strong>
@@ -173,6 +206,7 @@ const EXERCISE_TYPE_LABELS = {
 
 export default function InteractiveExercise({
   documentRecord,
+  isTabActive = true,
   apiKey,
   isAiReady,
   model,
@@ -209,9 +243,14 @@ export default function InteractiveExercise({
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [imageZoom, setImageZoom] = useState(100);
 
-  const [userAnswers, setUserAnswers] = useState(documentRecord?.userAnswers || {});
-  const [hintLevels, setHintLevels] = useState(documentRecord?.hintLevels || {});
-  const [assistedItems, setAssistedItems] = useState(documentRecord?.assistedItems || {});
+  const initialDraft = useMemo(
+    () => resolveExerciseDraftState(documentRecord),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    []
+  );
+  const [userAnswers, setUserAnswers] = useState(() => initialDraft.userAnswers);
+  const [hintLevels, setHintLevels] = useState(() => initialDraft.hintLevels);
+  const [assistedItems, setAssistedItems] = useState(() => initialDraft.assistedItems);
   const [gradedResult, setGradedResult] = useState(documentRecord?.gradedResult || null);
   const [studentName, setStudentName] = useState(documentRecord?.studentName || '');
   const [copiedShareLink, setCopiedShareLink] = useState(false);
@@ -233,11 +272,12 @@ export default function InteractiveExercise({
   const quickAudioInputRef = useRef(null);
   const dragDepthRef = useRef(0);
 
-  // Sync local state when switching between documents in SavedLibrary
+  // Sync local state when switching between documents in SavedLibrary or Roadmap days (hydrating localStorage draft if ungraded)
   useEffect(() => {
-    setUserAnswers(documentRecord?.userAnswers || {});
-    setHintLevels(documentRecord?.hintLevels || {});
-    setAssistedItems(documentRecord?.assistedItems || {});
+    const resolved = resolveExerciseDraftState(documentRecord);
+    setUserAnswers(resolved.userAnswers);
+    setHintLevels(resolved.hintLevels);
+    setAssistedItems(resolved.assistedItems);
     setGradedResult(documentRecord?.gradedResult || null);
     setStudentName(documentRecord?.studentName || '');
     setCopiedShareLink(false);
@@ -289,6 +329,17 @@ export default function InteractiveExercise({
   }, [mcItems, activeMcItemId]);
 
   const persistProgress = (nextAnswers, nextHints, nextAssisted, nextGraded) => {
+    if (documentRecord?.id) {
+      if (nextGraded) {
+        clearExerciseDraft(documentRecord.id);
+      } else {
+        saveExerciseDraft(documentRecord.id, {
+          userAnswers: nextAnswers,
+          hintLevels: nextHints,
+          assistedItems: nextAssisted,
+        });
+      }
+    }
     onUpdateDocument?.(documentRecord.id, {
       userAnswers: nextAnswers,
       hintLevels: nextHints,
@@ -305,10 +356,12 @@ export default function InteractiveExercise({
     persistProgress(nextAnswers, hintLevels, assistedItems, gradedResult);
   };
 
-  // Keyboard shortcuts 1-4 for active Multiple Choice card
+  // Keyboard shortcuts 1-4 for active Multiple Choice card (ONLY when this Keep-Alive tab is currently visible!)
   useEffect(() => {
+    if (!isTabActive || gradedResult) return undefined;
+
     const handleKeyDown = (e) => {
-      if (gradedResult) return;
+      if (!isTabActive || gradedResult) return;
       const tag = document.activeElement?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea' || e.ctrlKey || e.metaKey || e.altKey) return;
 
@@ -334,7 +387,7 @@ export default function InteractiveExercise({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [mcItems, activeMcItemId, userAnswers, hintLevels, assistedItems, gradedResult]);
+  }, [isTabActive, mcItems, activeMcItemId, userAnswers, hintLevels, assistedItems, gradedResult]);
 
   // 3-Tier Progressive Hint handler
   const handleHintClick = (item) => {
@@ -566,6 +619,9 @@ export default function InteractiveExercise({
       });
       setOpenExplanations(autoOpenExp);
 
+      // Clear saved in-progress draft once exercise has been submitted & graded
+      clearExerciseDraft(documentRecord?.id);
+
       onUpdateDocument?.(documentRecord.id, {
         worksheet: effectiveWorksheet,
         ragVerified: ragVerifiedNow,
@@ -603,6 +659,7 @@ export default function InteractiveExercise({
   };
 
   const handleResetExercise = () => {
+    clearExerciseDraft(documentRecord?.id);
     setUserAnswers({});
     setHintLevels({});
     setAssistedItems({});
@@ -927,9 +984,14 @@ export default function InteractiveExercise({
           )}
 
           {level >= 3 && (
-            <div className="p-2.5 rounded-xl bg-[#EEFAF5] border border-[#A8E6CF] animate-pop-in">
-              <span className="font-extrabold text-[#265C46]">Nấc 3 (Đáp án mở khóa): </span>
-              <span className="font-black text-[#265C46] bg-white px-2 py-0.5 rounded-lg border border-[#A8E6CF]">
+            <div className="p-2.5 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/45 border border-emerald-300/80 dark:border-emerald-400/30 animate-pop-in">
+              <span className="font-extrabold text-emerald-800 dark:text-emerald-300">
+                Nấc 3 (Đáp án mở khóa):{' '}
+              </span>
+              <span
+                data-no-vocab-highlight="true"
+                className="font-black text-emerald-900 dark:text-emerald-100 bg-white/95 dark:bg-slate-900/80 px-2 py-0.5 rounded-lg border border-emerald-300 dark:border-emerald-400/35"
+              >
                 {item.correct_answer}
               </span>
             </div>
@@ -963,16 +1025,17 @@ export default function InteractiveExercise({
     return (
       <div
         key={`exp_card_${item.item_id}`}
-        className="rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] p-4 space-y-2.5 shadow-sm animate-pop-in"
+        className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border-2 border-[#EFE2D2] dark:border-white/15 p-4 space-y-2.5 shadow-sm animate-pop-in"
       >
         {/* Top Metadata Row */}
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <span
+              data-no-vocab-highlight="true"
               className={`inline-flex items-center gap-1 text-xs font-black px-2.5 py-0.5 rounded-full ${
                 res?.isCorrect
-                  ? 'bg-[#D4F5E6] text-[#265C46]'
-                  : 'bg-[#FFD9DC] text-[#B93440]'
+                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300'
+                  : 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
               }`}
             >
               {res?.isCorrect ? (
@@ -982,11 +1045,17 @@ export default function InteractiveExercise({
               )}
               {badgeTitle}
             </span>
-            <span className="text-xs font-extrabold text-[#265C46] bg-[#EEFAF5] px-2.5 py-0.5 rounded-lg border border-[#A8E6CF]">
+            <span
+              data-no-vocab-highlight="true"
+              className="text-xs font-extrabold text-emerald-800 dark:text-emerald-200 bg-emerald-50/90 dark:bg-emerald-950/55 px-2.5 py-0.5 rounded-lg border border-emerald-300/90 dark:border-emerald-400/35"
+            >
               Đáp án: {item.correct_answer}
             </span>
             {item.acceptable_variants?.length > 0 && (
-              <span className="text-[11px] font-bold text-[#8C6D5D]">
+              <span
+                data-no-vocab-highlight="true"
+                className="text-[11px] font-bold text-slate-600 dark:text-slate-300"
+              >
                 (Hoặc: {item.acceptable_variants.join(' / ')})
               </span>
             )}
@@ -994,12 +1063,18 @@ export default function InteractiveExercise({
 
           <div className="flex items-center gap-1.5">
             {res?.isAssisted && (
-              <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
+              <span
+                data-no-vocab-highlight="true"
+                className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 dark:bg-rose-500/20 dark:text-rose-200"
+              >
                 Có hỗ trợ nấc 3
               </span>
             )}
             {documentRecord?.verifiedWithAnswerKey && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#EEFAF5] text-[#265C46] border border-[#A8E6CF]">
+              <span
+                data-no-vocab-highlight="true"
+                className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/35"
+              >
                 <ShieldCheck className="w-3 h-3" /> Đã đối chiếu Answer Key
               </span>
             )}
@@ -1008,11 +1083,11 @@ export default function InteractiveExercise({
 
         {/* 1. context_en: Complete sentence with bold answer */}
         {contextEn && (
-          <div className="p-3 rounded-xl bg-white border border-[#EFE2D2]">
-            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#9B7B6B] mb-1">
+          <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/75 border border-slate-200/80 dark:border-white/10">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-1">
               ✨ Câu hoàn chỉnh
             </div>
-            <p className="text-sm sm:text-[15px] font-semibold text-[#5C4033] leading-relaxed">
+            <p className="text-sm sm:text-[15px] font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
               {renderRichBoldText(contextEn)}
             </p>
           </div>
@@ -1020,11 +1095,11 @@ export default function InteractiveExercise({
 
         {/* 2. context_vi: Vietnamese translation */}
         {contextVi && (
-          <div className="p-3 rounded-xl bg-[#FCE8EA]/45 border border-[#F3C8CE]/80">
-            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#9E424E] mb-0.5">
+          <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-slate-800/80 border border-rose-200/85 dark:border-rose-400/30">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-rose-700 dark:text-rose-300 mb-0.5">
               💬 Dịch nghĩa câu
             </div>
-            <p className="text-xs sm:text-sm font-semibold text-[#5C4033] leading-relaxed">
+            <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
               {contextVi}
             </p>
           </div>
@@ -1032,12 +1107,12 @@ export default function InteractiveExercise({
 
         {/* 3. analysis: Deep reasoning, contrast connectors, part of speech & passage evidence */}
         {analysis && (
-          <div className="p-3 rounded-xl bg-[#FFF8E3]/85 border border-[#EFE0B9]">
-            <div className="text-[11px] font-extrabold uppercase tracking-wide text-[#8F6500] mb-1 flex items-center gap-1">
-              <BookMarked className="w-3.5 h-3.5 text-[#D9A526]" />
+          <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/45 border border-amber-200/90 dark:border-amber-400/30">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300 mb-1 flex items-center gap-1">
+              <BookMarked className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
               Phân tích tư duy &amp; Đối chiếu bài đọc
             </div>
-            <p className="text-xs sm:text-sm text-[#5C4033] leading-relaxed whitespace-pre-line">
+            <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-line">
               {renderRichBoldText(analysis)}
             </p>
           </div>
@@ -1051,21 +1126,21 @@ export default function InteractiveExercise({
     if (!gradedResult || !section.passage_translation_vi?.trim()) return null;
 
     return (
-      <div className="mt-5 rounded-2xl bg-gradient-to-br from-[#FFFDF5] via-[#FFF8E3]/80 to-[#FCE8EA]/60 border-2 border-[#E8C89E] p-4 sm:p-5 shadow-sm animate-pop-in">
+      <div className="mt-5 rounded-2xl bg-amber-50/90 dark:bg-slate-900/85 border-2 border-amber-200/90 dark:border-amber-400/25 p-4 sm:p-5 shadow-sm animate-pop-in">
         <div className="flex items-center gap-2 mb-2.5">
-          <span className="w-8 h-8 rounded-xl bg-[#FADADD] border border-[#EAB8BF] flex items-center justify-center shrink-0">
-            <Languages className="w-4 h-4 text-[#5C4033]" />
+          <span className="w-8 h-8 rounded-xl bg-rose-100 dark:bg-rose-500/20 border border-rose-200 dark:border-rose-400/30 flex items-center justify-center shrink-0">
+            <Languages className="w-4 h-4 text-rose-700 dark:text-rose-300" />
           </span>
           <div>
-            <h4 className="font-display font-bold text-sm sm:text-base text-[#5C4033]">
+            <h4 className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-slate-100">
               Bản dịch toàn bộ đoạn văn
             </h4>
-            <p className="text-[11px] font-bold text-[#8C6D5D]">
+            <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
               Từ vựng đáp án được bôi đậm kèm từ gốc tiếng Anh trong ngoặc để bạn ghi nhớ sâu hơn
             </p>
           </div>
         </div>
-        <div className="p-3.5 sm:p-4 rounded-xl bg-white/90 border border-[#EFE2D2] text-sm sm:text-[15px] text-[#5C4033] leading-[1.9] whitespace-pre-line">
+        <div className="p-3.5 sm:p-4 rounded-xl bg-white/90 dark:bg-slate-800/80 border border-slate-200/80 dark:border-white/10 text-sm sm:text-[15px] text-slate-800 dark:text-slate-100 leading-[1.9] whitespace-pre-line">
           {renderRichBoldText(section.passage_translation_vi)}
         </div>
       </div>
@@ -1083,7 +1158,7 @@ export default function InteractiveExercise({
         <button
           type="button"
           onClick={() => toggleExplanation(item.item_id)}
-          className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#7D5D4E] hover:text-[#5C4033] bg-[#FFF8E3] hover:bg-[#FFF0C2] px-3 py-1.5 rounded-xl border border-[#EFE0B9] transition-colors"
+          className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-800 hover:text-amber-950 bg-amber-50/90 hover:bg-amber-100 dark:text-amber-300 dark:hover:text-amber-200 dark:bg-amber-950/45 dark:hover:bg-amber-900/55 px-3 py-1.5 rounded-xl border border-amber-200 dark:border-amber-400/30 transition-colors"
         >
           <HelpCircle className="w-3.5 h-3.5 text-[#D9A526]" />
           {idxLabel ? `Câu ${idxLabel}: ` : ''}Phân tích chi tiết &amp; Dịch nghĩa
@@ -1232,7 +1307,10 @@ export default function InteractiveExercise({
 
           {/* Show inline correction badge right next to wrong blank */}
           {grade && !grade.isCorrect && (
-            <span className="inline-flex items-center gap-1 text-xs font-extrabold px-2 py-0.5 rounded-lg bg-[#D4F5E6] text-[#265C46] border border-[#8ADAB9]">
+            <span
+              data-no-vocab-highlight="true"
+              className="inline-flex items-center gap-1 text-xs font-extrabold px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-800 border border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-200 dark:border-emerald-400/40"
+            >
               ✓ {item.correct_answer}
             </span>
           )}
@@ -1251,10 +1329,22 @@ export default function InteractiveExercise({
         <p key={`line_${lineIdx}`} className="leading-[2.35] text-[15px] sm:text-base text-[#5C4033] mb-2">
           {tokens.map((token, tIdx) => {
             const match = /^\{\{([^}]+)\}\}$/.exec(token);
-            if (!match) return <React.Fragment key={`txt_${tIdx}`}>{token}</React.Fragment>;
+            if (!match) {
+              return (
+                <React.Fragment key={`txt_${tIdx}`}>
+                  <SavedKeywordHighlighter text={token} />
+                </React.Fragment>
+              );
+            }
 
             const item = resolveItemForToken(match[1]);
-            if (!item) return <React.Fragment key={`unk_${tIdx}`}>{token}</React.Fragment>;
+            if (!item) {
+              return (
+                <React.Fragment key={`unk_${tIdx}`}>
+                  <SavedKeywordHighlighter text={token} />
+                </React.Fragment>
+              );
+            }
 
             renderedItemIds.add(item.item_id);
             const numLabel = section.items.findIndex((x) => x.item_id === item.item_id) + 1;
@@ -1344,7 +1434,7 @@ export default function InteractiveExercise({
                   className="p-3.5 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2]"
                 >
                   <p className="text-sm font-bold text-[#5C4033] mb-2">
-                    {idx}. {item.question_text}
+                    {idx}. <SavedKeywordHighlighter text={item.question_text} />
                   </p>
                   {renderBlankWidget(item, idx)}
                 </div>
@@ -1429,7 +1519,7 @@ export default function InteractiveExercise({
     <div className="space-y-4">
       {section.passage_or_content?.trim() && (
         <div className="p-4 rounded-2xl bg-[#FFF8E3]/70 border-2 border-[#EFE2D2] text-sm sm:text-base text-[#5C4033] whitespace-pre-line leading-relaxed">
-          {section.passage_or_content}
+          <SavedKeywordHighlighter text={section.passage_or_content} />
         </div>
       )}
 
@@ -1455,7 +1545,7 @@ export default function InteractiveExercise({
                   {idx + 1}
                 </span>
                 <p className="font-bold text-sm sm:text-base text-[#5C4033] leading-relaxed">
-                  {item.question_text}
+                  <SavedKeywordHighlighter text={item.question_text} />
                 </p>
               </div>
 
@@ -1522,7 +1612,9 @@ export default function InteractiveExercise({
                       >
                         {letter}
                       </span>
-                      <span className="text-sm font-bold leading-snug break-words">{option}</span>
+                      <span className="text-sm font-bold leading-snug break-words">
+                        <SavedKeywordHighlighter text={option} />
+                      </span>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
@@ -1560,7 +1652,7 @@ export default function InteractiveExercise({
       <div className="space-y-4">
         {section.passage_or_content?.trim() && (
           <div className="p-4 rounded-2xl bg-[#FFF8E3]/70 border-2 border-[#EFE2D2] text-sm sm:text-base text-[#5C4033] whitespace-pre-line leading-relaxed">
-            {section.passage_or_content}
+            <SavedKeywordHighlighter text={section.passage_or_content} />
           </div>
         )}
 
@@ -1589,7 +1681,7 @@ export default function InteractiveExercise({
                     {idx + 1}
                   </span>
                   <p className="font-bold text-sm sm:text-base text-[#5C4033] leading-relaxed">
-                    {item.question_text}
+                    <SavedKeywordHighlighter text={item.question_text} />
                   </p>
                 </div>
 
@@ -2151,7 +2243,7 @@ export default function InteractiveExercise({
                   <div className="rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] p-4 sm:p-5">
                     <div className="mb-3 px-3 py-1.5 rounded-xl bg-[#FCE8EA]/70 border border-[#F3C8CE] text-[11px] font-extrabold text-[#7D5D4E] flex items-center gap-1.5">
                       <Sparkles className="w-3.5 h-3.5 text-[#D97A87] shrink-0" />
-                      Bôi đen bất kỳ từ/cụm từ nào để hiện nút &ldquo;Lưu vào Flashcard + Giải thích&rdquo;
+                      Bôi đen từ mới để lưu vào Flashcard · Bấm vào từ gạch chân để tra &amp; ôn nhanh
                     </div>
 
                     <article
@@ -2174,13 +2266,13 @@ export default function InteractiveExercise({
                                 key={bIdx}
                                 className="font-display font-bold text-lg sm:text-xl text-[#5C4033] pb-2 border-b-2 border-[#FADADD] leading-snug"
                               >
-                                {block}
+                                <SavedKeywordHighlighter text={block} />
                               </h3>
                             );
                           }
                           return (
                             <p key={bIdx} className="whitespace-pre-line font-medium">
-                              {block}
+                              <SavedKeywordHighlighter text={block} />
                             </p>
                           );
                         })}
@@ -2413,7 +2505,7 @@ export default function InteractiveExercise({
                 </div>
 
                 <h3 className="font-display text-base sm:text-lg font-bold text-[#5C4033] mb-4 leading-snug">
-                  {section.instruction}
+                  <SavedKeywordHighlighter text={section.instruction} />
                 </h3>
 
                 {section.exercise_type === 'fill_in_blanks' &&

@@ -1023,6 +1023,87 @@ Hãy trả về JSON đầy đủ cho Thẻ ghi nhớ (Flashcard) hỗ trợ 3 n
  * - 'zh' (Chinese): Hanzi, Pinyin with tone marks (nǐ hǎo), Sino-Vietnamese (âm Hán Việt), Vietnamese meaning, example.
  * - 'fr' (French): Base word with gender/article (le / la / un / une / l'), French IPA (/bɔ̃.ʒuʁ/), Vietnamese meaning, example.
  */
+export async function deepExplainVocabularyWithAI({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  term,
+  contextSentence = '',
+  savedMeaning = '',
+}) {
+  const schema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      nuance_vi: {
+        type: SCHEMA_TYPE.STRING,
+        description:
+          'Clear Vietnamese explanation (2-3 concise sentences) of nuance, register (formal/informal/academic), and how it differs from close synonyms.',
+      },
+      collocations: {
+        type: SCHEMA_TYPE.ARRAY,
+        description: '3 to 5 high-value natural collocations or expressions with this word/phrase',
+        items: {
+          type: SCHEMA_TYPE.OBJECT,
+          properties: {
+            phrase: { type: SCHEMA_TYPE.STRING },
+            meaning_vi: { type: SCHEMA_TYPE.STRING },
+          },
+          required: ['phrase', 'meaning_vi'],
+        },
+      },
+      grammar_traps: {
+        type: SCHEMA_TYPE.ARRAY,
+        description: '2 to 3 common grammar traps, preposition mistakes, or confusable words for Vietnamese learners',
+        items: { type: SCHEMA_TYPE.STRING },
+      },
+      memory_tip: {
+        type: SCHEMA_TYPE.STRING,
+        description: '1 short memorable tip in Vietnamese to lock this word in memory',
+      },
+    },
+    required: ['nuance_vi', 'collocations', 'grammar_traps', 'memory_tip'],
+  };
+
+  const prompt = `Bạn là Trợ lý ngôn ngữ Mavis AI chuyên sâu. Hãy phân tích sâu từ / cụm từ: "${String(term || '').trim()}"
+${savedMeaning ? `Nghĩa người học đã lưu: "${savedMeaning}"` : ''}
+${contextSentence ? `Ngữ cảnh người học gặp từ này: "${String(contextSentence).slice(0, 400)}"` : ''}
+
+Trả về JSON tiếng Việt súc tích, dễ đọc, có giá trị thực chiến cao:
+1. nuance_vi: Phân tích sắc thái nghĩa (trang trọng / đời thường / học thuật) và phân biệt nhanh với 1-2 từ gần nghĩa hay nhầm.
+2. collocations: 3–5 cụm collocation tự nhiên thường gặp nhất kèm nghĩa tiếng Việt ngắn gọn.
+3. grammar_traps: 2–3 bẫy ngữ pháp / giới từ đi kèm / lỗi dùng sai phổ biến nhất của người Việt khi dùng từ này.
+4. memory_tip: 1 câu mẹo ghi nhớ nhanh, ấn tượng.`;
+
+  const response = await callGeminiProxy({
+    apiKey,
+    model,
+    taskType: 'light',
+    contents: prompt,
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: schema,
+      temperature: 0.3,
+    },
+  });
+
+  const data = parseJsonSafely(response.text);
+  return {
+    nuance_vi: String(data?.nuance_vi || '').trim(),
+    collocations: Array.isArray(data?.collocations)
+      ? data.collocations
+          .filter((c) => c?.phrase)
+          .slice(0, 5)
+          .map((c) => ({
+            phrase: String(c.phrase).trim(),
+            meaning_vi: String(c.meaning_vi || '').trim(),
+          }))
+      : [],
+    grammar_traps: Array.isArray(data?.grammar_traps)
+      ? data.grammar_traps.map((g) => String(g || '').trim()).filter(Boolean).slice(0, 4)
+      : [],
+    memory_tip: String(data?.memory_tip || '').trim(),
+  };
+}
+
 export async function autofillVocabularyWithAI({
   apiKey = '',
   model = DEFAULT_MODEL,

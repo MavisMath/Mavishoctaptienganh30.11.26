@@ -279,7 +279,10 @@ export default function MistakeNotebook({
               <div className="font-extrabold text-[#B93440] inline-flex items-center gap-1.5 mb-1">
                 <XCircle className="w-5 h-5" /> Chưa khớp rồi nè! Thử nhìn lại giải thích nhé:
               </div>
-              <div className="text-sm font-extrabold text-[#265C46] bg-[#D4F5E6] inline-block px-2.5 py-0.5 rounded-lg my-1">
+              <div
+                data-no-vocab-highlight="true"
+                className="text-sm font-extrabold text-emerald-800 dark:text-emerald-200 bg-emerald-100/90 dark:bg-emerald-950/55 border border-emerald-300 dark:border-emerald-400/35 inline-block px-2.5 py-0.5 rounded-lg my-1"
+              >
                 Đáp án chuẩn: {current.correctAnswer}
               </div>
               <p className="text-xs sm:text-sm text-[#5C4033] mt-1">{current.explanationVi}</p>
@@ -438,21 +441,27 @@ export default function MistakeNotebook({
               </p>
 
               <div className="flex flex-wrap gap-2 text-xs sm:text-sm mb-3">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#FFF0F1] text-[#B93440] font-semibold">
+                <span
+                  data-no-vocab-highlight="true"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-rose-50/90 dark:bg-rose-950/45 border border-rose-200/90 dark:border-rose-400/30 text-rose-700 dark:text-rose-200 font-semibold"
+                >
                   <XCircle className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                   Bạn từng điền:{' '}
                   <span className="line-through">
                     {m.userWrongAnswer || '(bỏ trống)'}
                   </span>
                 </span>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-[#D4F5E6] text-[#265C46] font-bold">
+                <span
+                  data-no-vocab-highlight="true"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/50 border border-emerald-200/90 dark:border-emerald-400/35 text-emerald-800 dark:text-emerald-200 font-bold"
+                >
                   <CheckCircle2 className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                   Đáp án chuẩn: {m.correctAnswer}
                 </span>
               </div>
 
-              <div className="p-3.5 rounded-xl glass-inset text-xs sm:text-sm text-[#5C4033] leading-relaxed">
-                <span className="inline-flex items-center gap-1 font-bold text-[#8F6500] mr-1">
+              <div className="p-3.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-400/25 text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed">
+                <span className="inline-flex items-center gap-1 font-bold text-amber-800 dark:text-amber-300 mr-1">
                   <Lightbulb className="w-3.5 h-3.5 inline" strokeWidth={1.75} />
                   Giải thích:
                 </span>

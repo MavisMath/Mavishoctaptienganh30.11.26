@@ -67,6 +67,7 @@ import {
 import { useLanguage } from './context/LanguageContext';
 import { useTheme, getThemeModeIcon } from './context/ThemeContext';
 import HighlightTooltip from './components/HighlightTooltip';
+import { SavedVocabProvider } from './components/SavedKeywordHighlighter';
 import ErrorBoundary from './components/ErrorBoundary';
 import ProFeatureGate from './components/ProFeatureGate';
 
@@ -155,6 +156,13 @@ import {
   saveUserStats,
   awardUserProgress,
 } from './utils/storage';
+import {
+  loadWorkspaceSession,
+  saveWorkspaceSession,
+  clearWorkspaceSession,
+  clearExerciseDraft,
+  clearAllExerciseDrafts,
+} from './utils/sessionDraftStore';
 import { subscribeAuthState, signOutUser } from './services/userProfileService';
 import {
   ADMIN_EMAIL,
@@ -261,15 +269,69 @@ export default function App() {
         : '☀️'
       : getThemeModeIcon(themeMode);
 
-  const [activeTab, setActiveTab] = useState('upload'); // 'upload' | 'study' | 'roadmap' | 'library' | 'mistakes' | 'flashcards'
-  const [lastQuickView, setLastQuickView] = useState('upload'); // remembers whether Tab 1 ("Làm bài nhanh") is on upload or active exercise
+  const [documents, setDocuments] = useState(() => getSavedDocuments());
+  const initialSession = useMemo(() => {
+    const saved = loadWorkspaceSession();
+    const docExists = Boolean(
+      saved.activeDocId && documents.some((d) => d.id === saved.activeDocId)
+    );
+    const resolvedDocId = docExists ? saved.activeDocId : null;
+    let resolvedTab = saved.activeTab || 'upload';
+    if (resolvedTab === 'study' && !resolvedDocId) {
+      resolvedTab = 'upload';
+    }
+    const resolvedQuickView =
+      saved.lastQuickView === 'study' && resolvedDocId ? 'study' : 'upload';
+    return {
+      activeTab: resolvedTab,
+      lastQuickView: resolvedQuickView,
+      activeDocId: resolvedDocId,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const [activeTab, setActiveTab] = useState(() => initialSession.activeTab); // 'upload' | 'study' | 'roadmap' | 'library' | 'mistakes' | 'flashcards' | 'selfstudy' | 'admin'
+  const [lastQuickView, setLastQuickView] = useState(() => initialSession.lastQuickView); // remembers whether Tab 1 ("Làm bài nhanh") is on upload or active exercise
+  const [visitedTabs, setVisitedTabs] = useState(() => ({
+    [initialSession.activeTab]: true,
+  }));
+  const scrollPositionsRef = useRef({});
+  const activeTabRef = useRef(activeTab);
+  const hasRestoredInitialTabRef = useRef(false);
+
+  const navigateToTab = useCallback((nextTab, { resetScroll = false } = {}) => {
+    if (!nextTab) return;
+    const currentTab = activeTabRef.current;
+
+    if (nextTab === currentTab) {
+      if (resetScroll && typeof window !== 'undefined') {
+        const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+        window.scrollTo({ top: 0, behavior: prefersReduced ? 'auto' : 'smooth' });
+      }
+      return;
+    }
+
+    if (typeof window !== 'undefined') {
+      scrollPositionsRef.current[currentTab] = Math.max(
+        0,
+        window.scrollY || document.documentElement.scrollTop || 0
+      );
+    }
+    if (resetScroll) {
+      scrollPositionsRef.current[nextTab] = 0;
+    }
+
+    activeTabRef.current = nextTab;
+    setVisitedTabs((prev) => (prev[nextTab] ? prev : { ...prev, [nextTab]: true }));
+    setActiveTab(nextTab);
+  }, []);
+
   const [apiKey, setApiKey] = useState(() => getApiKey());
   const [model, setModel] = useState(() => getGeminiModel());
   const [serverKeyConfigured, setServerKeyConfigured] = useState(false);
   const [showApiModal, setShowApiModal] = useState(false);
 
-  const [documents, setDocuments] = useState(() => getSavedDocuments());
-  const [activeDocId, setActiveDocId] = useState(null);
+  const [activeDocId, setActiveDocId] = useState(() => initialSession.activeDocId);
   const [activeRoadmapDoc, setActiveRoadmapDoc] = useState(null);
   const [isStudentMode, setIsStudentMode] = useState(false);
   const [mistakes, setMistakes] = useState(() => getMistakes());
@@ -750,9 +812,48 @@ export default function App() {
   // Never keep a non-admin user on the 'admin' tab
   useEffect(() => {
     if (!isAdmin && activeTab === 'admin') {
-      setActiveTab('upload');
+      navigateToTab('upload', { resetScroll: true });
     }
-  }, [isAdmin, activeTab]);
+  }, [isAdmin, activeTab, navigateToTab]);
+
+  // Restore saved per-tab scroll position smoothly after Keep-Alive tab becomes visible
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    setVisitedTabs((prev) => (prev[activeTab] ? prev : { ...prev, [activeTab]: true }));
+
+    if (!hasRestoredInitialTabRef.current) {
+      hasRestoredInitialTabRef.current = true;
+      return undefined;
+    }
+
+    const targetY = scrollPositionsRef.current[activeTab] ?? 0;
+    let raf1 = 0;
+    let raf2 = 0;
+    raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => {
+        const prefersReduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+        window.scrollTo({
+          top: targetY,
+          behavior: prefersReduced ? 'auto' : 'smooth',
+        });
+      });
+    });
+
+    return () => {
+      if (raf1) window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [activeTab]);
+
+  // Auto-persist workspace tab, quick view & active document in localStorage for F5 reload recovery
+  useEffect(() => {
+    if (isStudentMode || activeTab === 'admin') return;
+    saveWorkspaceSession({
+      activeTab,
+      lastQuickView,
+      activeDocId: activeDocId || null,
+    });
+  }, [activeTab, lastQuickView, activeDocId, isStudentMode]);
 
   // Background debounced Firestore sync for Profile + Stats (runs only AFTER hydration for this uid)
   useEffect(() => {
@@ -1421,7 +1522,14 @@ export default function App() {
       setStudyLogs({});
       setRoadmapSyncVersion((v) => v + 1);
       setCompletedRoadmapsCount(0);
-      if (activeTab === 'admin') setActiveTab('upload');
+      clearWorkspaceSession();
+      clearAllExerciseDrafts();
+      scrollPositionsRef.current = {};
+      setActiveDocId(null);
+      setLastQuickView('upload');
+      if (activeTab === 'admin' || activeTab === 'study') {
+        navigateToTab('upload', { resetScroll: true });
+      }
       notify(t('toasts.signedOut'), 'info');
     } catch {
       notify(t('toasts.signOutError'), 'error');
@@ -1460,13 +1568,13 @@ export default function App() {
     setActiveDocId(shared.stableId);
     setIsStudentMode(true);
     setLastQuickView('study');
-    setActiveTab('study');
-  }, [notify]);
+    navigateToTab('study', { resetScroll: true });
+  }, [notify, navigateToTab]);
 
   const handleExitStudentMode = () => {
     setIsStudentMode(false);
     setLastQuickView('upload');
-    setActiveTab('upload');
+    navigateToTab('upload', { resetScroll: true });
     try {
       const url = new URL(window.location.href);
       url.searchParams.delete('quiz');
@@ -1528,7 +1636,7 @@ export default function App() {
       if (existingSameDoc) {
         setActiveDocId(existingSameDoc.id);
         setLastQuickView('study');
-        setActiveTab('study');
+        navigateToTab('study', { resetScroll: existingSameDoc.id !== activeDocId });
         notify(
           `⚡ Mở lại ngay "${existingSameDoc.worksheet?.title || 'bài tập'}" từ bộ nhớ đệm (0 token AI)!`,
           'success'
@@ -1563,7 +1671,7 @@ export default function App() {
         setDocuments((prev) => [cachedDoc, ...prev]);
         setActiveDocId(cachedDoc.id);
         setLastQuickView('study');
-        setActiveTab('study');
+        navigateToTab('study', { resetScroll: true });
         notify(
           `⚡ Đã tải "${cachedWorksheet.title}" từ bộ nhớ cache (0 token AI, không trừ lượt hôm nay)!`,
           'success'
@@ -1622,7 +1730,7 @@ export default function App() {
       setDocuments((prev) => [newDoc, ...prev]);
       setActiveDocId(newDoc.id);
       setLastQuickView('study');
-      setActiveTab('study');
+      navigateToTab('study', { resetScroll: true });
       const akPages = compactRagContext?.detectedAnswerKeyPages || [];
       notify(
         akPages.length > 0
@@ -1662,7 +1770,7 @@ export default function App() {
     }
     setActiveDocId(DEMO_WORKSHEET.id);
     setLastQuickView('study');
-    setActiveTab('study');
+    navigateToTab('study', { resetScroll: DEMO_WORKSHEET.id !== activeDocId });
     notify(t('toasts.demoLoaded'), 'success');
   };
 
@@ -1674,9 +1782,10 @@ export default function App() {
   }, []);
 
   const handleOpenDocument = (docId) => {
+    const isDifferentDoc = docId !== activeDocId;
     setActiveDocId(docId);
     setLastQuickView('study');
-    setActiveTab('study');
+    navigateToTab('study', { resetScroll: isDifferentDoc });
   };
 
   const handleDeleteDocument = (docId) => {
@@ -1684,11 +1793,12 @@ export default function App() {
     if (target?.audioAttachment?.kind === 'idb' && target.audioAttachment.audioId) {
       deleteAudioFileFromDB(target.audioAttachment.audioId).catch(() => {});
     }
+    clearExerciseDraft(docId);
     setDocuments((prev) => prev.filter((d) => d.id !== docId));
     if (activeDocId === docId) {
       setActiveDocId(null);
       setLastQuickView('upload');
-      if (activeTab === 'study') setActiveTab('library');
+      if (activeTab === 'study') navigateToTab('library');
     }
     notify(t('toasts.docDeleted'), 'info');
   };
@@ -1810,8 +1920,7 @@ export default function App() {
       setDocuments((prev) => [newDoc, ...prev]);
       setActiveDocId(newDoc.id);
       setLastQuickView('study');
-      setActiveTab('study');
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      navigateToTab('study', { resetScroll: true });
       notify(`Đã biến hóa xong đề mới: "${remixed.title}" ✨`, 'success');
     } catch (err) {
       notify(err.message || 'Không thể tạo đề tương tự lúc này.', 'error');
@@ -2078,13 +2187,13 @@ export default function App() {
     if (itemId === 'quick') {
       if (activeTab === 'upload' || activeTab === 'study') return;
       if (activeDocument && lastQuickView === 'study') {
-        setActiveTab('study');
+        navigateToTab('study');
       } else {
-        setActiveTab('upload');
+        navigateToTab('upload');
       }
       return;
     }
-    setActiveTab(itemId);
+    navigateToTab(itemId);
   };
 
   // FULL-SCREEN LOCKDOWN when non-admin user is banned (`isBanned === true`) on login or realtime via onSnapshot
@@ -2154,7 +2263,7 @@ export default function App() {
               type="button"
               onClick={() => {
                 if (!isStudentMode) setLastQuickView('upload');
-                setActiveTab(isStudentMode ? 'study' : 'upload');
+                navigateToTab(isStudentMode ? 'study' : 'upload');
               }}
               className="flex items-center gap-2 shrink-0 group text-left pr-1 min-h-[44px]"
             >
@@ -2163,7 +2272,7 @@ export default function App() {
                 className="group-hover:scale-105 transition-transform shrink-0"
               />
               <span className="font-display font-bold text-[16px] sm:text-[17px] tracking-tight text-[#5C4033] leading-none">
-                Thamie<span className="font-semibold text-[#D97A87] ml-1">Study</span>
+                Thamie<span className="font-semibold text-[#BE5064] dark:text-[#F49AA8] ml-1">Study</span>
               </span>
             </button>
 
@@ -2209,7 +2318,7 @@ export default function App() {
                   className="absolute left-0 mt-2 w-[332px] sm:w-[364px] max-w-[92vw] max-h-[82dvh] overflow-y-auto rounded-2xl card-pastel p-3 z-50 animate-pop-in"
                 >
                   <div className="px-1 pb-2.5">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                       {t('apps.title')}
                     </span>
                   </div>
@@ -2221,7 +2330,7 @@ export default function App() {
                         desc: t('apps.studyDesc'),
                         href: null,
                         icon: BookOpenCheck,
-                        accent: 'text-[#D97A87] bg-[#FCE8EA]/85',
+                        accent: 'text-rose-700 dark:text-rose-300 bg-rose-100/90 dark:bg-rose-500/20',
                         active: true,
                       },
                       {
@@ -2230,7 +2339,7 @@ export default function App() {
                         desc: t('apps.math9Desc'),
                         href: 'https://toan9-1.onrender.com/',
                         icon: Calculator,
-                        accent: 'text-sky-600 bg-sky-500/15',
+                        accent: 'text-sky-700 dark:text-sky-300 bg-sky-500/15 dark:bg-sky-400/20',
                         active: false,
                       },
                       {
@@ -2239,7 +2348,7 @@ export default function App() {
                         desc: t('apps.boardDesc'),
                         href: 'https://mavischamhoc.onrender.com/',
                         icon: LayoutDashboard,
-                        accent: 'text-amber-600 bg-amber-500/15',
+                        accent: 'text-amber-700 dark:text-amber-300 bg-amber-500/15 dark:bg-amber-400/20',
                         active: false,
                       },
                       {
@@ -2248,7 +2357,7 @@ export default function App() {
                         desc: t('apps.lifeDesc'),
                         href: 'https://mavisagentquanlycuocsong-252.streamlit.app/',
                         icon: Heart,
-                        accent: 'text-emerald-600 bg-emerald-500/15',
+                        accent: 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/15 dark:bg-emerald-400/20',
                         active: false,
                       },
                       {
@@ -2257,7 +2366,7 @@ export default function App() {
                         desc: t('apps.sleepDesc'),
                         href: 'https://chucbanngungon-2.onrender.com/',
                         icon: Moon,
-                        accent: 'text-indigo-500 bg-indigo-500/15',
+                        accent: 'text-indigo-700 dark:text-indigo-300 bg-indigo-500/15 dark:bg-indigo-400/20',
                         active: false,
                       },
                       {
@@ -2266,7 +2375,7 @@ export default function App() {
                         desc: t('apps.prepDesc'),
                         href: 'https://mavisonthi.vercel.app/',
                         icon: GraduationCap,
-                        accent: 'text-violet-600 bg-violet-500/15',
+                        accent: 'text-violet-700 dark:text-violet-300 bg-violet-500/15 dark:bg-violet-400/20',
                         active: false,
                       },
                       {
@@ -2275,7 +2384,7 @@ export default function App() {
                         desc: t('apps.portfolioDesc'),
                         href: 'https://mavisportfolio252.vercel.app/',
                         icon: Globe,
-                        accent: 'text-teal-600 bg-teal-500/15',
+                        accent: 'text-teal-700 dark:text-teal-300 bg-teal-500/15 dark:bg-teal-400/20',
                         active: false,
                         fullRow: true,
                       },
@@ -2291,9 +2400,9 @@ export default function App() {
                             onClick={() => {
                               setOpenNavMenu(null);
                               if (!isStudentMode) setLastQuickView('upload');
-                              setActiveTab(isStudentMode ? 'study' : 'upload');
+                              navigateToTab(isStudentMode ? 'study' : 'upload');
                             }}
-                            className="group text-left p-2.5 rounded-xl transition-all flex flex-col gap-1.5 bg-black/[0.06] ring-1 ring-[#E07A8B]/45"
+                            className="group text-left p-2.5 rounded-xl transition-all flex flex-col gap-1.5 bg-slate-100/90 dark:bg-white/[0.08] ring-1 ring-rose-400/55 dark:ring-rose-400/45"
                           >
                             <div className="flex items-center justify-between gap-1">
                               <span
@@ -2301,15 +2410,15 @@ export default function App() {
                               >
                                 <AppIcon className="w-4 h-4" strokeWidth={1.75} />
                               </span>
-                              <span className="text-[9.5px] font-bold px-2 py-0.5 rounded-full leading-none bg-[#E07A8B]/15 text-[#B84B5E]">
+                              <span className="text-[9.5px] font-bold px-2 py-0.5 rounded-full leading-none bg-rose-100 text-rose-700 dark:bg-rose-500/25 dark:text-rose-200">
                                 {t('apps.current')}
                               </span>
                             </div>
                             <div>
-                              <div className="text-xs font-extrabold text-[#5C4033] leading-tight">
+                              <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100 leading-tight">
                                 {appItem.name}
                               </div>
-                              <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 line-clamp-2">
+                              <div className="text-[10px] font-medium text-slate-600 dark:text-slate-300 leading-snug mt-0.5 line-clamp-2">
                                 {appItem.desc}
                               </div>
                             </div>
@@ -2340,16 +2449,16 @@ export default function App() {
                                   <AppIcon className="w-4 h-4" strokeWidth={1.75} />
                                 </span>
                                 <div className="min-w-0">
-                                  <div className="text-xs font-extrabold text-[#5C4033] leading-tight truncate">
+                                  <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100 leading-tight truncate">
                                     {appItem.name}
                                   </div>
-                                  <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 truncate">
+                                  <div className="text-[10px] font-medium text-slate-600 dark:text-slate-300 leading-snug mt-0.5 truncate">
                                     {appItem.desc}
                                   </div>
                                 </div>
                               </div>
                               <ExternalLink
-                                className="w-3.5 h-3.5 text-[#8C6D5D] opacity-60 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0"
+                                className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 opacity-70 group-hover:opacity-100 group-hover:translate-x-0.5 transition-all shrink-0"
                                 strokeWidth={1.75}
                               />
                             </>
@@ -2362,15 +2471,15 @@ export default function App() {
                                   <AppIcon className="w-4 h-4" strokeWidth={1.75} />
                                 </span>
                                 <ExternalLink
-                                  className="w-3 h-3 text-[#8C6D5D] opacity-40 group-hover:opacity-90 transition-opacity shrink-0"
+                                  className="w-3 h-3 text-slate-500 dark:text-slate-400 opacity-50 group-hover:opacity-95 transition-opacity shrink-0"
                                   strokeWidth={1.75}
                                 />
                               </div>
                               <div>
-                                <div className="text-xs font-extrabold text-[#5C4033] leading-tight">
+                                <div className="text-xs font-extrabold text-slate-900 dark:text-slate-100 leading-tight">
                                   {appItem.name}
                                 </div>
-                                <div className="text-[10px] font-medium text-[#7D5D4E] leading-snug mt-0.5 line-clamp-2">
+                                <div className="text-[10px] font-medium text-slate-600 dark:text-slate-300 leading-snug mt-0.5 line-clamp-2">
                                   {appItem.desc}
                                 </div>
                               </div>
@@ -2610,8 +2719,8 @@ export default function App() {
                         }}
                         className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
                           themeMode === 'auto'
-                            ? 'bg-[#FCE8EA] text-[#5C4033]'
-                            : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
+                            ? 'bg-rose-50/90 text-rose-900 dark:bg-rose-500/20 dark:text-rose-100'
+                            : 'text-slate-700 hover:bg-black/[0.04] hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                         }`}
                       >
                         <span className="inline-flex items-center gap-2 truncate">
@@ -2619,7 +2728,7 @@ export default function App() {
                           <span className="truncate">{t('theme.autoShort')}</span>
                         </span>
                         {themeMode === 'auto' && (
-                          <Check className="w-3.5 h-3.5 text-[#265C46] shrink-0" strokeWidth={2} />
+                          <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300 shrink-0" strokeWidth={2} />
                         )}
                       </button>
 
@@ -2643,8 +2752,8 @@ export default function App() {
                             }}
                             className={`w-full px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-2 transition-colors ${
                               active
-                                ? 'bg-[#FCE8EA] text-[#5C4033]'
-                                : 'text-[#7D5D4E] hover:bg-black/[0.04] hover:text-[#5C4033]'
+                                ? 'bg-rose-50/90 text-rose-900 dark:bg-rose-500/20 dark:text-rose-100'
+                                : 'text-slate-700 hover:bg-black/[0.04] hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                             }`}
                           >
                             <span className="inline-flex items-center gap-2 truncate">
@@ -2652,9 +2761,9 @@ export default function App() {
                               <span className="truncate">{opt.label}</span>
                             </span>
                             <span className="inline-flex items-center gap-1.5 shrink-0">
-                              <span className="text-[10px] font-mono opacity-60">{opt.time}</span>
+                              <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">{opt.time}</span>
                               {active && (
-                                <Check className="w-3.5 h-3.5 text-[#265C46]" strokeWidth={2} />
+                                <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-300" strokeWidth={2} />
                               )}
                             </span>
                           </button>
@@ -3061,7 +3170,7 @@ export default function App() {
                         role="menuitem"
                         onClick={() => {
                           setOpenNavMenu(null);
-                          setActiveTab('admin');
+                          navigateToTab('admin', { resetScroll: true });
                         }}
                         className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-2.5 transition-colors ${
                           activeTab === 'admin'
@@ -3218,187 +3327,277 @@ export default function App() {
           onUpdateFlashcard={handleUpdateFlashcard}
           onNotify={notify}
         />
-        {(activeTab === 'upload' || (activeTab === 'study' && !activeDocument)) && !isStudentMode && (
-          <UploadZone
-            hasApiKey={isAiReady}
-            serverKeyConfigured={serverKeyConfigured}
-            hasUserApiKey={Boolean(apiKey)}
-            activeDocument={activeDocument}
-            onResumeActiveDocument={() => {
-              if (!activeDocument) return;
-              setLastQuickView('study');
-              setActiveTab('study');
-            }}
-            onOpenApiKeyModal={() => setShowApiModal(true)}
-            onGenerateWorksheet={handleGenerateWorksheet}
-            onLoadDemo={handleLoadDemo}
-            onNotify={notify}
-            isProcessing={isProcessing}
-          />
-        )}
+        {(() => {
+          const isUploadVisible =
+            (activeTab === 'upload' || (activeTab === 'study' && !activeDocument)) && !isStudentMode;
+          const isStudyVisible = activeTab === 'study' && Boolean(activeDocument);
+          const isRoadmapVisible = activeTab === 'roadmap' && !isStudentMode;
+          const isLibraryVisible = activeTab === 'library';
+          const isMistakesVisible = activeTab === 'mistakes';
+          const isFlashcardsVisible = activeTab === 'flashcards';
+          const isSelfStudyVisible = activeTab === 'selfstudy' && !isStudentMode;
 
-        <ErrorBoundary
-          resetKey={activeTab}
-          onBackHome={() => {
+          const handleBackToUploadTab = () => {
             setLastQuickView('upload');
-            setActiveTab('upload');
-          }}
-        >
-        <Suspense fallback={<LazyTabFallback />}>
-          {activeTab === 'study' && activeDocument && (
-            <InteractiveExercise
-              documentRecord={activeDocument}
-              apiKey={apiKey}
-              isAiReady={isAiReady}
-              model={model}
-              userAccess={userAccess}
+            navigateToTab('upload');
+          };
+
+          return (
+            <SavedVocabProvider
               flashcards={flashcards}
-              flashcardDecks={flashcardDecks}
-              isStudentMode={isStudentMode}
-              onUpdateDocument={handleUpdateDocument}
-              onExerciseGraded={handleExerciseGraded}
-              onSaveFlashcard={handleAddFlashcard}
-              onSaveVocabBatch={handleSaveVocabBatch}
-              onGenerateRemix={handleGenerateRemix}
-              isRemixing={isRemixing}
-              onBackToUpload={() => {
-                setLastQuickView('upload');
-                setActiveTab('upload');
-              }}
-              onOpenApiKeyModal={() => setShowApiModal(true)}
-              onOpenPricing={openPricingModal}
-              onNotify={notify}
-            />
-          )}
-
-          {activeTab === 'roadmap' && !isStudentMode && (
-            Boolean(userAccess?.hasRoadmapAccess) ? (
-              <StudyRoadmap
-                authUserId={authUser?.uid || null}
-                syncVersion={roadmapSyncVersion}
-                apiKey={apiKey}
-                model={model}
-                isAiReady={isAiReady}
-                userAccess={userAccess}
-                flashcards={flashcards}
-                flashcardDecks={flashcardDecks}
-                mistakes={mistakes}
-                onMarkMistakeMastered={handleMarkMistakeMastered}
-                onExerciseGraded={handleExerciseGraded}
-                onRoadmapCompletedToday={handleRoadmapCompletedToday}
-                onRoadmapBookCreated={handleRoadmapBookCreated}
-                onAiUsageConsumed={handleConsumeAiUsage}
-                onSaveFlashcard={handleAddFlashcard}
-                onSaveVocabBatch={handleSaveVocabBatch}
-                onOpenApiKeyModal={() => setShowApiModal(true)}
-                onOpenPricing={openPricingModal}
-                onActiveRoadmapDocChange={setActiveRoadmapDoc}
-                onNotify={notify}
-              />
-            ) : (
-              <ProFeatureGate
-                featureName="Học theo lộ trình sách PDF"
-                isSignedIn={Boolean(authUser?.uid)}
-                userEmail={authUser?.email || ''}
-                userAccess={userAccess}
-                onOpenAuth={() => setShowAuthModal(true)}
-                onStartTrial={handleStartTrial24h}
-                onOpenPricing={openPricingModal}
-                onGoToFreeStudy={() => {
-                  setLastQuickView('upload');
-                  setActiveTab('upload');
-                }}
-              />
-            )
-          )}
-
-          {activeTab === 'library' && (
-            <SavedLibrary
-              documents={documents}
-              activeDocId={activeDocId}
-              onOpenDocument={handleOpenDocument}
-              onDeleteDocument={handleDeleteDocument}
-              onCreateNew={() => {
-                setLastQuickView('upload');
-                setActiveTab('upload');
-              }}
-              onLoadDemo={handleLoadDemo}
-            />
-          )}
-
-          {activeTab === 'mistakes' && (
-            <MistakeNotebook
-              mistakes={mistakes}
-              onMarkMastered={handleMarkMistakeMastered}
-              onResetMastered={handleResetMistakeMastered}
-              onDeleteMistake={handleDeleteMistake}
-              onClearMastered={handleClearMasteredMistakes}
-              onNotify={notify}
-            />
-          )}
-
-          {activeTab === 'flashcards' && (
-            <FlashcardDeck
+              activeTab={activeTab}
               apiKey={apiKey}
               model={model}
-              userAccess={userAccess}
-              flashcards={flashcards}
-              flashcardDecks={flashcardDecks}
-              dailyVocabGoal={dailyVocabGoal}
-              onChangeDailyVocabGoal={handleChangeDailyVocabGoal}
-              onAddFlashcard={handleAddFlashcard}
               onUpdateFlashcard={handleUpdateFlashcard}
-              onDeleteFlashcard={handleDeleteFlashcard}
-              onCreateDeck={handleCreateDeck}
-              onRenameDeck={handleRenameDeck}
-              onDeleteDeck={handleDeleteDeck}
               onAwardXp={(xp) => setStats((prev) => awardUserProgress(prev, xp, false))}
-              onOpenPricing={openPricingModal}
               onNotify={notify}
-            />
-          )}
+            >
+              {/* Tab 1A: Upload Zone (Keep-Alive by CSS so pasted/staged files persist across tab switches) */}
+              {!isStudentMode && (visitedTabs.upload || isUploadVisible) && (
+                <div
+                  data-keepalive-tab="upload"
+                  className={isUploadVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isUploadVisible}
+                >
+                  <UploadZone
+                    hasApiKey={isAiReady}
+                    serverKeyConfigured={serverKeyConfigured}
+                    hasUserApiKey={Boolean(apiKey)}
+                    activeDocument={activeDocument}
+                    onResumeActiveDocument={() => {
+                      if (!activeDocument) return;
+                      setLastQuickView('study');
+                      navigateToTab('study');
+                    }}
+                    onOpenApiKeyModal={() => setShowApiModal(true)}
+                    onGenerateWorksheet={handleGenerateWorksheet}
+                    onLoadDemo={handleLoadDemo}
+                    onNotify={notify}
+                    isProcessing={isProcessing}
+                  />
+                </div>
+              )}
 
-          {activeTab === 'selfstudy' && !isStudentMode && (
-            <SelfStudyHub
-              playlists={studyPlaylists}
-              currentCategory={musicCategory}
-              currentIndex={musicIndex}
-              currentTrack={currentMusicTrack}
-              isPlaying={musicPlaying}
-              isLoadingTrack={musicLoading}
-              volume={selfStudyState.volume}
-              isMuted={musicMuted}
-              repeatMode={selfStudyState.repeatMode}
-              onSelectTrack={handleSelectMusicTrack}
-              onTogglePlayPause={handleToggleMusicPlayPause}
-              onPrevTrack={() => handleStepMusicTrack(-1)}
-              onNextTrack={() => handleStepMusicTrack(1)}
-              onChangeVolume={handleChangeMusicVolume}
-              onToggleMute={handleToggleMusicMute}
-              onChangeRepeatMode={handleChangeRepeatMode}
-              onAddCustomTrack={handleAddCustomMusicTrack}
-              onRemoveCustomTrack={handleRemoveCustomMusicTrack}
-              completedPomodorosToday={selfStudyState.completedPomodorosToday}
-              actualStudyMinutes={selfStudyState.actualStudyMinutes}
-              isCloudSynced={isProfileCloudSynced}
-              apiKey={apiKey}
-              model={model}
-              studyLogs={studyLogs}
-              roadmapSyncVersion={roadmapSyncVersion}
-              onSaveStudyLog={handleSaveDailyStudyLog}
-              onApplyRescheduledRoadmap={handleApplyRescheduledRoadmap}
-              onEnterZenMode={handleEnterZenMode}
-              miniPlayerDismissed={miniPlayerDismissed}
-              onShowMiniPlayer={handleShowMiniPlayer}
-              onNotify={notify}
-            />
-          )}
+              {/* Tab 1B: Active Quick Exercise (Keep-Alive by CSS — never unmounts when checking Từ vựng/Lỗi sai/Tài liệu/Tự học) */}
+              {activeDocument && (visitedTabs.study || isStudyVisible) && (
+                <div
+                  data-keepalive-tab="study"
+                  className={isStudyVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isStudyVisible}
+                >
+                  <ErrorBoundary resetKey={`study_${activeDocument.id}`} onBackHome={handleBackToUploadTab}>
+                    <Suspense fallback={<LazyTabFallback />}>
+                      <InteractiveExercise
+                        documentRecord={activeDocument}
+                        isTabActive={isStudyVisible}
+                        apiKey={apiKey}
+                        isAiReady={isAiReady}
+                        model={model}
+                        userAccess={userAccess}
+                        flashcards={flashcards}
+                        flashcardDecks={flashcardDecks}
+                        isStudentMode={isStudentMode}
+                        onUpdateDocument={handleUpdateDocument}
+                        onExerciseGraded={handleExerciseGraded}
+                        onSaveFlashcard={handleAddFlashcard}
+                        onSaveVocabBatch={handleSaveVocabBatch}
+                        onGenerateRemix={handleGenerateRemix}
+                        isRemixing={isRemixing}
+                        onBackToUpload={handleBackToUploadTab}
+                        onOpenApiKeyModal={() => setShowApiModal(true)}
+                        onOpenPricing={openPricingModal}
+                        onNotify={notify}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
 
-          {activeTab === 'admin' && isAdmin && (
-            <AdminDashboard currentUser={authUser} onNotify={notify} />
-          )}
-        </Suspense>
-        </ErrorBoundary>
+              {/* Tab 2: Study Roadmap (Keep-Alive by CSS — preserves open Timeline, active Day lesson & in-progress answers) */}
+              {!isStudentMode && (visitedTabs.roadmap || isRoadmapVisible) && (
+                <div
+                  data-keepalive-tab="roadmap"
+                  className={isRoadmapVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isRoadmapVisible}
+                >
+                  <ErrorBoundary resetKey="roadmap" onBackHome={handleBackToUploadTab}>
+                    <Suspense fallback={<LazyTabFallback />}>
+                      {Boolean(userAccess?.hasRoadmapAccess) ? (
+                        <StudyRoadmap
+                          isTabActive={isRoadmapVisible}
+                          authUserId={authUser?.uid || null}
+                          syncVersion={roadmapSyncVersion}
+                          apiKey={apiKey}
+                          model={model}
+                          isAiReady={isAiReady}
+                          userAccess={userAccess}
+                          flashcards={flashcards}
+                          flashcardDecks={flashcardDecks}
+                          mistakes={mistakes}
+                          onMarkMistakeMastered={handleMarkMistakeMastered}
+                          onExerciseGraded={handleExerciseGraded}
+                          onRoadmapCompletedToday={handleRoadmapCompletedToday}
+                          onRoadmapBookCreated={handleRoadmapBookCreated}
+                          onAiUsageConsumed={handleConsumeAiUsage}
+                          onSaveFlashcard={handleAddFlashcard}
+                          onSaveVocabBatch={handleSaveVocabBatch}
+                          onOpenApiKeyModal={() => setShowApiModal(true)}
+                          onOpenPricing={openPricingModal}
+                          onActiveRoadmapDocChange={setActiveRoadmapDoc}
+                          onNotify={notify}
+                        />
+                      ) : (
+                        <ProFeatureGate
+                          featureName="Học theo lộ trình sách PDF"
+                          isSignedIn={Boolean(authUser?.uid)}
+                          userEmail={authUser?.email || ''}
+                          userAccess={userAccess}
+                          onOpenAuth={() => setShowAuthModal(true)}
+                          onStartTrial={handleStartTrial24h}
+                          onOpenPricing={openPricingModal}
+                          onGoToFreeStudy={handleBackToUploadTab}
+                        />
+                      )}
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {/* Tab 3: Saved Library (Keep-Alive by CSS) */}
+              {(visitedTabs.library || isLibraryVisible) && (
+                <div
+                  data-keepalive-tab="library"
+                  className={isLibraryVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isLibraryVisible}
+                >
+                  <ErrorBoundary resetKey="library" onBackHome={handleBackToUploadTab}>
+                    <Suspense fallback={<LazyTabFallback />}>
+                      <SavedLibrary
+                        documents={documents}
+                        activeDocId={activeDocId}
+                        onOpenDocument={handleOpenDocument}
+                        onDeleteDocument={handleDeleteDocument}
+                        onCreateNew={handleBackToUploadTab}
+                        onLoadDemo={handleLoadDemo}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {/* Tab 4: Mistake Notebook (Keep-Alive by CSS) */}
+              {(visitedTabs.mistakes || isMistakesVisible) && (
+                <div
+                  data-keepalive-tab="mistakes"
+                  className={isMistakesVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isMistakesVisible}
+                >
+                  <ErrorBoundary resetKey="mistakes" onBackHome={handleBackToUploadTab}>
+                    <Suspense fallback={<LazyTabFallback />}>
+                      <MistakeNotebook
+                        mistakes={mistakes}
+                        onMarkMastered={handleMarkMistakeMastered}
+                        onResetMastered={handleResetMistakeMastered}
+                        onDeleteMistake={handleDeleteMistake}
+                        onClearMastered={handleClearMasteredMistakes}
+                        onNotify={notify}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {/* Tab 5: Flashcards & Vocab (Keep-Alive by CSS — passes isTabActive to guard Quiz 1-4 shortcuts & timer) */}
+              {(visitedTabs.flashcards || isFlashcardsVisible) && (
+                <div
+                  data-keepalive-tab="flashcards"
+                  className={isFlashcardsVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isFlashcardsVisible}
+                >
+                  <ErrorBoundary resetKey="flashcards" onBackHome={handleBackToUploadTab}>
+                    <Suspense fallback={<LazyTabFallback />}>
+                      <FlashcardDeck
+                        isTabActive={isFlashcardsVisible}
+                        apiKey={apiKey}
+                        model={model}
+                        userAccess={userAccess}
+                        flashcards={flashcards}
+                        flashcardDecks={flashcardDecks}
+                        dailyVocabGoal={dailyVocabGoal}
+                        onChangeDailyVocabGoal={handleChangeDailyVocabGoal}
+                        onAddFlashcard={handleAddFlashcard}
+                        onUpdateFlashcard={handleUpdateFlashcard}
+                        onDeleteFlashcard={handleDeleteFlashcard}
+                        onCreateDeck={handleCreateDeck}
+                        onRenameDeck={handleRenameDeck}
+                        onDeleteDeck={handleDeleteDeck}
+                        onAwardXp={(xp) => setStats((prev) => awardUserProgress(prev, xp, false))}
+                        onOpenPricing={openPricingModal}
+                        onNotify={notify}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {/* Tab 6: Self-Study Hub (Keep-Alive by CSS) */}
+              {!isStudentMode && (visitedTabs.selfstudy || isSelfStudyVisible) && (
+                <div
+                  data-keepalive-tab="selfstudy"
+                  className={isSelfStudyVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isSelfStudyVisible}
+                >
+                  <ErrorBoundary resetKey="selfstudy" onBackHome={handleBackToUploadTab}>
+                    <Suspense fallback={<LazyTabFallback />}>
+                      <SelfStudyHub
+                        playlists={studyPlaylists}
+                        currentCategory={musicCategory}
+                        currentIndex={musicIndex}
+                        currentTrack={currentMusicTrack}
+                        isPlaying={musicPlaying}
+                        isLoadingTrack={musicLoading}
+                        volume={selfStudyState.volume}
+                        isMuted={musicMuted}
+                        repeatMode={selfStudyState.repeatMode}
+                        onSelectTrack={handleSelectMusicTrack}
+                        onTogglePlayPause={handleToggleMusicPlayPause}
+                        onPrevTrack={() => handleStepMusicTrack(-1)}
+                        onNextTrack={() => handleStepMusicTrack(1)}
+                        onChangeVolume={handleChangeMusicVolume}
+                        onToggleMute={handleToggleMusicMute}
+                        onChangeRepeatMode={handleChangeRepeatMode}
+                        onAddCustomTrack={handleAddCustomMusicTrack}
+                        onRemoveCustomTrack={handleRemoveCustomMusicTrack}
+                        completedPomodorosToday={selfStudyState.completedPomodorosToday}
+                        actualStudyMinutes={selfStudyState.actualStudyMinutes}
+                        isCloudSynced={isProfileCloudSynced}
+                        apiKey={apiKey}
+                        model={model}
+                        studyLogs={studyLogs}
+                        roadmapSyncVersion={roadmapSyncVersion}
+                        onSaveStudyLog={handleSaveDailyStudyLog}
+                        onApplyRescheduledRoadmap={handleApplyRescheduledRoadmap}
+                        onEnterZenMode={handleEnterZenMode}
+                        miniPlayerDismissed={miniPlayerDismissed}
+                        onShowMiniPlayer={handleShowMiniPlayer}
+                        onNotify={notify}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {/* Admin Dashboard (on-demand mount only for Admin) */}
+              {activeTab === 'admin' && isAdmin && (
+                <ErrorBoundary resetKey="admin" onBackHome={handleBackToUploadTab}>
+                  <Suspense fallback={<LazyTabFallback />}>
+                    <AdminDashboard currentUser={authUser} onNotify={notify} />
+                  </Suspense>
+                </ErrorBoundary>
+              )}
+            </SavedVocabProvider>
+          );
+        })()}
       </main>
       )}
 
@@ -3441,7 +3640,7 @@ export default function App() {
               onPrevTrack={() => handleStepMusicTrack(-1)}
               onNextTrack={() => handleStepMusicTrack(1)}
               onCycleRepeatMode={handleCycleRepeatMode}
-              onOpenSelfStudy={() => setActiveTab('selfstudy')}
+              onOpenSelfStudy={() => navigateToTab('selfstudy')}
               onStopAndClose={handleStopAndCloseMiniPlayer}
             />
           </Suspense>
@@ -3674,7 +3873,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     setShowMobileSheet(false);
-                    setActiveTab('admin');
+                    navigateToTab('admin', { resetScroll: true });
                   }}
                   className="w-full min-h-[44px] px-3 rounded-xl bg-[#FFF3CC] text-xs font-bold text-[#8F6500] flex items-center justify-center gap-1.5"
                 >

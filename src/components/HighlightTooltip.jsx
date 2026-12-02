@@ -54,10 +54,17 @@ function syncCssCustomHighlights(container, savedTerms, pinnedRanges) {
 
   const ranges = [];
 
-  // Keep any freshly pinned ranges that are still connected in DOM
+  // Keep any freshly pinned ranges that are still connected in DOM (skipping ranges already rendered by SavedKeywordHighlighter)
   for (const r of pinnedRanges) {
     try {
-      if (r.startContainer?.isConnected && r.endContainer?.isConnected && !r.collapsed) {
+      const startEl =
+        r.startContainer?.nodeType === 3 ? r.startContainer.parentElement : r.startContainer;
+      if (
+        r.startContainer?.isConnected &&
+        r.endContainer?.isConnected &&
+        !r.collapsed &&
+        !startEl?.closest?.('[data-saved-keyword-root="true"], [data-saved-word-id]')
+      ) {
         ranges.push(r);
       }
     } catch {
@@ -89,9 +96,23 @@ function syncCssCustomHighlights(container, savedTerms, pinnedRanges) {
             tag === 'INPUT' ||
             tag === 'TEXTAREA' ||
             tag === 'BUTTON' ||
-            parent.closest('[data-no-vocab-highlight="true"]')
+            tag === 'SELECT' ||
+            tag === 'OPTION' ||
+            parent.closest(
+              '[data-no-vocab-highlight="true"], [data-saved-keyword-root="true"], [data-saved-word-id], [data-badge="true"], header, nav'
+            )
           ) {
             return NodeFilter.FILTER_REJECT;
+          }
+          // Skip small pill/badge spans (e.g. "Đáp án: ...", status chips) so highlight tint never smears badge text
+          if (tag === 'SPAN') {
+            const cls = typeof parent.className === 'string' ? parent.className : '';
+            if (
+              /\b(rounded-full|rounded-lg|rounded-md)\b/.test(cls) &&
+              /\b(bg-|border)\b/.test(cls)
+            ) {
+              return NodeFilter.FILTER_REJECT;
+            }
           }
           return textNode.nodeValue && textNode.nodeValue.trim().length >= 2
             ? NodeFilter.FILTER_ACCEPT
@@ -330,6 +351,7 @@ export default function HighlightTooltip({
         meaning: 'Đang lấy phiên âm & nghĩa sát ngữ cảnh...',
         explanation: '',
         example: contextSentence || '',
+        savedContext: contextSentence || '',
         exampleVi: '',
         sourceTitle: worksheetTitle || 'Bài tập Thamie Study',
         deckId: 'daily',
@@ -382,6 +404,7 @@ export default function HighlightTooltip({
           meaning: cleanMeaning,
           explanation: data.explanation_vi || '',
           example: data.example_sentence || contextSentence || '',
+          savedContext: contextSentence || existingCard?.savedContext || '',
           exampleVi: data.example_vi || '',
           isEnriching: false,
         };

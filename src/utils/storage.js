@@ -65,6 +65,7 @@ export function normalizeFlashcard(raw, decks = []) {
   const partOfSpeech = String(raw.partOfSpeech ?? raw.part_of_speech ?? '').trim();
   const explanation = String(raw.explanation ?? raw.explanation_vi ?? '').trim();
   const example = String(raw.example ?? raw.example_sentence ?? '').trim();
+  const savedContext = String(raw.savedContext ?? raw.saved_context ?? '').trim();
   const exampleVi = String(raw.exampleVi ?? raw.example_vi ?? '').trim();
   const lang = detectCardLang(word, raw.lang ?? raw.language ?? null);
 
@@ -94,6 +95,7 @@ export function normalizeFlashcard(raw, decks = []) {
     sinoVietnamese,
     meaning_vi: meaningVi,
     example,
+    savedContext,
     deck_name: deckName,
     created_at: createdIso,
     // Synchronized UI / SRS fields

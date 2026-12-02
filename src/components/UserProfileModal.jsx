@@ -457,7 +457,7 @@ export default function UserProfileModal({
                     <button
                       type="button"
                       onClick={() => onStartTrial()}
-                      className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-300 text-[#7A5100] text-xs font-extrabold"
+                      className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-950/50 dark:hover:bg-amber-900/60 border border-amber-300 dark:border-amber-400/35 text-amber-900 dark:text-amber-200 text-xs font-extrabold"
                     >
                       Dùng thử 24h
                     </button>
@@ -479,9 +479,9 @@ export default function UserProfileModal({
 
               {/* Premium: strictly "Không giới hạn", NO % progress bar! */}
               {userAccess.isPremium ? (
-                <div className="flex items-center justify-between rounded-xl bg-violet-50 border border-violet-200 px-3 py-2 text-xs">
-                  <span className="font-bold text-violet-800">Dung lượng AI &amp; Lộ trình</span>
-                  <span className="inline-flex items-center gap-1 font-black text-violet-700">
+                <div className="flex items-center justify-between rounded-xl bg-violet-50 dark:bg-violet-950/45 border border-violet-200 dark:border-violet-400/30 px-3 py-2 text-xs">
+                  <span className="font-bold text-violet-800 dark:text-violet-200">Dung lượng AI &amp; Lộ trình</span>
+                  <span className="inline-flex items-center gap-1 font-black text-violet-700 dark:text-violet-300">
                     <Sparkles className="w-3.5 h-3.5" /> Không giới hạn
                   </span>
                 </div>

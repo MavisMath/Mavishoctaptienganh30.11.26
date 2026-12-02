@@ -3,6 +3,7 @@ export default defineConfig();
 
 function defineConfig() {
   return {
+    darkMode: 'class',
     content: ['./index.html', './src/**/*.{js,ts,jsx,tsx}'],
     theme: {
       extend: {

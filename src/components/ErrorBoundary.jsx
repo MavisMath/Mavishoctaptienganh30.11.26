@@ -68,7 +68,7 @@ export default class ErrorBoundary extends React.Component {
     return (
       <div className={containerClass} role="alert">
         <div className="card-pastel w-full p-6 sm:p-8 text-center space-y-4">
-          <div className="w-12 h-12 rounded-2xl bg-rose-50 border border-rose-200 text-rose-600 flex items-center justify-center mx-auto">
+          <div className="w-12 h-12 rounded-2xl bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-400/35 text-rose-600 dark:text-rose-300 flex items-center justify-center mx-auto">
             <AlertCircle className="w-6 h-6" strokeWidth={1.75} />
           </div>
 

@@ -37,8 +37,13 @@ import {
   checkAiQuota,
   checkRoadmapCreateQuota,
 } from '../utils/planEntitlements';
+import {
+  loadWorkspaceSession,
+  saveWorkspaceSession,
+} from '../utils/sessionDraftStore';
 import MavisMascot from './MavisMascot';
 import InteractiveExercise from './InteractiveExercise';
+import SavedKeywordHighlighter from './SavedKeywordHighlighter';
 import Tooltip, { InfoTooltip } from './Tooltip';
 import { playSuccess, playCelebration } from '../utils/soundEffects';
 import {
@@ -321,6 +326,7 @@ function getTodayOrNextMission(roadmap, todayStr) {
 }
 
 export default function StudyRoadmap({
+  isTabActive = true,
   authUserId = null,
   syncVersion = 0,
   apiKey,
@@ -354,19 +360,41 @@ export default function StudyRoadmap({
 
   const [roadmaps, setRoadmaps] = useState(readSafeRoadmaps);
 
+  const initialRoadmapSession = useMemo(() => {
+    const saved = loadWorkspaceSession();
+    const validRoadmap =
+      saved.activeRoadmapId && roadmaps.some((r) => r.id === saved.activeRoadmapId)
+        ? saved.activeRoadmapId
+        : null;
+    const validLesson =
+      saved.activeLessonId &&
+      roadmaps.some((r) => r.id === saved.activeLessonId.roadmapId)
+        ? saved.activeLessonId
+        : null;
+    const hasInProgress = roadmaps.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
+    const defaultSubTab = hasInProgress
+      ? 'active'
+      : roadmaps.length > 0
+        ? 'completed'
+        : 'create';
+    return {
+      subTab: saved.roadmapSubTab || defaultSubTab,
+      viewingTimelineId: validRoadmap || validLesson?.roadmapId || null,
+      pendingLessonToRestore: validLesson,
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // 3 Sub-tabs: 'active' | 'create' | 'completed'
-  const [subTab, setSubTab] = useState(() => {
-    const initial = readSafeRoadmaps();
-    const hasInProgress = initial.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
-    if (hasInProgress) return 'active';
-    if (initial.length > 0) return 'completed';
-    return 'create';
-  });
+  const [subTab, setSubTab] = useState(() => initialRoadmapSession.subTab);
 
   // Detail Timeline View state (null = show 3 sub-tabs list; string id = open book Timeline)
-  const [viewingTimelineId, setViewingTimelineId] = useState(null);
+  const [viewingTimelineId, setViewingTimelineId] = useState(
+    () => initialRoadmapSession.viewingTimelineId
+  );
   const [scrollTargetSessionIdx, setScrollTargetSessionIdx] = useState(null);
   const sessionNodeRefs = useRef({});
+  const hasRestoredLessonRef = useRef(!initialRoadmapSession.pendingLessonToRestore);
 
   // Create Form state
   const [bookTitle, setBookTitle] = useState('');
@@ -448,19 +476,163 @@ export default function StudyRoadmap({
     }
   }, [subTab, draftPreview, relinkingRoadmapId, viewingTimelineId]);
 
+  // Auto-restore in-progress Roadmap Day Lesson after F5 / page reload from IndexedDB (or Cloud cache)
+  useEffect(() => {
+    const pending = initialRoadmapSession.pendingLessonToRestore;
+    if (!pending) {
+      hasRestoredLessonRef.current = true;
+      return undefined;
+    }
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const targetRoadmap = roadmaps.find((r) => r.id === pending.roadmapId);
+        const targetSession = targetRoadmap?.sessions?.find(
+          (s) => s.sessionIndex === pending.sessionIndex
+        );
+        if (!targetRoadmap || !targetSession) return;
+
+        const rawCachedDoc = await getRoadmapDayExerciseFromDB(
+          pending.roadmapId,
+          pending.sessionIndex
+        );
+        let cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
+
+        if (!cachedDoc && authUserId) {
+          const cloudDoc = await loadRoadmapDayExerciseFromCloud(
+            authUserId,
+            pending.roadmapId,
+            pending.sessionIndex
+          );
+          if (cloudDoc) {
+            cachedDoc = cloudDoc;
+            saveRoadmapDayExerciseToDB(pending.roadmapId, pending.sessionIndex, cloudDoc).catch(
+              () => {}
+            );
+          }
+        }
+
+        if (!cancelled && cachedDoc) {
+          const effectiveAudio = resolveSessionAudioAttachment(targetRoadmap, targetSession);
+          const syncedDoc =
+            effectiveAudio && !cachedDoc.audioAttachment
+              ? { ...cachedDoc, audioAttachment: effectiveAudio }
+              : cachedDoc;
+          setViewingTimelineId(targetRoadmap.id);
+          setActiveSessionContext({
+            roadmapId: targetRoadmap.id,
+            sessionIndex: targetSession.sessionIndex,
+            documentRecord: syncedDoc,
+          });
+        }
+      } catch {
+        // ignore restore errors gracefully
+      } finally {
+        if (!cancelled) {
+          hasRestoredLessonRef.current = true;
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Auto-persist active roadmap timeline & open day lesson into localStorage for F5 reload recovery
+  useEffect(() => {
+    const patch = {
+      roadmapSubTab: subTab,
+      activeRoadmapId: viewingTimelineId || null,
+    };
+    if (hasRestoredLessonRef.current) {
+      patch.activeLessonId = activeSessionContext
+        ? {
+            roadmapId: activeSessionContext.roadmapId,
+            sessionIndex: activeSessionContext.sessionIndex,
+          }
+        : null;
+    }
+    saveWorkspaceSession(patch);
+  }, [subTab, viewingTimelineId, activeSessionContext]);
+
   // Reload roadmaps cleanly whenever Auth account switches / Firestore sync finishes / User signs out
   useEffect(() => {
     if (syncVersion === 0) return;
     const syncedList = readSafeRoadmaps();
     setRoadmaps(syncedList);
-    setViewingTimelineId(null);
-    setActiveSessionContext(null);
     setActiveMistakeReview(null);
     setRelinkingRoadmapId(null);
+
+    const saved = loadWorkspaceSession();
+    const keepRoadmapId =
+      saved.activeRoadmapId && syncedList.some((rm) => rm.id === saved.activeRoadmapId)
+        ? saved.activeRoadmapId
+        : null;
+
+    if (keepRoadmapId) {
+      setViewingTimelineId(keepRoadmapId);
+      // If activeLessonId also belongs to this synced account & isn't open yet, restore it from cache/cloud
+      const savedLesson = saved.activeLessonId;
+      if (
+        savedLesson &&
+        savedLesson.roadmapId === keepRoadmapId &&
+        (!activeSessionContext ||
+          activeSessionContext.roadmapId !== savedLesson.roadmapId ||
+          activeSessionContext.sessionIndex !== savedLesson.sessionIndex)
+      ) {
+        const targetRoadmap = syncedList.find((r) => r.id === savedLesson.roadmapId);
+        const targetSession = targetRoadmap?.sessions?.find(
+          (s) => s.sessionIndex === savedLesson.sessionIndex
+        );
+        if (targetRoadmap && targetSession) {
+          (async () => {
+            try {
+              const rawCached = await getRoadmapDayExerciseFromDB(
+                savedLesson.roadmapId,
+                savedLesson.sessionIndex
+              );
+              let cachedDoc = rawCached ? normalizeStoredDocument(rawCached) : null;
+              if (!cachedDoc && authUserId) {
+                cachedDoc = await loadRoadmapDayExerciseFromCloud(
+                  authUserId,
+                  savedLesson.roadmapId,
+                  savedLesson.sessionIndex
+                );
+              }
+              if (cachedDoc) {
+                const effectiveAudio = resolveSessionAudioAttachment(targetRoadmap, targetSession);
+                setActiveSessionContext({
+                  roadmapId: targetRoadmap.id,
+                  sessionIndex: targetSession.sessionIndex,
+                  documentRecord:
+                    effectiveAudio && !cachedDoc.audioAttachment
+                      ? { ...cachedDoc, audioAttachment: effectiveAudio }
+                      : cachedDoc,
+                });
+              }
+            } catch {
+              // ignore
+            } finally {
+              hasRestoredLessonRef.current = true;
+            }
+          })();
+        }
+      }
+      return;
+    }
+
+    setViewingTimelineId(null);
+    setActiveSessionContext(null);
+    hasRestoredLessonRef.current = true;
+    saveWorkspaceSession({ activeRoadmapId: null, activeLessonId: null });
     const hasInProgress = syncedList.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
     if (hasInProgress) setSubTab('active');
     else if (syncedList.length > 0) setSubTab('completed');
     else setSubTab('create');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncVersion]);
 
   // Sync any IndexedDB-only roadmaps ONLY in Guest mode (never leaks another user's IndexedDB books into signed-in account!)
@@ -1828,6 +2000,7 @@ export default function StudyRoadmap({
 
         <InteractiveExercise
           documentRecord={activeMistakeReview.documentRecord}
+          isTabActive={isTabActive}
           apiKey={apiKey}
           isAiReady={isAiReady}
           model={model}
@@ -1904,6 +2077,7 @@ export default function StudyRoadmap({
 
         <InteractiveExercise
           documentRecord={activeSessionContext.documentRecord}
+          isTabActive={isTabActive}
           apiKey={apiKey}
           isAiReady={isAiReady}
           model={model}
@@ -2070,9 +2244,9 @@ export default function StudyRoadmap({
           {renderRelinkAssetsBanner(viewingRoadmap)}
 
           {isSoftLocked && (
-            <div className="mt-3.5 rounded-2xl border border-rose-300 bg-rose-50/90 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-              <div className="flex items-start gap-2 text-xs text-rose-900">
-                <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+            <div className="mt-3.5 rounded-2xl border border-rose-300 dark:border-rose-400/35 bg-rose-50/90 dark:bg-rose-950/45 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2 text-xs text-rose-900 dark:text-rose-200">
+                <Lock className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0 mt-0.5" />
                 <span className="font-semibold leading-relaxed">
                   <strong>Dùng thử 24h đã kết thúc:</strong> Bạn vẫn có thể xem lại lộ trình &amp; mở các bài tập đã lưu cache (0 token). Nâng cấp Pro hoặc Premium để mở khóa các ngày học tiếp theo.
                 </span>
@@ -2167,11 +2341,11 @@ export default function StudyRoadmap({
                       </div>
 
                       <h3 className="font-bold text-base text-[#5C4033] leading-snug">
-                        {session.unitTitle}
+                        <SavedKeywordHighlighter text={session.unitTitle} />
                       </h3>
                       {session.summary && (
                         <p className="text-xs sm:text-sm text-[#7D5D4E] mt-1 leading-relaxed">
-                          {session.summary}
+                          <SavedKeywordHighlighter text={session.summary} />
                         </p>
                       )}
 
@@ -2486,11 +2660,15 @@ export default function StudyRoadmap({
                   <div className="text-xs sm:text-sm font-black text-[#5C4033] flex items-center gap-1.5">
                     <Target className="w-4 h-4 text-[#D97A87] shrink-0" />
                     <span className="truncate">
-                      {mission.kind === 'today'
-                        ? `Nhiệm vụ hôm nay: Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`
-                        : mission.kind === 'overdue'
-                          ? `Nhiệm vụ hôm nay (học bù): Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`
-                          : `Nhiệm vụ hôm nay / tiếp theo: Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`}
+                      <SavedKeywordHighlighter
+                        text={
+                          mission.kind === 'today'
+                            ? `Nhiệm vụ hôm nay: Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`
+                            : mission.kind === 'overdue'
+                              ? `Nhiệm vụ hôm nay (học bù): Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`
+                              : `Nhiệm vụ hôm nay / tiếp theo: Ngày ${mission.session.sessionIndex} — ${mission.session.unitTitle}`
+                        }
+                      />
                     </span>
                   </div>
                   <div className="text-[11px] font-bold text-[#8C6D5D] mt-0.5 pl-5">
@@ -2669,12 +2847,12 @@ export default function StudyRoadmap({
               onClick={() => onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro')}
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold border transition-transform hover:scale-[1.02] shrink-0 ${
                 userAccess?.isPremium
-                  ? 'bg-violet-100 text-violet-800 border-violet-300'
+                  ? 'bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-500/20 dark:text-violet-200 dark:border-violet-400/40'
                   : userAccess?.isPro
-                    ? 'bg-[#FFF3CC] text-[#8F6500] border-[#F2D57E]'
+                    ? 'bg-amber-100/90 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40'
                     : userAccess?.isTrialActive
-                      ? 'bg-sky-100 text-sky-800 border-sky-300'
-                      : 'bg-rose-100 text-rose-800 border-rose-300'
+                      ? 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/40'
+                      : 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40'
               }`}
             >
               {userAccess?.isPremium ? (
@@ -2706,9 +2884,9 @@ export default function StudyRoadmap({
 
         {/* Soft-Lock or Active Trial Notice */}
         {isSoftLocked && (
-          <div className="mt-3.5 rounded-2xl border border-rose-300/80 bg-rose-50/90 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-            <div className="flex items-start gap-2 text-xs text-rose-900">
-              <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <div className="mt-3.5 rounded-2xl border border-rose-300/80 dark:border-rose-400/35 bg-rose-50/90 dark:bg-rose-950/45 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2 text-xs text-rose-900 dark:text-rose-200">
+              <Lock className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0 mt-0.5" />
               <span className="font-semibold leading-relaxed">
                 Gói Dùng thử 24h đã kết thúc. Bạn vẫn xem lại được toàn bộ lộ trình &amp; bài tập đã tạo; hãy nâng cấp Pro/Premium để tạo lộ trình mới hoặc mở khóa ngày tiếp theo.
               </span>
@@ -2726,7 +2904,7 @@ export default function StudyRoadmap({
         )}
 
         {isTrialActive && !isSoftLocked && (
-          <div className="mt-3.5 rounded-2xl border border-sky-200 bg-sky-50/85 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-900">
+          <div className="mt-3.5 rounded-2xl border border-sky-200 dark:border-sky-400/30 bg-sky-50/90 dark:bg-sky-950/45 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-900 dark:text-sky-200">
             <span className="font-semibold">
               ✨ <strong>{userAccess?.trialBadgeText || 'Trial 24h'}</strong> · Tạo tối đa{' '}
               <strong>1 lộ trình sách mẫu</strong> (≤ {PLAN_CATALOG?.trial?.maxTrialPages ?? 20} trang / 25.000 ký tự, dựng trước {PLAN_CATALOG?.trial?.maxTrialDays ?? 3} ngày học mẫu). Đã dùng: {userAccess?.trial?.booksUsed || 0}/1 sách.
@@ -2735,7 +2913,7 @@ export default function StudyRoadmap({
               <button
                 type="button"
                 onClick={() => onOpenPricing('pro')}
-                className="text-sky-700 font-extrabold hover:underline shrink-0"
+                className="text-sky-700 dark:text-sky-300 font-extrabold hover:underline shrink-0"
               >
                 Nâng cấp Pro →
               </button>
@@ -3382,7 +3560,7 @@ export default function StudyRoadmap({
                             />
                             {s.summary && (
                               <div className="text-[11px] text-[#8C6D5D] px-2.5 mt-0.5 line-clamp-1">
-                                {s.summary}
+                                <SavedKeywordHighlighter text={s.summary} />
                               </div>
                             )}
                           </td>

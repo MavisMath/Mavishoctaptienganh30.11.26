@@ -245,6 +245,7 @@ const MODE_TABS = [
 ];
 
 export default function FlashcardDeck({
+  isTabActive = true,
   apiKey = '',
   model = '',
   userAccess = null,
@@ -632,9 +633,15 @@ export default function FlashcardDeck({
     }
   }, [studyMode, scopedCards.length, quizQuestions.length]);
 
-  // Countdown timer for active quiz question
+  // Countdown timer for active quiz question (automatically pauses while Keep-Alive tab is hidden!)
   useEffect(() => {
-    if (studyMode !== 'quiz' || quizFinished || quizSelected !== null || quizQuestions.length === 0) {
+    if (
+      !isTabActive ||
+      studyMode !== 'quiz' ||
+      quizFinished ||
+      quizSelected !== null ||
+      quizQuestions.length === 0
+    ) {
       return;
     }
     if (quizTimeLeft <= 0) {
@@ -647,7 +654,15 @@ export default function FlashcardDeck({
       setQuizTimeLeft((t) => t - 1);
     }, 1000);
     return () => window.clearTimeout(timer);
-  }, [studyMode, quizFinished, quizSelected, quizTimeLeft, quizQuestions.length, soundMuted]);
+  }, [
+    isTabActive,
+    studyMode,
+    quizFinished,
+    quizSelected,
+    quizTimeLeft,
+    quizQuestions.length,
+    soundMuted,
+  ]);
 
   const currentQuizQ = quizQuestions[quizIdx] || null;
 
@@ -688,10 +703,11 @@ export default function FlashcardDeck({
     }
   };
 
-  // Keyboard 1-4 shortcuts for Quiz mode
+  // Keyboard 1-4 shortcuts for Quiz mode (ONLY active when Từ vựng tab is currently visible!)
   useEffect(() => {
-    if (studyMode !== 'quiz' || quizFinished || !currentQuizQ) return;
+    if (!isTabActive || studyMode !== 'quiz' || quizFinished || !currentQuizQ) return;
     const onKey = (e) => {
+      if (!isTabActive) return;
       const tag = document.activeElement?.tagName?.toLowerCase();
       if (tag === 'input' || tag === 'textarea') return;
       if (quizSelected !== null && e.key === 'Enter') {
@@ -707,7 +723,7 @@ export default function FlashcardDeck({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [studyMode, quizFinished, currentQuizQ, quizSelected]);
+  }, [isTabActive, studyMode, quizFinished, currentQuizQ, quizSelected]);
 
   // =========================================================
   // MODE 3: NGHE & GÕ CHÍNH TẢ (DICTATION & SPELLING)

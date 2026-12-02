@@ -222,26 +222,44 @@
   perspective: 1100px;
 }
 
-/* Saved vocabulary dashed underline */
+/* Saved vocabulary dashed underline (Light & Night high-contrast variants) */
 ::highlight(mavis-saved-vocab) {
-  background-color: rgba(255, 226, 138, 0.34);
+  background-color: rgba(244, 63, 94, 0.14);
+  color: #4C0519;
   text-decoration-line: underline;
   text-decoration-style: dashed;
-  text-decoration-color: #E07A8B;
+  text-decoration-color: #F43F5E;
   text-decoration-thickness: 2px;
   text-underline-offset: 4px;
 }
 
+html[data-theme='night'] ::highlight(mavis-saved-vocab) {
+  background-color: rgba(244, 63, 94, 0.24);
+  color: #FFE4E6;
+  text-decoration-color: #FB7185;
+}
+
 .mavis-saved-word {
-  background-color: rgba(255, 226, 138, 0.36);
-  border-bottom: 2px dashed #E07A8B;
+  background-color: rgba(244, 63, 94, 0.15);
+  color: #4C0519;
+  border-bottom: 2px dashed #F43F5E;
   border-radius: 4px;
-  padding: 0 2px;
+  padding: 0 3px;
   transition: background-color 0.15s ease;
 }
 
 .mavis-saved-word:hover {
-  background-color: rgba(250, 218, 221, 0.55);
+  background-color: rgba(244, 63, 94, 0.24);
+}
+
+html[data-theme='night'] .mavis-saved-word {
+  background-color: rgba(244, 63, 94, 0.22);
+  color: #FFE4E6;
+  border-bottom-color: #FB7185;
+}
+
+html[data-theme='night'] .mavis-saved-word:hover {
+  background-color: rgba(244, 63, 94, 0.32);
 }
 
 .transform-style-3d {
@@ -286,8 +304,9 @@ html[data-theme='night'] {
   background-color: #020617;
 }
 
-html[data-theme='night'] body {
-  background-color: #020617;
+html[data-theme='night'] body,
+html[data-theme='night'] #root {
+  background-color: #020617 !important;
   color: #F1F5F9;
 }
 
@@ -377,129 +396,314 @@ html[data-theme='night'] .border-black\/\[0\.14\] {
   border-color: rgba(255, 255, 255, 0.12) !important;
 }
 
-/* Soft translucent surface overrides in night mode (never opaque blocks!) */
-html[data-theme='night'] .bg-white,
-html[data-theme='night'] .bg-white\/95,
-html[data-theme='night'] .bg-white\/90,
-html[data-theme='night'] .bg-white\/85,
-html[data-theme='night'] .bg-white\/80,
-html[data-theme='night'] .bg-white\/75,
-html[data-theme='night'] .bg-\[\#FFFDF5\],
-html[data-theme='night'] .bg-\[\#FFFDF5\]\/95 {
-  background-color: rgba(15, 23, 42, 0.68) !important;
+/* Soft translucent surface overrides in night mode (auto-skips elements that already declare explicit dark:bg-*) */
+html[data-theme='night'] :is(
+  .bg-white,
+  .bg-white\/95,
+  .bg-white\/92,
+  .bg-white\/90,
+  .bg-white\/85,
+  .bg-white\/80,
+  .bg-white\/75,
+  .bg-white\/70,
+  .bg-white\/60,
+  .bg-\[\#FFFDF5\],
+  .bg-\[\#FFFDF5\]\/95,
+  .bg-\[\#FFFDF5\]\/94,
+  .bg-\[\#FFFDF5\]\/90,
+  .bg-\[\#FBF9F5\],
+  .bg-slate-50,
+  .bg-slate-50\/90,
+  .bg-gray-100
+):not([class*='dark:bg-']) {
+  background-color: rgba(15, 23, 42, 0.80) !important;
 }
 
-html[data-theme='night'] .bg-\[\#FFF8E3\],
-html[data-theme='night'] .bg-\[\#FFF8E3\]\/90,
-html[data-theme='night'] .bg-\[\#FFF8E3\]\/80,
-html[data-theme='night'] .bg-\[\#FFF8E3\]\/75,
-html[data-theme='night'] .bg-\[\#FFF8E3\]\/70 {
-  background-color: rgba(255, 255, 255, 0.05) !important;
+html[data-theme='night'] :is(
+  .bg-\[\#F3ECE6\],
+  .bg-\[\#F3E9DF\],
+  .bg-\[\#F4ECE3\]\/85,
+  .bg-\[\#EFE2D2\],
+  .bg-\[\#F2DEC8\]\/80,
+  .bg-\[\#D6C5B3\]
+):not([class*='dark:bg-']) {
+  background-color: rgba(30, 41, 59, 0.78) !important;
 }
 
-html[data-theme='night'] .bg-\[\#FCE8EA\],
-html[data-theme='night'] .bg-\[\#FCE8EA\]\/80,
-html[data-theme='night'] .bg-\[\#FCE8EA\]\/75,
-html[data-theme='night'] .bg-\[\#FCE8EA\]\/70,
-html[data-theme='night'] .bg-\[\#FCE8EA\]\/65,
-html[data-theme='night'] .bg-\[\#FCE8EA\]\/60 {
-  background-color: rgba(224, 122, 139, 0.16) !important;
+/* Warm Cream / Amber insight & analysis panels -> Deep Warm Amber Glass in Night Mode */
+html[data-theme='night'] :where(
+  .bg-\[\#FFF8E3\],
+  .bg-\[\#FFF8E3\]\/90,
+  .bg-\[\#FFF8E3\]\/85,
+  .bg-\[\#FFF8E3\]\/80,
+  .bg-\[\#FFF8E3\]\/75,
+  .bg-\[\#FFF8E3\]\/70,
+  .bg-\[\#FFF8E3\]\/60,
+  .bg-\[\#FFF8E3\]\/50,
+  .bg-\[\#FFF8E3\]\/40,
+  .bg-\[\#FFF3CC\],
+  .bg-\[\#FFF3CC\]\/80,
+  .bg-\[\#FFF3CC\]\/75,
+  .bg-\[\#FFF3CC\]\/70,
+  .bg-\[\#FFF0C2\],
+  .bg-amber-50,
+  .bg-amber-50\/90,
+  .bg-amber-100,
+  .bg-amber-100\/80,
+  .bg-amber-200
+):not([class*='dark:bg-']) {
+  background-color: rgba(69, 26, 3, 0.65) !important;
 }
 
-html[data-theme='night'] .bg-\[\#FFF3CC\],
-html[data-theme='night'] .bg-\[\#FFF3CC\]\/75,
-html[data-theme='night'] .bg-\[\#FFF3CC\]\/70 {
-  background-color: rgba(251, 211, 102, 0.14) !important;
+/* Blush / Rose translation & error panels -> Deep Rose Glass in Night Mode */
+html[data-theme='night'] :where(
+  .bg-\[\#FCE8EA\],
+  .bg-\[\#FCE8EA\]\/90,
+  .bg-\[\#FCE8EA\]\/85,
+  .bg-\[\#FCE8EA\]\/80,
+  .bg-\[\#FCE8EA\]\/75,
+  .bg-\[\#FCE8EA\]\/70,
+  .bg-\[\#FCE8EA\]\/65,
+  .bg-\[\#FCE8EA\]\/60,
+  .bg-\[\#FCE8EA\]\/50,
+  .bg-\[\#FCE8EA\]\/45,
+  .bg-\[\#FFF5F6\],
+  .bg-\[\#FFF0F1\],
+  .bg-\[\#FFF0F1\]\/80,
+  .bg-\[\#FFF0F1\]\/55,
+  .bg-\[\#FFD9DC\],
+  .bg-\[\#FFF8F8\],
+  .bg-\[\#fce7f3\],
+  .bg-rose-50,
+  .bg-rose-50\/90,
+  .bg-rose-50\/85,
+  .bg-rose-100
+):not([class*='dark:bg-']) {
+  background-color: rgba(136, 19, 55, 0.50) !important;
 }
 
-html[data-theme='night'] .bg-\[\#EEFAF5\],
-html[data-theme='night'] .bg-\[\#EEFAF5\]\/80,
-html[data-theme='night'] .bg-\[\#D4F5E6\] {
-  background-color: rgba(52, 211, 153, 0.14) !important;
+/* Soft translucent blush chips */
+html[data-theme='night'] :where(
+  .bg-\[\#FADADD\]\/75,
+  .bg-\[\#FADADD\]\/70,
+  .bg-\[\#FADADD\]\/60,
+  .bg-\[\#FADADD\]\/55,
+  .bg-\[\#FADADD\]\/50,
+  .bg-\[\#FADADD\]\/45
+):not([class*='dark:bg-']) {
+  background-color: rgba(159, 18, 57, 0.42) !important;
 }
 
-html[data-theme='night'] .bg-\[\#FFF0F1\],
-html[data-theme='night'] .bg-\[\#FFD9DC\],
-html[data-theme='night'] .bg-\[\#FFF8F8\] {
-  background-color: rgba(244, 63, 94, 0.16) !important;
+/* Mint / Emerald success & answer panels -> Deep Emerald Glass in Night Mode */
+html[data-theme='night'] :where(
+  .bg-\[\#EEFAF5\],
+  .bg-\[\#EEFAF5\]\/85,
+  .bg-\[\#EEFAF5\]\/80,
+  .bg-\[\#EEFAF5\]\/75,
+  .bg-\[\#EEFAF5\]\/50,
+  .bg-\[\#EEFAF5\]\/45,
+  .bg-\[\#D4F5E6\],
+  .bg-\[\#A8E6CF\]\/75,
+  .bg-\[\#A8E6CF\]\/70,
+  .bg-\[\#A8E6CF\]\/65
+):not([class*='dark:bg-']) {
+  background-color: rgba(6, 78, 59, 0.56) !important;
 }
 
-html[data-theme='night'] .bg-\[\#F7F3FF\] {
-  background-color: rgba(167, 139, 250, 0.15) !important;
+/* Violet & Sky badges/cards -> Deep Translucent Glass in Night Mode */
+html[data-theme='night'] :where(
+  .bg-\[\#F7F3FF\],
+  .bg-\[\#F3EEFF\],
+  .bg-\[\#EDE4FF\],
+  .bg-violet-50,
+  .bg-violet-100
+):not([class*='dark:bg-']) {
+  background-color: rgba(76, 29, 149, 0.52) !important;
 }
 
-/* Soft twilight gradients for modals & banners */
-html[data-theme='night'] [class*='from-[#FCE8EA]'],
-html[data-theme='night'] [class*='from-[#FFF8E3]'],
-html[data-theme='night'] [class*='from-[#FFF3CC]'],
-html[data-theme='night'] [class*='from-[#FFFDF5]'],
-html[data-theme='night'] [class*='from-[#EEFAF5]'],
-html[data-theme='night'] [class*='from-[#FFF0F1]'],
-html[data-theme='night'] [class*='from-[#FFE3E6]'] {
-  background-image: linear-gradient(135deg, rgba(15, 23, 42, 0.85) 0%, rgba(2, 6, 23, 0.8) 100%) !important;
+html[data-theme='night'] :where(
+  .bg-\[\#EEF4FF\],
+  .bg-sky-50\/85,
+  .bg-sky-100
+):not([class*='dark:bg-']) {
+  background-color: rgba(12, 74, 110, 0.58) !important;
 }
 
-/* High-readability Night Mode Typography */
-html[data-theme='night'] .text-\[\#5C4033\],
-html[data-theme='night'] .text-\[\#3D2B24\],
-html[data-theme='night'] .text-\[\#4A352A\] {
-  color: #F8FAFC !important;
+/* Night mode hover states so hovering never flashes bright cream behind light text */
+html[data-theme='night'] :is(
+  .hover\:bg-white:hover,
+  .hover\:bg-white\/75:hover,
+  .hover\:bg-\[\#FFF8E3\]:hover,
+  .hover\:bg-\[\#FFF0C2\]:hover,
+  .hover\:bg-\[\#FCE8EA\]:hover,
+  .hover\:bg-\[\#FCE8EA\]\/60:hover,
+  .hover\:bg-\[\#FADADD\]\/60:hover,
+  .hover\:bg-\[\#FADADD\]\/70:hover,
+  .hover\:bg-\[\#EDE4FF\]:hover,
+  .hover\:bg-rose-50:hover,
+  .hover\:bg-amber-200:hover,
+  .hover\:bg-\[\#FFF0F1\]:hover,
+  .hover\:bg-\[\#FFD9DC\]:hover
+):not([class*='dark:hover:bg-']) {
+  background-color: rgba(255, 255, 255, 0.12) !important;
 }
 
-html[data-theme='night'] .text-\[\#7D5D4E\],
-html[data-theme='night'] .text-\[\#8C6D5D\],
-html[data-theme='night'] .text-\[\#9B7B6B\],
-html[data-theme='night'] .text-slate-500 {
-  color: #94A3B8 !important;
+/* Keep solid pastel buttons/badges hover readable in Night Mode */
+html[data-theme='night'] .hover\:bg-\[\#FADADD\]:hover,
+html[data-theme='night'] .hover\:bg-\[\#FFE28A\]:hover,
+html[data-theme='night'] .hover\:bg-\[\#F5C7CE\]:hover {
+  color: #0F172A !important;
 }
 
-html[data-theme='night'] .text-\[\#265C46\],
-html[data-theme='night'] .text-\[\#2E7D5E\],
-html[data-theme='night'] .text-\[\#1D5B42\] {
+/* Soft twilight gradients for modals & banners (skips elements with explicit dark:from-*) */
+html[data-theme='night'] :is(
+  [class*='from-[#FCE8EA]'],
+  [class*='from-[#FFF8E3]'],
+  [class*='from-[#FFF3CC]'],
+  [class*='from-[#FFFDF5]'],
+  [class*='from-[#FFFDF8]'],
+  [class*='from-[#FFF7F9]'],
+  [class*='from-[#fff1f7]'],
+  [class*='from-[#EEFAF5]'],
+  [class*='from-[#FFF0F1]'],
+  [class*='from-[#FFE3E6]']
+):not([class*='dark:from-']) {
+  background-image: linear-gradient(135deg, rgba(15, 23, 42, 0.88) 0%, rgba(2, 6, 23, 0.84) 100%) !important;
+}
+
+/* High-readability Night Mode Typography (:where keeps base specificity low so solid pastel pills always win!) */
+html[data-theme='night'] :where(
+  .text-\[\#5C4033\],
+  .text-\[\#3D2B24\],
+  .text-\[\#4A352A\],
+  .text-slate-900,
+  .text-slate-800,
+  .text-slate-700,
+  .text-gray-900,
+  .text-gray-800
+):not([class*='dark:text-']) {
+  color: #F1F5F9 !important;
+}
+
+html[data-theme='night'] :where(
+  .text-\[\#7D5D4E\],
+  .text-\[\#8C6D5D\],
+  .text-\[\#9B7B6B\],
+  .text-\[\#A89080\],
+  .text-\[\#B09788\],
+  .text-\[\#B5A59C\],
+  .text-\[\#C4A693\],
+  .text-slate-600,
+  .text-slate-500
+):not([class*='dark:text-']) {
+  color: #CBD5E1 !important;
+}
+
+html[data-theme='night'] :where(
+  .text-\[\#265C46\],
+  .text-\[\#2E7D5E\],
+  .text-\[\#1D5B42\],
+  .text-emerald-800,
+  .text-emerald-700,
+  .text-emerald-600,
+  .text-teal-600
+):not([class*='dark:text-']) {
   color: #6EE7B7 !important;
 }
 
-html[data-theme='night'] .text-\[\#8F6500\],
-html[data-theme='night'] .text-\[\#9C6F04\] {
-  color: #FDE68A !important;
+html[data-theme='night'] :where(
+  .text-\[\#8F6500\],
+  .text-\[\#9C6F04\],
+  .text-\[\#7A5100\],
+  .text-\[\#A87508\],
+  .text-\[\#B8820D\],
+  .text-amber-900,
+  .text-amber-800,
+  .text-amber-700,
+  .text-amber-600
+):not([class*='dark:text-']) {
+  color: #FCD34D !important;
 }
 
-html[data-theme='night'] .text-\[\#B93440\],
-html[data-theme='night'] .text-\[\#C4454F\],
-html[data-theme='night'] .text-\[\#9E424E\],
-html[data-theme='night'] .text-\[\#9E2632\] {
+html[data-theme='night'] :where(
+  .text-\[\#B93440\],
+  .text-\[\#C4454F\],
+  .text-\[\#9E424E\],
+  .text-\[\#9E2632\],
+  .text-\[\#B84B5E\],
+  .text-\[\#B85C6E\],
+  .text-\[\#9E4F5E\],
+  .text-\[\#8C5B60\],
+  .text-\[\#be185d\],
+  .text-\[\#C96477\],
+  .text-\[\#C96B7D\],
+  .text-\[\#D26A78\],
+  .text-rose-900,
+  .text-rose-800,
+  .text-rose-700,
+  .text-rose-600
+):not([class*='dark:text-']) {
   color: #FDA4AF !important;
 }
 
-html[data-theme='night'] .text-\[\#5E3A8C\] {
-  color: #DDD6FE !important;
+html[data-theme='night'] :where(
+  .text-\[\#5E3A8C\],
+  .text-violet-800,
+  .text-violet-700,
+  .text-violet-600,
+  .text-indigo-500
+):not([class*='dark:text-']) {
+  color: #C4B5FD !important;
 }
 
-html[data-theme='night'] .text-\[\#2F4F8F\] {
-  color: #BFDBFE !important;
+html[data-theme='night'] :where(
+  .text-\[\#2F4F8F\],
+  .text-sky-900,
+  .text-sky-800,
+  .text-sky-700,
+  .text-sky-700\/90,
+  .text-sky-600
+):not([class*='dark:text-']) {
+  color: #7DD3FC !important;
 }
 
-/* Preserve readable button contrast in Night Mode */
-html[data-theme='night'] .btn-pink,
-html[data-theme='night'] .btn-butter,
-html[data-theme='night'] .bg-\[\#FADADD\],
-html[data-theme='night'] .bg-\[\#FFE28A\],
-html[data-theme='night'] .bg-\[\#FFE28A\]\/80 {
-  color: #1E293B !important;
+/* Preserve crisp dark text INSIDE solid light-pastel pills/buttons in Night Mode (higher specificity beats generic text rules!) */
+html[data-theme='night'] :is(
+  .btn-pink,
+  .btn-butter,
+  .bg-\[\#FADADD\],
+  .bg-\[\#F5C7CE\],
+  .bg-\[\#FFE28A\],
+  .bg-\[\#FFE28A\]\/80,
+  .bg-\[\#FFE28A\]\/70,
+  .bg-\[\#FFE28A\]\/60
+),
+html[data-theme='night'] :is(
+  .btn-pink,
+  .btn-butter,
+  .bg-\[\#FADADD\],
+  .bg-\[\#F5C7CE\],
+  .bg-\[\#FFE28A\],
+  .bg-\[\#FFE28A\]\/80,
+  .bg-\[\#FFE28A\]\/70,
+  .bg-\[\#FFE28A\]\/60
+) :is(*, .text-\[\#5C4033\], .text-\[\#7D5D4E\], .text-\[\#2E7D5E\]) {
+  color: #0F172A !important;
 }
 
-html[data-theme='night'] .btn-sage {
+html[data-theme='night'] :is(.btn-sage, .bg-\[\#A8E6CF\], .bg-\[\#8EDBBF\]),
+html[data-theme='night'] :is(.btn-sage, .bg-\[\#A8E6CF\], .bg-\[\#8EDBBF\]) :is(*, .text-\[\#5C4033\], .text-\[\#265C46\]) {
   color: #064E3B !important;
 }
 
 html[data-theme='night'] .btn-cream {
-  background-color: rgba(255, 255, 255, 0.08) !important;
+  background-color: rgba(30, 41, 59, 0.78) !important;
   border-color: rgba(255, 255, 255, 0.14) !important;
   color: #F1F5F9 !important;
 }
 
 html[data-theme='night'] .btn-cream:hover {
-  background-color: rgba(255, 255, 255, 0.14) !important;
+  background-color: rgba(51, 65, 85, 0.88) !important;
 }
 
 html[data-theme='night'] .btn-cocoa {
@@ -516,44 +720,106 @@ html[data-theme='night'] .btn-primary-cta {
     inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
+/* Active dark-cocoa pills invert to crisp ivory-white in Night Mode — ensure ALL child text, icons & counters stay dark! */
 html[data-theme='night'] .bg-\[\#5C4033\] {
-  background-color: rgba(255, 255, 255, 0.92) !important;
+  background-color: rgba(248, 250, 252, 0.95) !important;
   color: #0F172A !important;
   border-color: transparent !important;
 }
 
 html[data-theme='night'] .bg-\[\#5C4033\] .text-\[\#FFFDF5\],
-html[data-theme='night'] .bg-\[\#5C4033\] .text-\[\#F3E5D8\] {
+html[data-theme='night'] .bg-\[\#5C4033\] .text-\[\#F3E5D8\],
+html[data-theme='night'] .bg-\[\#5C4033\] .text-white {
   color: #0F172A !important;
 }
 
-/* Hairline Night Mode Borders & Inputs */
-html[data-theme='night'] .border-\[\#EFE2D2\],
-html[data-theme='night'] .border-\[\#F2E8DC\],
-html[data-theme='night'] .border-\[\#F4ECE3\],
-html[data-theme='night'] .border-\[\#E5D4C0\],
-html[data-theme='night'] .border-\[\#EFE0B9\],
-html[data-theme='night'] .border-\[\#F0DEC9\] {
-  border-color: rgba(255, 255, 255, 0.1) !important;
+html[data-theme='night'] .bg-\[\#5C4033\] .text-\[\#FFE28A\] {
+  color: #B45309 !important;
 }
 
-html[data-theme='night'] .border-\[\#E8B4BA\],
-html[data-theme='night'] .border-\[\#F2C8CE\],
-html[data-theme='night'] .border-\[\#F3C8CE\] {
-  border-color: rgba(224, 122, 139, 0.35) !important;
+html[data-theme='night'] .bg-\[\#5C4033\] .bg-white\/20 {
+  background-color: rgba(15, 23, 42, 0.12) !important;
+  color: #0F172A !important;
+}
+
+/* Hairline Night Mode Borders & Inputs (auto-skips elements with explicit dark:border-*) */
+html[data-theme='night'] :is(
+  .border-\[\#EFE2D2\],
+  .border-\[\#F2E8DC\],
+  .border-\[\#F4ECE3\],
+  .border-\[\#F3EAE0\],
+  .border-\[\#E5D4C0\],
+  .border-\[\#DEC9B3\],
+  .border-\[\#EFE0B9\],
+  .border-\[\#EFE0B9\]\/90,
+  .border-\[\#F0DEC9\],
+  .border-\[\#F2E2B6\],
+  .border-\[\#F2DFB0\],
+  .border-\[\#F0DFB7\],
+  .border-\[\#EED9B7\],
+  .border-\[\#E8D5B7\],
+  .border-\[\#E8C89E\],
+  .border-\[\#F2D57E\],
+  .border-\[\#F2D57E\]\/90
+):not([class*='dark:border-']) {
+  border-color: rgba(255, 255, 255, 0.14) !important;
+}
+
+html[data-theme='night'] :is(
+  .border-\[\#E8B4BA\],
+  .border-\[\#F2C8CE\],
+  .border-\[\#F3C8CE\],
+  .border-\[\#F3C8CE\]\/80,
+  .border-\[\#F2D3D6\],
+  .border-\[\#EAB8BF\],
+  .border-\[\#FFD4D8\],
+  .border-\[\#FFD9DC\],
+  .border-rose-200,
+  .border-rose-300
+):not([class*='dark:border-']) {
+  border-color: rgba(251, 113, 133, 0.35) !important;
+}
+
+html[data-theme='night'] :is(
+  .border-\[\#A8E6CF\],
+  .border-\[\#8ADAB9\],
+  .border-\[\#DCEEE6\]
+):not([class*='dark:border-']) {
+  border-color: rgba(52, 211, 153, 0.32) !important;
+}
+
+html[data-theme='night'] :is(
+  .border-\[\#D9C7FA\],
+  .border-\[\#DDD0FA\],
+  .border-violet-200,
+  .border-violet-300
+):not([class*='dark:border-']) {
+  border-color: rgba(167, 139, 250, 0.35) !important;
+}
+
+html[data-theme='night'] :is(
+  .border-\[\#C5D8FA\],
+  .border-sky-200,
+  .border-sky-300
+):not([class*='dark:border-']) {
+  border-color: rgba(56, 189, 248, 0.35) !important;
+}
+
+html[data-theme='night'] .border-amber-300:not([class*='dark:border-']) {
+  border-color: rgba(251, 191, 36, 0.35) !important;
 }
 
 html[data-theme='night'] input,
 html[data-theme='night'] textarea,
 html[data-theme='night'] select {
-  background-color: rgba(15, 23, 42, 0.65) !important;
+  background-color: rgba(15, 23, 42, 0.78) !important;
   color: #F8FAFC !important;
-  border-color: rgba(255, 255, 255, 0.14) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
 }
 
 html[data-theme='night'] input::placeholder,
 html[data-theme='night'] textarea::placeholder {
-  color: #64748B !important;
+  color: #94A3B8 !important;
 }
 
 html[data-theme='night'] ::-webkit-scrollbar-thumb {
@@ -702,7 +968,8 @@ html[data-bg-style='minimal'][data-theme='day'] .glass-pill-badge {
 }
 
 html[data-bg-style='minimal'][data-theme='night'],
-html[data-bg-style='minimal'][data-theme='night'] body {
+html[data-bg-style='minimal'][data-theme='night'] body,
+html[data-bg-style='minimal'][data-theme='night'] #root {
   background-color: #1C1513 !important;
   color: #FDF8F3 !important;
 }
@@ -785,12 +1052,17 @@ html[data-bg-style='minimal'][data-theme='night'] .glass-inset {
 
 html[data-bg-style='minimal'][data-theme='night'] .bg-white,
 html[data-bg-style='minimal'][data-theme='night'] .bg-white\/95,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/92,
 html[data-bg-style='minimal'][data-theme='night'] .bg-white\/90,
 html[data-bg-style='minimal'][data-theme='night'] .bg-white\/85,
 html[data-bg-style='minimal'][data-theme='night'] .bg-white\/80,
 html[data-bg-style='minimal'][data-theme='night'] .bg-white\/75,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/70,
+html[data-bg-style='minimal'][data-theme='night'] .bg-white\/60,
 html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\],
-html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/95 {
+html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/95,
+html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/94,
+html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/90 {
   background-color: #2F2420 !important;
 }
 

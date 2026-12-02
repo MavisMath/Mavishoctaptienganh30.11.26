@@ -152,7 +152,7 @@ const PomodoroTimerCard = React.memo(function PomodoroTimerCard({ completedPomod
             cy="88"
             r={ringRadius}
             fill="none"
-            stroke="#EFE2D2"
+            className="stroke-[#EFE2D2] dark:stroke-slate-700/80"
             strokeWidth="12"
           />
           <circle
