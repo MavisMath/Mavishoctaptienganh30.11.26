@@ -17,6 +17,7 @@ import {
   Link2,
   KeyRound,
   ArrowRight,
+  Camera,
 } from 'lucide-react';
 import ThamieLogo from './ThamieLogo';
 import Tooltip, { InfoTooltip } from './Tooltip';
@@ -81,6 +82,7 @@ export default function UploadZone({
   const [scanMsgIndex, setScanMsgIndex] = useState(0);
 
   const fileInputRef = useRef(null);
+  const cameraInputRef = useRef(null);
   const answerKeyInputRef = useRef(null);
   const audioFileInputRef = useRef(null);
 
@@ -373,11 +375,11 @@ export default function UploadZone({
   const hasAudioAttached = Boolean(audioFile) || Boolean(audioUrlInput.trim());
 
   return (
-    <div className="max-w-2xl mx-auto px-4 pb-24 pt-6 sm:pt-9 space-y-4">
+    <div className="w-[calc(100%-24px)] sm:w-full max-w-2xl mx-auto sm:px-4 pb-8 md:pb-24 pt-4 sm:pt-8 space-y-4">
       {/* Quick-Resume Strip if user has an active exercise open */}
       {activeDocument?.worksheet && onResumeActiveDocument && (
         <div className="card-pastel px-4 py-3 flex flex-wrap items-center justify-between gap-2 animate-pop-in">
-          <div className="flex items-center gap-2.5 min-w-0 text-xs sm:text-sm font-bold text-[#5C4033]">
+          <div className="flex items-center gap-2.5 min-w-0 text-xs sm:text-sm font-semibold text-[#5C4033]">
             <BookOpenCheck className="w-4 h-4 text-[#265C46] shrink-0" strokeWidth={1.75} />
             <span className="truncate">
               {t('upload.activeBanner')} <strong>{activeDocument.worksheet.title}</strong>
@@ -386,7 +388,7 @@ export default function UploadZone({
           <button
             type="button"
             onClick={onResumeActiveDocument}
-            className="btn-sage px-3.5 py-1.5 text-xs shrink-0"
+            className="btn-sage px-3.5 min-h-[40px] sm:min-h-0 py-1.5 text-xs shrink-0"
           >
             {t('upload.resumeBtn')}
           </button>
@@ -394,51 +396,51 @@ export default function UploadZone({
       )}
 
       {/* Single-Layer Luxury Frosted Glass Workspace */}
-      <div className="card-pastel p-6 sm:p-8 relative">
+      <div className="card-pastel p-5 sm:p-8 relative">
         {/* Scanning Overlay */}
         {isProcessing && (
-          <div className="absolute inset-0 z-20 rounded-3xl bg-white/90 backdrop-blur-xl flex flex-col items-center justify-center p-8 text-center animate-pop-in">
+          <div className="absolute inset-0 z-20 rounded-[22px] bg-white/90 backdrop-blur-xl flex flex-col items-center justify-center p-8 text-center animate-pop-in">
             <div className="relative mb-5">
               <div className="w-20 h-20 rounded-full bg-[#E07A8B]/20 animate-ping absolute inset-0" />
               <div className="relative z-10 w-20 h-20 rounded-3xl glass-inset flex items-center justify-center text-[#5C4033]">
-                <ThamieLogo size={40} />
+                <ThamieLogo size={46} />
               </div>
             </div>
-            <h3 className="font-display text-lg sm:text-xl font-bold text-[#5C4033] mb-2">
+            <h3 className="font-display text-lg sm:text-xl font-semibold text-[#5C4033] mb-2">
               {t('upload.converting')}
             </h3>
-            <p className="text-[#7D5D4E] font-medium max-w-sm text-sm min-h-[44px]">
+            <p className="text-slate-500 font-medium max-w-sm text-sm min-h-[44px]">
               {SCAN_MESSAGES[scanMsgIndex]}
             </p>
           </div>
         )}
 
         {/* Top Bar: Mode Segmented Pill + Subtle Demo Action */}
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
-          <div className="inline-flex items-center gap-1 glass-inset p-1 rounded-2xl">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 mb-5 sm:mb-6">
+          <div className="inline-flex items-center gap-1 glass-inset p-1 rounded-2xl max-w-full">
             <button
               type="button"
               onClick={() => setInputMode('file')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
+              className={`min-h-[40px] sm:min-h-0 px-3 sm:px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center gap-1.5 ${
                 inputMode === 'file'
                   ? 'bg-white text-[#5C4033] shadow-sm'
                   : 'text-[#7D5D4E] hover:text-[#5C4033]'
               }`}
             >
-              <UploadCloud className="w-4 h-4" strokeWidth={1.75} />
-              Ảnh / PDF / Word
+              <UploadCloud className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+              <span>Ảnh / PDF / Word</span>
             </button>
             <button
               type="button"
               onClick={() => setInputMode('text')}
-              className={`px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-bold transition-all flex items-center gap-1.5 ${
+              className={`min-h-[40px] sm:min-h-0 px-3 sm:px-3.5 py-1.5 rounded-xl text-xs sm:text-sm font-semibold transition-all flex items-center gap-1.5 ${
                 inputMode === 'text'
                   ? 'bg-white text-[#5C4033] shadow-sm'
                   : 'text-[#7D5D4E] hover:text-[#5C4033]'
               }`}
             >
-              <FileText className="w-4 h-4" strokeWidth={1.75} />
-              Dán văn bản
+              <FileText className="w-4 h-4 shrink-0" strokeWidth={1.75} />
+              <span>Dán văn bản</span>
             </button>
           </div>
 
@@ -449,7 +451,7 @@ export default function UploadZone({
                 type="button"
                 onClick={onLoadDemo}
                 disabled={isProcessing}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl glass-inset hover:bg-black/[0.06] text-xs font-bold text-[#5C4033] transition-colors shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[40px] sm:min-h-0 px-3 py-1.5 rounded-xl glass-inset hover:bg-black/[0.06] text-xs font-semibold text-[#5C4033] transition-colors shrink-0"
               >
                 <Wand2 className="w-3.5 h-3.5 text-[#D97A87]" strokeWidth={1.75} />
                 <span>{t('upload.tryDemoBtn')}</span>
@@ -458,7 +460,7 @@ export default function UploadZone({
           </div>
         </div>
 
-        {/* Mode 1: Airy Borderless Dropzone */}
+        {/* Mode 1: Airy Borderless Dropzone + Touch Camera Capture */}
         {inputMode === 'file' ? (
           <div>
             <div
@@ -473,7 +475,7 @@ export default function UploadZone({
                 handleFiles(e.dataTransfer.files, false);
               }}
               onClick={() => fileInputRef.current?.click()}
-              className={`cursor-pointer rounded-2xl transition-all px-6 py-10 sm:py-12 text-center ${
+              className={`cursor-pointer rounded-2xl transition-all px-5 py-8 sm:px-6 sm:py-12 text-center ${
                 isDragging
                   ? 'bg-[#FCE8EA]/70 ring-2 ring-[#E07A8B]/50 scale-[1.005]'
                   : 'glass-inset hover:bg-black/[0.05] border border-dashed border-black/[0.14]'
@@ -490,18 +492,41 @@ export default function UploadZone({
                   e.target.value = '';
                 }}
               />
+              <input
+                ref={cameraInputRef}
+                type="file"
+                accept="image/*"
+                capture="environment"
+                className="hidden"
+                onChange={(e) => {
+                  handleFiles(e.target.files, false);
+                  e.target.value = '';
+                }}
+              />
 
-              <div className="w-12 h-12 mx-auto mb-4 rounded-2xl bg-white/80 text-[#5C4033] flex items-center justify-center shadow-sm">
+              <div className="w-12 h-12 mx-auto mb-3.5 rounded-2xl bg-white/85 text-[#5C4033] flex items-center justify-center shadow-sm">
                 <UploadCloud className="w-6 h-6" strokeWidth={1.75} />
               </div>
 
-              <h2 className="font-display text-base sm:text-lg font-bold text-[#5C4033]">
-                {t('upload.dropzoneShort')}
+              <h2 className="font-display text-[15px] sm:text-lg font-semibold text-[#5C4033] leading-snug">
+                <span className="hidden md:inline">{t('upload.dropzoneShort')}</span>
+                <span className="md:hidden">{t('upload.dropzoneMobile')}</span>
               </h2>
-              <p className="text-xs text-[#7D5D4E] mt-1.5 font-medium">
+              <p className="text-xs text-slate-500 mt-1.5 font-medium">
                 PNG · JPG · PDF · Word (.docx)
               </p>
             </div>
+
+            {/* Secondary Touch Camera Button (Mobile & Tablet) */}
+            <button
+              type="button"
+              onClick={() => cameraInputRef.current?.click()}
+              disabled={isProcessing}
+              className="lg:hidden btn-cream w-full mt-3 min-h-[46px] px-4 py-2.5 text-sm justify-center"
+            >
+              <Camera className="w-4 h-4 text-[#D97A87] shrink-0" strokeWidth={1.75} />
+              <span>{t('upload.cameraCaptureBtn')}</span>
+            </button>
 
             {/* Loading PDF thumbnails */}
             {loadingPdf && (
@@ -871,13 +896,13 @@ export default function UploadZone({
           </div>
         </div>
 
-        {/* Crisp, Deep Primary Submit CTA */}
+        {/* Crisp, Deep Primary Submit CTA (min 48px touch target) */}
         <div className="mt-6">
           <button
             type="button"
             onClick={handleSubmit}
             disabled={isProcessing || !hasContentReady}
-            className="btn-primary-cta w-full py-3.5 px-6 text-sm sm:text-[15px]"
+            className="btn-primary-cta w-full min-h-[48px] py-3.5 px-6 text-sm sm:text-[15px]"
           >
             <Sparkles className="w-4 h-4" strokeWidth={1.75} />
             <span>Tạo bài tập ngay</span>

@@ -8,8 +8,15 @@ export default function FloatingAssistant({
   model,
   activeDocument,
   onOpenApiKeyModal,
+  externalOpenTrigger = 0,
 }) {
   const [isOpen, setIsOpen] = useState(false);
+
+  useEffect(() => {
+    if (externalOpenTrigger > 0) {
+      setIsOpen(true);
+    }
+  }, [externalOpenTrigger]);
   const [input, setInput] = useState('');
   const [isSending, setIsSending] = useState(false);
   const [messages, setMessages] = useState([
@@ -141,7 +148,7 @@ export default function FloatingAssistant({
     <>
       {/* Minimalist Frosted-Glass Chat Drawer */}
       {isOpen && (
-        <div className="fixed bottom-24 right-4 sm:right-6 z-50 w-[92vw] max-w-[390px] h-[520px] max-h-[76vh] rounded-3xl card-pastel flex flex-col overflow-hidden animate-pop-in">
+        <div className="fixed bottom-[calc(74px+env(safe-area-inset-bottom,0px))] md:bottom-24 right-3 sm:right-6 z-50 w-[calc(100vw-24px)] max-w-[390px] h-[min(520px,72dvh)] rounded-[22px] card-pastel flex flex-col overflow-hidden animate-pop-in">
           {/* Header */}
           <div className="px-4 py-3.5 glass-inset rounded-none flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -275,12 +282,12 @@ export default function FloatingAssistant({
         </div>
       )}
 
-      {/* Draggable Minimalist Floating Thamie Logo Trigger */}
+      {/* Draggable Minimalist Floating Thamie Logo Trigger (hidden on mobile < md so it never overlaps Bottom Nav Bar) */}
       <div
         style={{
           transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
         }}
-        className="fixed bottom-5 right-5 z-50 flex items-end gap-2 touch-none select-none"
+        className="hidden md:flex fixed bottom-5 right-5 z-50 items-end gap-2 touch-none select-none"
       >
         <div
           onPointerDown={handlePointerDown}

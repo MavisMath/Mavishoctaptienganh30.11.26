@@ -8,24 +8,78 @@
     color: #3D2B24;
     background-color: #FBF9F5;
     scroll-behavior: smooth;
+    overflow-x: hidden;
+    overflow-x: clip;
+    max-width: 100%;
+    -webkit-tap-highlight-color: transparent;
   }
 
-  body {
+  body,
+  #root {
     background-color: #FBF9F5;
     min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-x: clip;
+    max-width: 100%;
+  }
+}
+
+@layer utilities {
+  .safe-pt {
+    padding-top: env(safe-area-inset-top, 0px);
+  }
+
+  .safe-pb {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
   }
 }
 
 @layer components {
-  /* Single-Layer Luxury Frosted Glass Surface (Craft.do / Notion / Apple aesthetic) */
+  /* Single-Layer Luxury Frosted Glass Surface (Craft.do / Englow3 / Apple aesthetic)
+     Includes a subtle rose-gold/champagne top accent hairline gradient on cards (excluded on role="menu" popovers) */
   .card-pastel {
-    @apply bg-white/80 backdrop-blur-xl border border-white/60 rounded-3xl;
+    @apply bg-white/80 backdrop-blur-xl rounded-[22px];
+    border: 1px solid rgba(255, 255, 255, 0.48);
     box-shadow: 0 8px 32px rgba(31, 38, 135, 0.08);
   }
 
+  .card-pastel:not([role='menu']) {
+    background-image: linear-gradient(
+      90deg,
+      rgba(224, 122, 139, 0.08) 0%,
+      rgba(224, 122, 139, 0.62) 34%,
+      rgba(246, 196, 83, 0.52) 68%,
+      rgba(224, 122, 139, 0.08) 100%
+    );
+    background-size: 100% 2.5px;
+    background-repeat: no-repeat;
+    background-position: top center;
+  }
+
   .page-header-glass {
-    @apply bg-white/80 backdrop-blur-xl border border-white/60 rounded-3xl;
+    @apply bg-white/80 backdrop-blur-xl rounded-[22px];
+    border: 1px solid rgba(255, 255, 255, 0.48);
     box-shadow: 0 8px 32px rgba(31, 38, 135, 0.08);
+    background-image: linear-gradient(
+      90deg,
+      rgba(224, 122, 139, 0.08) 0%,
+      rgba(224, 122, 139, 0.58) 35%,
+      rgba(246, 196, 83, 0.48) 70%,
+      rgba(224, 122, 139, 0.08) 100%
+    );
+    background-size: 100% 2.5px;
+    background-repeat: no-repeat;
+    background-position: top center;
   }
 
   .nav-glass-bar {
@@ -210,12 +264,29 @@ html[data-theme='night'] body {
 
 html[data-theme='night'] .card-pastel,
 html[data-theme='night'] .page-header-glass {
-  background-color: rgba(2, 6, 23, 0.75) !important;
-  background-image: none !important;
+  background-color: rgba(2, 6, 23, 0.76) !important;
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(255, 255, 255, 0.12) !important;
-  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35) !important;
+  border: 1px solid rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 8px 32px rgba(0, 0, 0, 0.36) !important;
+}
+
+html[data-theme='night'] .card-pastel:not([role='menu']),
+html[data-theme='night'] .page-header-glass {
+  background-image: linear-gradient(
+    90deg,
+    rgba(242, 156, 163, 0.06) 0%,
+    rgba(242, 156, 163, 0.55) 35%,
+    rgba(246, 196, 83, 0.42) 70%,
+    rgba(242, 156, 163, 0.06) 100%
+  ) !important;
+  background-size: 100% 2.5px !important;
+  background-repeat: no-repeat !important;
+  background-position: top center !important;
+}
+
+html[data-theme='night'] .card-pastel[role='menu'] {
+  background-image: none !important;
 }
 
 html[data-theme='night'] .nav-glass-bar,
@@ -348,7 +419,8 @@ html[data-theme='night'] .text-\[\#4A352A\] {
 
 html[data-theme='night'] .text-\[\#7D5D4E\],
 html[data-theme='night'] .text-\[\#8C6D5D\],
-html[data-theme='night'] .text-\[\#9B7B6B\] {
+html[data-theme='night'] .text-\[\#9B7B6B\],
+html[data-theme='night'] .text-slate-500 {
   color: #94A3B8 !important;
 }
 
@@ -575,11 +647,52 @@ html[data-bg-style='minimal'][data-theme='night'] body {
 html[data-bg-style='minimal'][data-theme='night'] .card-pastel,
 html[data-bg-style='minimal'][data-theme='night'] .page-header-glass {
   background-color: #261D1A !important;
-  background-image: none !important;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   border: 1px solid #3D2E29 !important;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.35) !important;
+}
+
+/* Mobile Bottom Bar Frosted Surface */
+.mobile-bottom-nav {
+  background-color: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(22px);
+  -webkit-backdrop-filter: blur(22px);
+  border-top: 1px solid rgba(255, 255, 255, 0.65);
+  box-shadow: 0 -6px 24px rgba(31, 38, 135, 0.08);
+}
+
+html[data-theme='night'] .mobile-bottom-nav {
+  background-color: rgba(2, 6, 23, 0.86);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 -6px 28px rgba(0, 0, 0, 0.45);
+}
+
+html[data-bg-style='minimal'][data-theme='day'] .mobile-bottom-nav {
+  background-color: rgba(255, 251, 245, 0.95);
+  border-top: 1px solid #EFE3D4;
+  box-shadow: 0 -4px 16px rgba(62, 39, 35, 0.05);
+}
+
+html[data-bg-style='minimal'][data-theme='night'] .mobile-bottom-nav {
+  background-color: rgba(28, 21, 19, 0.95);
+  border-top: 1px solid #3D2E29;
+  box-shadow: 0 -4px 18px rgba(0, 0, 0, 0.38);
+}
+
+@keyframes slideUpSheet {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-sheet-up {
+  animation: slideUpSheet 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 html[data-bg-style='minimal'][data-theme='night'] .nav-glass-bar,
@@ -619,7 +732,8 @@ html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/95 {
 
 html[data-bg-style='minimal'][data-theme='night'] .text-\[\#7D5D4E\],
 html[data-bg-style='minimal'][data-theme='night'] .text-\[\#8C6D5D\],
-html[data-bg-style='minimal'][data-theme='night'] .text-\[\#9B7B6B\] {
+html[data-bg-style='minimal'][data-theme='night'] .text-\[\#9B7B6B\],
+html[data-bg-style='minimal'][data-theme='night'] .text-slate-500 {
   color: #C8B6A6 !important;
 }
 

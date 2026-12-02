@@ -64,9 +64,9 @@ export default function ProFeatureGate({
   }
 
   return (
-    <div className="max-w-2xl mx-auto px-4 py-8 sm:py-12">
+    <div className="w-[calc(100%-24px)] sm:w-full max-w-2xl mx-auto sm:px-4 py-5 sm:py-10">
       <div className="card-pastel overflow-hidden">
-        <div className="px-6 py-7 sm:px-8 text-center">
+        <div className="px-5 py-6 sm:px-8 sm:py-7 text-center">
           <div className="flex items-center justify-center gap-2.5 mb-4">
             <MavisMascot size={48} />
             <span className="w-12 h-12 rounded-2xl glass-inset flex items-center justify-center text-[#8F6500]">
@@ -79,16 +79,16 @@ export default function ProFeatureGate({
             {t('proGate.badge')}
           </span>
 
-          <h1 className="font-display font-bold text-xl sm:text-2xl text-[#5C4033] leading-snug max-w-xl mx-auto">
+          <h1 className="font-display font-semibold text-lg sm:text-2xl text-[#5C4033] leading-snug max-w-xl mx-auto">
             {t('proGate.headline')}
           </h1>
 
-          <p className="text-sm font-medium text-[#7D5D4E] mt-2.5 max-w-lg mx-auto leading-relaxed">
+          <p className="text-sm font-medium text-slate-500 mt-2.5 max-w-lg mx-auto leading-relaxed">
             {resolvedDesc}
           </p>
         </div>
 
-        <div className="px-6 pb-7 sm:px-8 space-y-4">
+        <div className="px-5 pb-6 sm:px-8 sm:pb-7 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="rounded-2xl glass-inset p-4 flex items-start gap-3">
               <div className="w-9 h-9 rounded-xl bg-[#FCE8EA]/70 flex items-center justify-center shrink-0 text-[#D97A87]">
@@ -132,12 +132,12 @@ export default function ProFeatureGate({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+          <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-2.5 pt-1">
             {!isSignedIn && onOpenAuth && (
               <button
                 type="button"
                 onClick={onOpenAuth}
-                className="btn-primary-cta px-5 py-2.5 text-sm"
+                className="btn-primary-cta min-h-[48px] px-5 py-2.5 text-sm w-full sm:w-auto"
               >
                 <LogIn className="w-4 h-4" strokeWidth={1.75} />
                 {t('proGate.loginBtn')}
@@ -147,7 +147,7 @@ export default function ProFeatureGate({
               <button
                 type="button"
                 onClick={onGoToFreeStudy}
-                className="btn-cream px-5 py-2.5 text-sm"
+                className="btn-cream min-h-[46px] px-5 py-2.5 text-sm w-full sm:w-auto"
               >
                 <BookOpenCheck className="w-4 h-4" strokeWidth={1.75} />
                 {t('proGate.backFreeBtn')}

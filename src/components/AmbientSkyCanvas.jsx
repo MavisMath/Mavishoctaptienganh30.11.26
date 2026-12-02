@@ -236,28 +236,28 @@ function createLayer2Entities(w, h) {
     };
   });
 
-  // 7. 4 Big Lush Ghibli Butterflies (68–88px matching the painted meadow butterflies, slow & gentle flight + perching!)
+  // 7. 4 Big Lush Ghibli Butterflies (68–88px, breezy graceful glide + lively flutter + perching!)
   const variantOrder = [0, 1, 2, 0];
   const butterflies = Array.from({ length: SMART_BUTTERFLY_COUNT }, (_, idx) => {
     const angle = rand(0, Math.PI * 2);
-    const speed = rand(16, 26); // Slow, unhurried, serene Ghibli glide
+    const speed = rand(32, 48); // Breezy, lively Ghibli glide
     return {
       id: idx,
       state: 'flying',
       x: rand(w * 0.1, w * 0.9),
       y: rand(h * 0.16, h * 0.78),
       vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed * 0.5,
+      vy: Math.sin(angle) * speed * 0.55,
       cruiseSpeed: speed,
       targetAngle: angle,
-      turnTimer: rand(2.2, 4.8),
+      turnTimer: rand(1.6, 3.6),
       wingspan: rand(68, 88),
       opacity: rand(0.82, 0.95),
       flapPhase: rand(0, Math.PI * 2),
-      flapSpeed: rand(4.0, 5.6), // Soft, slow, graceful wing beat
+      flapSpeed: rand(5.6, 7.6), // Lively natural wing beat
       bobPhase: rand(0, Math.PI * 2),
       variantIdx: variantOrder[idx % variantOrder.length],
-      perchCooldown: rand(1.8 + idx * 1.8, 5.2 + idx * 2.0),
+      perchCooldown: rand(2.2 + idx * 1.8, 5.5 + idx * 2.0),
       perchTimer: 0,
       perchX: 0,
       perchY: 0,
@@ -1196,17 +1196,17 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
                 b.vx = 0;
                 b.vy = 0;
                 b.state = 'perched';
-                b.perchTimer = rand(4.0, 6.5); // Rest serenely 4–6.5s on card/Navbar top rim
+                b.perchTimer = rand(3.0, 5.0); // Rest serenely 3–5s on card/Navbar top rim
                 b.perchHeading = rand(-0.28, 0.28);
               } else {
-                const desiredSpeed = Math.min(b.cruiseSpeed * 1.1, Math.max(14, dist * 0.85));
+                const desiredSpeed = Math.min(b.cruiseSpeed * 1.15, Math.max(22, dist * 1.05));
                 const dirX = dx / dist;
                 const dirY = dy / dist;
-                b.vx += (dirX * desiredSpeed - b.vx) * Math.min(1, dt * 2.8);
-                b.vy += (dirY * desiredSpeed - b.vy) * Math.min(1, dt * 2.8);
+                b.vx += (dirX * desiredSpeed - b.vx) * Math.min(1, dt * 3.2);
+                b.vy += (dirY * desiredSpeed - b.vy) * Math.min(1, dt * 3.2);
                 b.x += b.vx * dt;
                 b.y += b.vy * dt;
-                b.flapPhase += b.flapSpeed * (dist < 42 ? 1.05 : 0.9) * dt;
+                b.flapPhase += b.flapSpeed * (dist < 42 ? 1.08 : 0.95) * dt;
               }
             }
           } else if (b.state === 'startled') {
@@ -1216,7 +1216,7 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
             b.vy *= drag;
             b.x += b.vx * dt;
             b.y += b.vy * dt;
-            b.flapPhase += 11.5 * dt;
+            b.flapPhase += 12.5 * dt;
             if (b.startleTimer <= 0) {
               b.state = 'flying';
               b.targetAngle = Math.atan2(b.vy, b.vx);
@@ -1224,8 +1224,8 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
           } else {
             b.turnTimer -= dt;
             if (b.turnTimer <= 0) {
-              b.turnTimer = rand(2.2, 4.8);
-              b.targetAngle += rand(-0.85, 0.85);
+              b.turnTimer = rand(1.6, 3.6);
+              b.targetAngle += rand(-0.9, 0.9);
             }
 
             const margin = 80;
@@ -1239,11 +1239,11 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
             }
 
             const desiredVx = Math.cos(b.targetAngle) * b.cruiseSpeed;
-            const desiredVy = Math.sin(b.targetAngle) * b.cruiseSpeed * 0.62;
-            b.vx += (desiredVx - b.vx) * Math.min(1, dt * 1.4);
-            b.vy += (desiredVy - b.vy) * Math.min(1, dt * 1.4);
+            const desiredVy = Math.sin(b.targetAngle) * b.cruiseSpeed * 0.66;
+            b.vx += (desiredVx - b.vx) * Math.min(1, dt * 1.9);
+            b.vy += (desiredVy - b.vy) * Math.min(1, dt * 1.9);
             b.x += b.vx * dt;
-            b.y += (b.vy + Math.sin(timeSec * 1.55 + b.bobPhase) * 7.5) * dt;
+            b.y += (b.vy + Math.sin(timeSec * 2.1 + b.bobPhase) * 10.5) * dt;
             b.flapPhase += b.flapSpeed * dt;
 
             if (!isZen && perchTargets.length > 0) {

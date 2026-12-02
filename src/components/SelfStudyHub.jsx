@@ -166,15 +166,15 @@ export default function SelfStudyHub({
   const liveSecondsRemainder = Math.max(0, Math.floor(actualStudySeconds || 0)) % 60;
 
   return (
-    <div data-no-vocab-highlight="true" className="max-w-6xl mx-auto px-4 pb-24 pt-4">
+    <div data-no-vocab-highlight="true" className="w-[calc(100%-24px)] sm:w-full max-w-6xl mx-auto sm:px-4 pb-8 md:pb-24 pt-3 sm:pt-4">
       {/* Compact Frosted Glass Header + Real Study Time & Fullscreen Living Wallpaper */}
-      <div className="page-header-glass px-5 py-4 mb-5">
+      <div className="page-header-glass px-4 py-4 sm:px-5 mb-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#D97A87]">
               <Headphones className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
-            <h1 className="page-header-title font-display text-xl sm:text-2xl truncate">
+            <h1 className="page-header-title font-display font-semibold text-lg sm:text-2xl truncate">
               {t('selfStudy.title')}
             </h1>
             <InfoTooltip content={t('selfStudy.subtitle')} position="bottom" />
@@ -182,7 +182,7 @@ export default function SelfStudyHub({
 
           {/* Real Study Time Pill + Fullscreen Living Wallpaper (Zen Mode) Button */}
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <div className="rounded-2xl glass-inset px-3.5 py-2 flex items-center gap-2.5">
+            <div className="rounded-2xl glass-inset px-3.5 py-2 min-h-[44px] flex items-center gap-2">
               <span className="text-xs font-semibold text-[#5C4033]">
                 {t('selfStudy.actualTodayPrefix')}
               </span>
@@ -211,7 +211,7 @@ export default function SelfStudyHub({
                 <button
                   type="button"
                   onClick={onEnterZenMode}
-                  className="btn-cocoa px-3.5 py-2 text-xs sm:text-sm justify-center whitespace-nowrap"
+                  className="btn-cocoa px-4 py-2 min-h-[44px] text-xs sm:text-sm justify-center whitespace-nowrap"
                 >
                   <Maximize2 className="w-4 h-4 shrink-0" strokeWidth={1.75} />
                   <span>{t('selfStudy.zenModeShort')}</span>
@@ -222,13 +222,13 @@ export default function SelfStudyHub({
         </div>
       </div>
 
-      {/* Main 2-Column Studio Grid */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* LEFT COLUMN (4 cols): POMODORO TIMER */}
-        <div className="lg:col-span-4 space-y-4">
+      {/* Responsive Studio Grid: 1-column stack on Mobile (<768px), 2-column balanced on Tablet (md) & Desktop (lg) */}
+      <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-start">
+        {/* LEFT COLUMN: POMODORO TIMER */}
+        <div className="md:col-span-5 lg:col-span-4 space-y-4">
           <div className="card-pastel p-5 sm:p-6 text-center space-y-5">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display font-bold text-lg text-[#5C4033] inline-flex items-center gap-2">
+              <h2 className="font-display font-semibold text-lg text-[#5C4033] inline-flex items-center gap-2">
                 <Clock className="w-4.5 h-4.5 text-[#D97A87]" strokeWidth={1.75} />
                 {t('selfStudy.pomoTitle')}
               </h2>
@@ -237,12 +237,12 @@ export default function SelfStudyHub({
               </span>
             </div>
 
-            {/* Phase Switcher: 25m Focus | 5m Break */}
+            {/* Phase Switcher: 25m Focus | 5m Break (min 44px touch targets) */}
             <div className="grid grid-cols-2 gap-1 glass-inset p-1 rounded-2xl">
               <button
                 type="button"
                 onClick={() => onSwitchPomodoroPhase?.('focus')}
-                className={`py-2 px-2 rounded-xl text-xs font-bold transition-all ${
+                className={`min-h-[44px] py-2 px-2 rounded-xl text-xs font-bold transition-all ${
                   pomodoroPhase === 'focus'
                     ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
                     : 'text-[#7D5D4E] hover:bg-black/[0.04]'
@@ -253,7 +253,7 @@ export default function SelfStudyHub({
               <button
                 type="button"
                 onClick={() => onSwitchPomodoroPhase?.('break')}
-                className={`py-2 px-2 rounded-xl text-xs font-bold transition-all ${
+                className={`min-h-[44px] py-2 px-2 rounded-xl text-xs font-bold transition-all ${
                   pomodoroPhase === 'break'
                     ? 'bg-[#5CC49E] text-white shadow-sm'
                     : 'text-[#7D5D4E] hover:bg-black/[0.04]'
@@ -297,12 +297,12 @@ export default function SelfStudyHub({
               </div>
             </div>
 
-            {/* Pomodoro Action Buttons */}
+            {/* Pomodoro Action Buttons (min 44px touch targets) */}
             <div className="flex items-center justify-center gap-2.5">
               <button
                 type="button"
                 onClick={onTogglePomodoro}
-                className={`px-6 py-2.5 text-sm flex-1 ${
+                className={`px-6 min-h-[44px] py-2.5 text-sm flex-1 ${
                   pomodoroRunning ? 'btn-butter' : 'btn-pink'
                 }`}
               >
@@ -321,7 +321,7 @@ export default function SelfStudyHub({
               <button
                 type="button"
                 onClick={onResetPomodoro}
-                className="btn-cream px-3.5 py-2.5 text-sm"
+                className="btn-cream min-w-[44px] min-h-[44px] px-3 py-2.5 text-sm"
                 title={t('selfStudy.pomoReset')}
                 aria-label={t('selfStudy.pomoReset')}
               >
@@ -336,8 +336,8 @@ export default function SelfStudyHub({
           </div>
         </div>
 
-        {/* RIGHT COLUMN (8 cols): 3-CATEGORY YOUTUBE STUDY MUSIC PLAYER */}
-        <div className="lg:col-span-8 space-y-5">
+        {/* RIGHT COLUMN: 3-CATEGORY YOUTUBE STUDY MUSIC PLAYER */}
+        <div className="md:col-span-7 lg:col-span-8 space-y-5">
           {/* Now Playing Deck Card */}
           <div className="card-pastel p-5 sm:p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center gap-4">
@@ -386,13 +386,13 @@ export default function SelfStudyHub({
                   </p>
                 </div>
 
-                {/* Controls Row: Prev, Play/Pause, Next, Volume */}
+                {/* Controls Row: Prev, Play/Pause, Next, Volume (44x44px touch targets) */}
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={onPrevTrack}
-                      className="btn-cream p-2.5"
+                      className="btn-cream min-w-[44px] min-h-[44px] p-2.5"
                       title={t('selfStudy.prevTrack')}
                       aria-label={t('selfStudy.prevTrack')}
                     >
@@ -401,7 +401,7 @@ export default function SelfStudyHub({
                     <button
                       type="button"
                       onClick={onTogglePlayPause}
-                      className="btn-cocoa px-5 py-2.5 text-sm"
+                      className="btn-cocoa min-h-[44px] px-5 py-2.5 text-sm"
                       title={isPlaying ? t('selfStudy.pause') : t('selfStudy.play')}
                     >
                       {isLoadingTrack ? (
@@ -416,7 +416,7 @@ export default function SelfStudyHub({
                     <button
                       type="button"
                       onClick={onNextTrack}
-                      className="btn-cream p-2.5"
+                      className="btn-cream min-w-[44px] min-h-[44px] p-2.5"
                       title={t('selfStudy.nextTrack')}
                       aria-label={t('selfStudy.nextTrack')}
                     >

@@ -2455,7 +2455,7 @@ export default function StudyRoadmap({
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 pb-24 pt-4">
+    <div className="w-[calc(100%-24px)] sm:w-full max-w-5xl mx-auto sm:px-4 pb-8 md:pb-24 pt-3 sm:pt-4">
       {/* Compact Frosted Glass Header + 3 Sub-tabs */}
       <div className="page-header-glass p-4 sm:p-5 mb-5">
         <div className="flex items-center justify-between gap-3">
@@ -2463,7 +2463,7 @@ export default function StudyRoadmap({
             <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#265C46]">
               <Map className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
-            <h1 className="page-header-title font-display text-xl sm:text-2xl truncate">
+            <h1 className="page-header-title font-display font-semibold text-lg sm:text-2xl truncate">
               Học theo lộ trình
             </h1>
             <InfoTooltip
@@ -2473,7 +2473,7 @@ export default function StudyRoadmap({
           </div>
         </div>
 
-        {/* 3 Compact Sub-tabs (Borderless Soft Tint) */}
+        {/* 3 Compact Sub-tabs (Borderless Soft Tint, 44px touch height) */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-4">
           {[
             {
@@ -2499,7 +2499,7 @@ export default function StudyRoadmap({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id)}
-                className={`px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 ${
+                className={`min-h-[44px] px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 ${
                   isSelected
                     ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
                     : 'glass-inset text-[#5C4033] hover:bg-black/[0.06]'
@@ -2522,20 +2522,20 @@ export default function StudyRoadmap({
       {subTab === 'active' && (
         <div className="space-y-4 animate-pop-in">
           {activeRoadmaps.length === 0 ? (
-            <div className="card-pastel p-10 text-center">
-              <div className="flex justify-center mb-3">
-                <MavisMascot size={74} mood="happy" />
+            <div className="card-pastel px-5 py-8 sm:p-10 text-center max-w-2xl mx-auto">
+              <div className="flex justify-center mb-3.5">
+                <MavisMascot size={64} mood="happy" />
               </div>
-              <h3 className="font-display text-xl font-bold text-[#5C4033]">
+              <h3 className="font-display text-lg sm:text-xl font-semibold text-[#5C4033]">
                 Bạn chưa có lộ trình nào đang học!
               </h3>
-              <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
+              <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
                 Hãy tải lên một cuốn sách PDF mới để Trợ lý Mavis AI tự đọc mục lục và chia lịch học theo ngày cho bạn nhé.
               </p>
               <button
                 type="button"
                 onClick={() => setSubTab('create')}
-                className="btn-pink px-6 py-3 text-sm mt-5"
+                className="btn-primary-cta min-h-[48px] px-6 py-3 text-sm mt-5 w-full sm:w-auto"
               >
                 <PlusCircle className="w-4 h-4" />
                 Tạo lộ trình mới ngay

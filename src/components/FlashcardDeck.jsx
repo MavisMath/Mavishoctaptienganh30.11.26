@@ -1114,7 +1114,7 @@ export default function FlashcardDeck({
   const dailyGoalPct = Math.min(100, Math.round((reviewedTodayCount / Math.max(1, dailyGoal)) * 100));
 
   return (
-    <div data-no-vocab-highlight="true" className="max-w-5xl mx-auto px-4 pb-24 pt-4">
+    <div data-no-vocab-highlight="true" className="w-[calc(100%-24px)] sm:w-full max-w-5xl mx-auto sm:px-4 pb-8 md:pb-24 pt-3 sm:pt-4">
       {/* Compact Frosted Glass Header + 2 Main Areas Switcher */}
       <div className="page-header-glass p-4 sm:p-5 mb-5">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1122,7 +1122,7 @@ export default function FlashcardDeck({
             <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#D97A87]">
               <Layers className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
-            <h2 className="page-header-title font-display text-xl sm:text-2xl truncate">
+            <h2 className="page-header-title font-display font-semibold text-lg sm:text-2xl truncate">
               {t('flashcards.title')}
             </h2>
             <InfoTooltip
@@ -1139,7 +1139,7 @@ export default function FlashcardDeck({
             <button
               type="button"
               onClick={() => setSoundMuted((m) => !m)}
-              className="btn-cream px-3 py-1.5 text-xs"
+              className="btn-cream min-h-[44px] px-3.5 py-2 text-xs"
             >
               {soundMuted ? (
                 <VolumeX className="w-4 h-4" strokeWidth={1.75} />
@@ -1152,7 +1152,7 @@ export default function FlashcardDeck({
               <button
                 type="button"
                 onClick={() => openAddModal()}
-                className="btn-cocoa px-3.5 py-1.5 text-xs sm:text-sm"
+                className="btn-cocoa min-h-[44px] px-4 py-2 text-xs sm:text-sm"
               >
                 <Plus className="w-4 h-4" strokeWidth={1.75} />
                 {t('flashcards.addNewBtn')}
@@ -1161,8 +1161,8 @@ export default function FlashcardDeck({
           </div>
         </div>
 
-        {/* 2 Concise Primary Area Tabs (Borderless Soft Tint) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-4">
+        {/* 2 Concise Primary Area Tabs (1-col mobile, 2-col tablet+) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-2 mt-4">
           <Tooltip
             content={t('flashcards.areaDailySub', {
               reviewed: reviewedTodayCount,
@@ -1356,9 +1356,9 @@ export default function FlashcardDeck({
           </div>
         )}
 
-        {/* 4 Concise Study Mode Sub-tabs (Borderless Soft Tints, Descriptions on Hover) */}
+        {/* 4 Concise Study Mode Sub-tabs (1-col stacked on mobile, 2-col on tablet, 4-col on desktop; 44px touch height) */}
         {!isShowingProjectsList && (
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 mt-3.5">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 mt-3.5">
             {modeTabs.map((tab) => {
               const Icon = tab.icon;
               const active = studyMode === tab.id;
@@ -1372,7 +1372,7 @@ export default function FlashcardDeck({
                       if (tab.id === 'dictation') startDictationRound();
                       if (tab.id === 'match') startMatchGame();
                     }}
-                    className={`w-full px-3 py-2.5 rounded-2xl transition-all flex items-center justify-center gap-2 font-bold text-xs sm:text-sm ${
+                    className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl transition-all flex items-center justify-center gap-2 font-bold text-xs sm:text-sm ${
                       active
                         ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40 shadow-sm'
                         : 'glass-inset text-[#5C4033] hover:bg-black/[0.06]'
@@ -1816,23 +1816,23 @@ export default function FlashcardDeck({
 
       {/* EMPTY DECK / EMPTY LANGUAGE PROMPT */}
       {scopedCards.length === 0 ? (
-        <div className="card-pastel p-10 text-center mb-8">
-          <div className="flex justify-center mb-3">
-            <MavisMascot size={78} mood="happy" />
+        <div className="card-pastel px-5 py-8 sm:p-10 text-center mb-8 max-w-2xl mx-auto">
+          <div className="flex justify-center mb-3.5">
+            <MavisMascot size={64} mood="happy" />
           </div>
-          <h3 className="font-display text-xl font-bold text-[#5C4033]">
+          <h3 className="font-display text-lg sm:text-xl font-semibold text-[#5C4033]">
             {langFilter !== 'all' && baseScopedCards.length > 0
               ? t('flashcards.emptyLangTitle', { lang: getLocalizedLangBadge(langFilter) })
               : t('flashcards.emptyTitle')}
           </h3>
-          <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-lg mx-auto leading-relaxed">
+          <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
             {t('flashcards.emptyDesc')}
           </p>
-          <div className="mt-5 flex flex-wrap justify-center gap-3">
+          <div className="mt-5 flex flex-col sm:flex-row flex-wrap justify-center gap-2.5">
             <button
               type="button"
               onClick={handleLoadSamplePack}
-              className="btn-butter px-5 py-2.5 text-sm"
+              className="btn-butter min-h-[44px] px-5 py-2.5 text-sm w-full sm:w-auto"
             >
               <Sparkles className="w-4 h-4" />
               {t('flashcards.loadSampleBtn')}
@@ -1840,7 +1840,7 @@ export default function FlashcardDeck({
             <button
               type="button"
               onClick={() => openAddModal(langFilter !== 'all' ? langFilter : 'en')}
-              className="btn-pink px-5 py-2.5 text-sm"
+              className="btn-pink min-h-[44px] px-5 py-2.5 text-sm w-full sm:w-auto"
             >
               <Plus className="w-4 h-4" />
               {t('flashcards.addFirstBtn')}
@@ -1849,7 +1849,7 @@ export default function FlashcardDeck({
               <button
                 type="button"
                 onClick={() => setLangFilter('all')}
-                className="btn-cream px-4 py-2.5 text-sm"
+                className="btn-cream min-h-[44px] px-4 py-2.5 text-sm w-full sm:w-auto"
               >
                 {t('flashcards.viewAllLangsBtn', { count: baseScopedCards.length })}
               </button>

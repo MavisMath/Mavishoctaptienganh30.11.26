@@ -156,6 +156,7 @@ const ThemeContext = createContext({
   skyPhase: 'midday',
   effectiveDecimalHour: 11.0,
   effectsEnabled: true,
+  anyVisualMotionEnabled: true,
   ambientEffectsEnabled: true,
   clickEffectsEnabled: true,
   setBackgroundStyle: () => {},
@@ -168,6 +169,7 @@ const ThemeContext = createContext({
   toggleAmbientEffects: () => {},
   toggleClickEffects: () => {},
   setAllEffects: () => {},
+  setAllVisualEffects: () => {},
   setEffectsEnabled: () => {},
   toggleEffectsEnabled: () => {},
   setThemeMode: () => {},
@@ -259,7 +261,25 @@ export function ThemeProvider({ children }) {
     }
   }, []);
 
+  // Master visual switch (used in Mobile Quick Settings: when OFF, background + all effects freeze 100%!)
+  const setAllVisualEffects = useCallback((nextValue) => {
+    const enabled = Boolean(nextValue);
+    setBgMotionEnabledState(enabled);
+    setMinimalWavesEnabledState(enabled);
+    setAmbientEffectsEnabledState(enabled);
+    setClickEffectsEnabledState(enabled);
+    try {
+      localStorage.setItem(STORAGE_EFFECTS_KEY, enabled ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  }, []);
+
   const effectsEnabled = ambientEffectsEnabled || clickEffectsEnabled;
+  const anyVisualMotionEnabled =
+    (backgroundStyle === 'minimal' ? minimalWavesEnabled : bgMotionEnabled) ||
+    ambientEffectsEnabled ||
+    clickEffectsEnabled;
 
   const toggleEffectsEnabled = useCallback(() => {
     const next = !(ambientEffectsEnabled || clickEffectsEnabled);
@@ -299,6 +319,7 @@ export function ThemeProvider({ children }) {
       skyPhase,
       effectiveDecimalHour,
       effectsEnabled,
+      anyVisualMotionEnabled,
       ambientEffectsEnabled,
       clickEffectsEnabled,
       setBackgroundStyle,
@@ -311,6 +332,7 @@ export function ThemeProvider({ children }) {
       toggleAmbientEffects,
       toggleClickEffects,
       setAllEffects,
+      setAllVisualEffects,
       setEffectsEnabled: setAllEffects,
       toggleEffectsEnabled,
       setThemeMode,
@@ -326,6 +348,7 @@ export function ThemeProvider({ children }) {
       skyPhase,
       effectiveDecimalHour,
       effectsEnabled,
+      anyVisualMotionEnabled,
       ambientEffectsEnabled,
       clickEffectsEnabled,
       setBackgroundStyle,
@@ -338,6 +361,7 @@ export function ThemeProvider({ children }) {
       toggleAmbientEffects,
       toggleClickEffects,
       setAllEffects,
+      setAllVisualEffects,
       toggleEffectsEnabled,
       setThemeMode,
       now,

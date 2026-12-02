@@ -306,13 +306,13 @@ export default function MistakeNotebook({
   }
 
   return (
-    <div className="max-w-5xl mx-auto px-4 pb-20 pt-4">
-      <div className="page-header-glass px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 mb-5">
+    <div className="w-[calc(100%-24px)] sm:w-full max-w-5xl mx-auto sm:px-4 pb-8 md:pb-20 pt-3 sm:pt-4">
+      <div className="page-header-glass px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#B93440]">
             <BookX className="w-4.5 h-4.5" strokeWidth={1.75} />
           </span>
-          <h2 className="page-header-title font-display text-xl sm:text-2xl truncate">
+          <h2 className="page-header-title font-display font-semibold text-lg sm:text-2xl truncate">
             {t('mistakes.title')}
           </h2>
           <InfoTooltip content={t('mistakes.subtitle')} position="bottom" />
@@ -323,7 +323,7 @@ export default function MistakeNotebook({
             <button
               type="button"
               onClick={() => startPractice(activeMistakes)}
-              className="btn-sage px-4 py-2 text-xs sm:text-sm"
+              className="btn-sage min-h-[44px] px-4 py-2 text-xs sm:text-sm"
             >
               <Play className="w-4 h-4" strokeWidth={1.75} />
               {t('mistakes.drillBtn')} ({activeMistakes.length})
@@ -333,7 +333,7 @@ export default function MistakeNotebook({
             <button
               type="button"
               onClick={onClearMastered}
-              className="btn-cream px-3 py-2 text-xs"
+              className="btn-cream min-h-[44px] px-3.5 py-2 text-xs"
             >
               {t('mistakes.clearMastered')} ({masteredMistakes.length})
             </button>
@@ -341,9 +341,9 @@ export default function MistakeNotebook({
         </div>
       </div>
 
-      {/* High-Contrast Filter Tabs */}
+      {/* High-Contrast Filter Tabs (44px touch targets) */}
       <div className="flex flex-wrap items-center gap-2 mb-5">
-        <span className="glass-pill-badge w-8 h-8 rounded-xl text-xs font-bold inline-flex items-center justify-center">
+        <span className="glass-pill-badge w-10 h-10 rounded-xl text-xs font-bold inline-flex items-center justify-center shrink-0">
           <Filter className="w-3.5 h-3.5" strokeWidth={1.75} />
         </span>
         {[
@@ -355,7 +355,7 @@ export default function MistakeNotebook({
             key={tab.id}
             type="button"
             onClick={() => setFilter(tab.id)}
-            className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold ${
+            className={`min-h-[40px] px-3.5 py-1.5 rounded-xl text-xs font-bold ${
               filter === tab.id ? 'glass-pill-btn-active' : 'glass-pill-btn'
             }`}
           >
@@ -365,18 +365,18 @@ export default function MistakeNotebook({
       </div>
 
       {visibleList.length === 0 ? (
-        <div className="card-pastel p-10 text-center">
-          <div className="flex justify-center mb-3">
-            <MavisMascot size={74} mood="celebrate" />
+        <div className="card-pastel px-5 py-8 sm:p-10 text-center max-w-2xl mx-auto">
+          <div className="flex justify-center mb-3.5">
+            <MavisMascot size={64} mood="celebrate" />
           </div>
-          <h3 className="font-display text-xl font-bold text-[#5C4033]">
+          <h3 className="font-display text-lg sm:text-xl font-semibold text-[#5C4033]">
             {mistakes.length === 0
               ? 'Sổ tay lỗi sai đang sạch bóng! ✨'
               : filter === 'active'
                 ? 'Bạn đã chinh phục hết các lỗi sai rồi!'
                 : 'Chưa có câu nào trong mục này'}
           </h3>
-          <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
+          <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
             {mistakes.length === 0
               ? 'Khi bạn làm bài tập và bấm "Chấm điểm ngay", bất kỳ câu nào bị nhầm sẽ tự động được lưu gọn gàng vào đây để ôn lại.'
               : 'Tuyệt vời lắm! Hãy tiếp tục thử sức với bài học mới hoặc dùng tính năng Biến hóa đề tương tự nhé.'}

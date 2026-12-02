@@ -41,13 +41,13 @@ export default function SavedLibrary({
       .length;
 
   return (
-    <div className="max-w-5xl mx-auto px-4 pb-20 pt-5">
-      <div className="page-header-glass px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 mb-5">
+    <div className="w-[calc(100%-24px)] sm:w-full max-w-5xl mx-auto sm:px-4 pb-8 md:pb-20 pt-3 sm:pt-5">
+      <div className="page-header-glass px-4 py-3.5 sm:px-5 flex flex-wrap items-center justify-between gap-3 mb-5">
         <div className="flex items-center gap-2.5 min-w-0">
           <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#5C4033]">
             <FolderOpen className="w-4.5 h-4.5" strokeWidth={1.75} />
           </span>
-          <h2 className="page-header-title font-display text-xl sm:text-2xl truncate">
+          <h2 className="page-header-title font-display font-semibold text-lg sm:text-2xl truncate">
             {t('library.title')}
           </h2>
           <InfoTooltip content={t('library.subtitle')} position="bottom" />
@@ -56,7 +56,7 @@ export default function SavedLibrary({
         <button
           type="button"
           onClick={onCreateNew}
-          className="btn-cocoa px-4 py-2 text-xs sm:text-sm shrink-0"
+          className="btn-cocoa min-h-[44px] px-4 py-2 text-xs sm:text-sm shrink-0"
         >
           <PlusCircle className="w-4 h-4" strokeWidth={1.75} />
           {t('library.createNew')}
@@ -75,28 +75,28 @@ export default function SavedLibrary({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('library.searchPlaceholder')}
-            className="w-full pl-11 pr-4 py-3 rounded-2xl card-pastel text-sm font-medium text-[#5C4033] placeholder-[#8C6D5D] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
+            className="w-full min-h-[44px] pl-11 pr-4 py-3 rounded-2xl card-pastel text-sm font-medium text-[#5C4033] placeholder-[#8C6D5D] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
           />
         </div>
       )}
 
       {filtered.length === 0 ? (
-        <div className="card-pastel p-10 text-center">
+        <div className="card-pastel px-5 py-8 sm:p-10 text-center max-w-2xl mx-auto">
           <div className="w-14 h-14 mx-auto mb-4 rounded-2xl glass-inset flex items-center justify-center text-[#7D5D4E]">
             <FolderOpen className="w-6 h-6" strokeWidth={1.5} />
           </div>
-          <h3 className="font-display text-xl font-bold text-[#5C4033]">
+          <h3 className="font-display text-lg sm:text-xl font-semibold text-[#5C4033]">
             {documents.length === 0 ? t('library.emptyTitle') : t('library.noMatchTitle')}
           </h3>
-          <p className="text-sm text-[#8C6D5D] mt-1.5 max-w-md mx-auto">
+          <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
             {documents.length === 0 ? t('library.emptyDesc') : t('library.noMatchDesc')}
           </p>
-          <div className="mt-6 flex flex-wrap justify-center gap-3">
-            <button type="button" onClick={onCreateNew} className="btn-primary-cta px-5 py-2.5 text-sm">
+          <div className="mt-6 flex flex-col sm:flex-row flex-wrap justify-center gap-2.5">
+            <button type="button" onClick={onCreateNew} className="btn-primary-cta min-h-[46px] px-5 py-2.5 text-sm w-full sm:w-auto">
               <Sparkles className="w-4 h-4" strokeWidth={1.75} />
               {t('library.uploadNewBtn')}
             </button>
-            <button type="button" onClick={onLoadDemo} className="btn-cream px-5 py-2.5 text-sm">
+            <button type="button" onClick={onLoadDemo} className="btn-cream min-h-[46px] px-5 py-2.5 text-sm w-full sm:w-auto">
               {t('library.openDemoBtn')}
             </button>
           </div>

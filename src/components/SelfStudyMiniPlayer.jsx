@@ -64,7 +64,7 @@ export default function SelfStudyMiniPlayer({
     return (
       <div
         data-no-vocab-highlight="true"
-        className="fixed bottom-4 left-4 z-40 flex items-center gap-1.5 animate-pop-in"
+        className="fixed bottom-[calc(74px+env(safe-area-inset-bottom,0px))] md:bottom-4 left-3 md:left-4 z-40 flex items-center gap-1.5 animate-pop-in"
       >
         <Tooltip
           content={`${currentTrack.title}${pomodoroRunning ? ` · ${formatMiniPomo(pomodoroSecondsLeft)}` : ''} — ${t('selfStudy.miniExpand')}`}
@@ -104,7 +104,7 @@ export default function SelfStudyMiniPlayer({
   return (
     <div
       data-no-vocab-highlight="true"
-      className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[94vw] max-w-md rounded-2xl card-pastel px-3 py-2 flex items-center gap-2.5 animate-pop-in"
+      className="fixed bottom-[calc(74px+env(safe-area-inset-bottom,0px))] md:bottom-4 left-1/2 -translate-x-1/2 z-40 w-[calc(100vw-24px)] max-w-md rounded-2xl card-pastel px-3 py-2 flex items-center gap-2.5 animate-pop-in"
     >
       {/* Thumbnail + Jump to Self-Study */}
       <Tooltip content={t('selfStudy.miniOpenHub')} position="top">

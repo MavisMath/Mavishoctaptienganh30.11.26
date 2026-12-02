@@ -32,6 +32,7 @@ import {
   Waves,
   MousePointerClick,
   EyeOff,
+  Settings,
   Volume2,
   VolumeX,
   Sparkles,
@@ -153,11 +154,13 @@ export default function App() {
     toggleBgMotion,
     toggleMinimalWaves,
     effectsEnabled,
+    anyVisualMotionEnabled,
     ambientEffectsEnabled,
     clickEffectsEnabled,
     toggleAmbientEffects,
     toggleClickEffects,
     setAllEffects,
+    setAllVisualEffects,
     now,
     timeMeta,
   } = useTheme();
@@ -168,19 +171,24 @@ export default function App() {
     return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
   }, [now]);
 
-  // Compact Navbar Dropdown State ('theme' | 'lang' | 'avatar' | null) with outside-click & Escape auto-close
+  // Compact Navbar Dropdown State ('theme' | 'effects' | 'lang' | 'avatar' | 'apps' | null) & Mobile Quick Settings Sheet
   const [openNavMenu, setOpenNavMenu] = useState(null);
+  const [showMobileSheet, setShowMobileSheet] = useState(false);
+  const [assistantOpenTrigger, setAssistantOpenTrigger] = useState(0);
   const navDropdownRef = useRef(null);
 
   useEffect(() => {
-    if (!openNavMenu) return undefined;
+    if (!openNavMenu && !showMobileSheet) return undefined;
     const handleOutsideClick = (e) => {
-      if (navDropdownRef.current && !navDropdownRef.current.contains(e.target)) {
+      if (openNavMenu && navDropdownRef.current && !navDropdownRef.current.contains(e.target)) {
         setOpenNavMenu(null);
       }
     };
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape') setOpenNavMenu(null);
+      if (e.key === 'Escape') {
+        setOpenNavMenu(null);
+        setShowMobileSheet(false);
+      }
     };
     document.addEventListener('pointerdown', handleOutsideClick);
     document.addEventListener('keydown', handleKeyDown);
@@ -188,7 +196,7 @@ export default function App() {
       document.removeEventListener('pointerdown', handleOutsideClick);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [openNavMenu]);
+  }, [openNavMenu, showMobileSheet]);
 
   const activeThemeIcon =
     backgroundStyle === 'minimal'
@@ -1880,28 +1888,28 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen relative flex flex-col">
+    <div className="min-h-screen relative flex flex-col max-w-full overflow-x-clip">
       {/* Layer 1 Video/Photo or Minimal Backdrop + Layer 2 Living Sky & Nature Effects */}
       <AmbientSkyCanvas zenMode={isZenMode} effectsEnabled={ambientEffectsEnabled} />
       {/* Top-most Full-Screen Click-Burst Overlay (z-[9999] — fires everywhere on pointerdown!) */}
       <ClickBurstOverlay />
 
-      {/* Single-Row Ultra-Compact 56px Frosted-Glass Navbar (hidden cleanly in Zen Mode) */}
+      {/* Responsive Frosted-Glass Navbar (Safe Area top, ultra-clean 1-row on Mobile, 2-row balanced on Tablet, 1-row on Desktop) */}
       {!isZenMode && (
-      <header ref={navDropdownRef} className="sticky top-0 z-40 nav-glass-bar">
+      <header ref={navDropdownRef} className="sticky top-0 z-40 nav-glass-bar safe-pt">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
-          {/* LEFT: Minimalist Thamie SVG Logo + Thamie Study + 9-Dot Ecosystem App Switcher */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative">
+          {/* LEFT: Adaptive Thamie Logo + Thamie Study + Desktop/Tablet 9-Dot Ecosystem App Switcher */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative min-w-0">
             <button
               type="button"
               onClick={() => {
                 if (!isStudentMode) setLastQuickView('upload');
                 setActiveTab(isStudentMode ? 'study' : 'upload');
               }}
-              className="flex items-center gap-2 shrink-0 group text-left pr-1"
+              className="flex items-center gap-2 shrink-0 group text-left pr-1 min-h-[44px]"
             >
               <ThamieLogo
-                size={32}
+                size={30}
                 className="group-hover:scale-105 transition-transform shrink-0"
               />
               <span className="font-display font-bold text-[16px] sm:text-[17px] tracking-tight text-[#5C4033] leading-none">
@@ -1909,8 +1917,8 @@ export default function App() {
               </span>
             </button>
 
-            {/* Compact 9-Dot Ecosystem App Switcher (7 Live Thamie × Mavis Apps) */}
-            <div className="relative">
+            {/* Compact 9-Dot Ecosystem App Switcher (Tablet & Desktop — on Mobile lives cleanly inside Quick Settings Sheet) */}
+            <div className="relative hidden md:block">
               <button
                 type="button"
                 onClick={() =>
@@ -2184,7 +2192,7 @@ export default function App() {
                 }
                 aria-haspopup="menu"
                 aria-expanded={openNavMenu === 'theme'}
-                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl text-xs font-bold transition-all ${
+                className={`inline-flex items-center gap-1.5 h-9 md:h-8 px-2.5 rounded-xl text-xs font-bold transition-all ${
                   openNavMenu === 'theme'
                     ? 'bg-[#FCE8EA] text-[#5C4033]'
                     : 'nav-control-btn'
@@ -2220,7 +2228,7 @@ export default function App() {
               {openNavMenu === 'theme' && (
                 <div
                   role="menu"
-                  className="absolute right-0 mt-2 w-56 rounded-2xl card-pastel p-1.5 z-50 animate-pop-in"
+                  className="absolute right-0 mt-2 w-[min(232px,calc(100vw-24px))] rounded-2xl card-pastel p-1.5 z-50 animate-pop-in"
                 >
                   {/* Segmented Background Style Switch: Scenic Photo vs Minimal Clean */}
                   <div className="grid grid-cols-2 gap-1 p-1 rounded-xl glass-inset">
@@ -2440,8 +2448,8 @@ export default function App() {
               )}
             </div>
 
-            {/* 1B. Dedicated Effects Popover (Click Burst, Butterflies/Falling Stars, or Turn Both Off) */}
-            <div className="relative">
+            {/* 1B. Dedicated Effects Popover (Tablet/Desktop — grouped into Quick Settings Sheet on Mobile) */}
+            <div className="relative hidden md:block">
               <button
                 type="button"
                 onClick={() =>
@@ -2559,7 +2567,7 @@ export default function App() {
               )}
             </div>
 
-            {/* 2. Compact Interactive Sound Effects Button (Thin Lucide Volume) */}
+            {/* 2. Compact Interactive Sound Effects Button (Tablet/Desktop) */}
             <button
               type="button"
               data-sound-toggle="true"
@@ -2569,7 +2577,7 @@ export default function App() {
                 soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')
               }
               title={soundEffectsEnabled ? t('theme.soundOnHint') : t('theme.soundOffHint')}
-              className={`inline-flex items-center justify-center w-8 h-8 rounded-xl transition-all ${
+              className={`hidden md:inline-flex items-center justify-center w-8 h-8 rounded-xl transition-all ${
                 soundEffectsEnabled
                   ? 'nav-control-btn'
                   : 'nav-control-btn opacity-55'
@@ -2582,8 +2590,8 @@ export default function App() {
               )}
             </button>
 
-            {/* 3. Compact Language Code Pill (VI / EN / ZH / FR) */}
-            <div className="relative">
+            {/* 3. Compact Language Code Pill (Tablet/Desktop) */}
+            <div className="relative hidden md:block">
               <button
                 type="button"
                 onClick={() =>
@@ -2638,8 +2646,8 @@ export default function App() {
               )}
             </div>
 
-            {/* 4. Circular User Avatar -> Opens Account Dropdown (Name, Streak, XP, Profile, Admin, Settings, Sign Out/In) */}
-            <div className="relative">
+            {/* 4. Circular User Avatar (Tablet/Desktop) */}
+            <div className="relative hidden md:block">
               <button
                 type="button"
                 onClick={() =>
@@ -2787,11 +2795,25 @@ export default function App() {
                 </div>
               )}
             </div>
+
+            {/* Mobile-Only Quick Settings Button (44px touch-friendly trigger for Quick Settings Bottom Sheet) */}
+            <button
+              type="button"
+              onClick={() => {
+                setOpenNavMenu(null);
+                setShowMobileSheet(true);
+              }}
+              aria-label={t('nav.quickSettings')}
+              title={t('nav.quickSettings')}
+              className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl nav-control-btn transition-all active:scale-95"
+            >
+              <Settings className="w-[18px] h-[18px]" strokeWidth={1.75} />
+            </button>
           </div>
         </div>
 
-        {/* Mobile / Tablet Navigation Tabs */}
-        <div className="lg:hidden border-t border-black/[0.06] px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto">
+        {/* Tablet-Only Balanced Navigation Row (768px - 1023px — spacious, centered, zero overflow) */}
+        <div className="hidden md:flex lg:hidden border-t border-black/[0.06] px-4 py-2 items-center justify-center gap-1.5 flex-wrap">
           {navItems.map((item) => {
             const Icon = item.icon;
             const isActive = isNavItemActive(item.id);
@@ -2800,9 +2822,9 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => handleSelectNavItem(item.id)}
-                className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
+                className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all ${
                   isActive
-                    ? 'bg-[#5C4033] text-[#FFFDF5]'
+                    ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
                     : 'nav-tab-bar nav-tab-inactive'
                 }`}
               >
@@ -2810,7 +2832,7 @@ export default function App() {
                 <span>{item.label}</span>
                 {item.badge !== null && item.badge !== undefined && (
                   <span
-                    className={`text-[10px] font-black px-1.5 rounded-full ${
+                    className={`text-[10px] font-black px-1.5 py-0.5 rounded-full leading-none ${
                       isActive ? 'bg-[#FFE28A] text-[#5C4033]' : item.badgeStyle
                     }`}
                   >
@@ -2824,9 +2846,9 @@ export default function App() {
       </header>
       )}
 
-      {/* Main Content (hidden cleanly in Fullscreen Zen Mode so 100% of the living painting shines) */}
+      {/* Main Content (hidden cleanly in Fullscreen Zen Mode; includes safe bottom clearance for Mobile Bottom Nav Bar) */}
       {!isZenMode && (
-      <main ref={mainContentRef} className="relative z-10 flex-1 pt-2">
+      <main ref={mainContentRef} className="relative z-10 flex-1 pt-2 pb-[calc(82px+env(safe-area-inset-bottom,0px))] md:pb-8">
         <HighlightTooltip
           containerRef={mainContentRef}
           apiKey={apiKey}
@@ -3064,8 +3086,411 @@ export default function App() {
         onStopAndClose={handleStopAndCloseMiniPlayer}
       />
 
-      {/* Toast Notifications (Sleek 1-Layer Frosted Glass) */}
-      <div className="fixed bottom-5 left-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+      {/* Mobile Fixed Bottom Navigation Bar (< 768px — 1-thumb access to all 6 tabs + iOS Safe Area) */}
+      {!isZenMode && !isUserBanned && (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 mobile-bottom-nav safe-pb"
+        >
+          <div className="grid grid-cols-6 gap-0.5 px-1.5 pt-1.5 pb-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = isNavItemActive(item.id);
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectNavItem(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative min-h-[52px] rounded-2xl flex flex-col items-center justify-center gap-0.5 px-0.5 transition-all active:scale-95 ${
+                    isActive
+                      ? 'bg-[#FCE8EA]/90 text-[#5C4033] ring-1 ring-[#E07A8B]/40 font-extrabold'
+                      : 'text-[#7D5D4E] hover:bg-black/[0.04] font-semibold'
+                  }`}
+                >
+                  <span className="relative inline-flex items-center justify-center">
+                    {Icon && (
+                      <Icon
+                        className={`w-[19px] h-[19px] shrink-0 ${
+                          isActive ? 'text-[#C96477]' : ''
+                        }`}
+                        strokeWidth={isActive ? 2.1 : 1.75}
+                      />
+                    )}
+                    {item.badge !== null && item.badge !== undefined && (
+                      <span
+                        className={`absolute -top-1.5 -right-2.5 text-[8.5px] font-black px-1 py-0.2 rounded-full min-w-[14px] text-center leading-tight ${
+                          item.id === 'mistakes'
+                            ? 'bg-[#FF6B78] text-white'
+                            : item.id === 'roadmap'
+                              ? 'bg-[#FFE28A] text-[#5C4033]'
+                              : item.id === 'selfstudy'
+                                ? 'bg-[#5CC49E] text-white'
+                                : 'bg-[#5C4033] text-[#FFFDF5]'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+                  </span>
+                  <span className="text-[10px] leading-tight truncate max-w-full">
+                    {item.label}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
+
+      {/* Mobile Quick Settings Frosted Bottom Sheet (translucent backdrop keeps nature sky gently visible) */}
+      {showMobileSheet && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex items-end justify-center bg-slate-950/30 backdrop-blur-[2px]"
+          onClick={() => setShowMobileSheet(false)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('nav.quickSettings')}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-lg rounded-t-[26px] rounded-b-none card-pastel px-4 pt-2.5 pb-4 safe-pb max-h-[84dvh] overflow-y-auto animate-sheet-up space-y-3.5"
+          >
+            {/* Drag Handle + Sheet Header */}
+            <div className="flex flex-col items-center">
+              <span className="w-10 h-1 rounded-full bg-black/15 mb-2" aria-hidden="true" />
+              <div className="w-full flex items-center justify-between">
+                <h2 className="font-display font-bold text-base text-[#5C4033]">
+                  {t('nav.quickSettings')}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowMobileSheet(false)}
+                  aria-label={t('auth.close')}
+                  className="w-11 h-11 -mr-1.5 rounded-xl flex items-center justify-center text-[#7D5D4E] hover:bg-black/[0.05] transition-colors"
+                >
+                  <X className="w-5 h-5" strokeWidth={1.75} />
+                </button>
+              </div>
+            </div>
+
+            {/* 1. Account / Login Card */}
+            <div className="rounded-2xl glass-inset p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-full flex items-center justify-center overflow-hidden bg-white/80 ring-1 ring-black/[0.08] shrink-0">
+                    {authUser ? (
+                      <UserAvatar
+                        photoURL={userProfile?.photoURL || authUser.photoURL}
+                        displayName={
+                          userProfile?.displayName || authUser.displayName || authUser.email
+                        }
+                        size="sm"
+                      />
+                    ) : (
+                      <User className="w-5 h-5 text-[#5C4033]" strokeWidth={1.75} />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="font-bold text-sm text-[#5C4033] truncate">
+                      {authUser
+                        ? userProfile?.displayName ||
+                          authUser.displayName ||
+                          authUser.email?.split('@')[0]
+                        : t('nav.guestLabel')}
+                    </div>
+                    <div className="flex items-center gap-2 mt-0.5 text-xs font-bold">
+                      <span className="inline-flex items-center gap-1 text-[#C4454F]">
+                        <Flame className="w-3.5 h-3.5 text-[#E05A66]" strokeWidth={1.75} />
+                        {stats.streak}
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[#9C6F04]">
+                        <Star className="w-3.5 h-3.5 text-[#D9A526]" strokeWidth={1.75} />
+                        {stats.xp} XP
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {authUser ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSheet(false);
+                      setShowProfileModal(true);
+                    }}
+                    className="btn-cream px-3 py-2 min-h-[44px] text-xs shrink-0"
+                  >
+                    {t('nav.profileMenu')}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSheet(false);
+                      setShowAuthModal(true);
+                    }}
+                    className="btn-primary-cta px-4 py-2 min-h-[44px] text-xs shrink-0"
+                  >
+                    <LogIn className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span>{t('nav.login')}</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileSheet(false);
+                    setShowApiModal(true);
+                  }}
+                  className="min-h-[44px] px-3 rounded-xl bg-white/75 hover:bg-white text-xs font-bold text-[#5C4033] flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7D5D4E]" strokeWidth={1.75} />
+                  <span className="truncate">{t('nav.settingsMenu')}</span>
+                </button>
+
+                {authUser ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSheet(false);
+                      handleSignOut();
+                    }}
+                    className="min-h-[44px] px-3 rounded-xl bg-[#FFF0F1] text-xs font-bold text-[#B93440] flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
+                    <span className="truncate">{t('nav.signOut')}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowMobileSheet(false);
+                      setShowProfileModal(true);
+                    }}
+                    className="min-h-[44px] px-3 rounded-xl bg-white/75 hover:bg-white text-xs font-bold text-[#5C4033] flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <User className="w-3.5 h-3.5 text-[#D97A87]" strokeWidth={1.75} />
+                    <span className="truncate">{t('nav.profileMenu')}</span>
+                  </button>
+                )}
+              </div>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileSheet(false);
+                    setActiveTab('admin');
+                  }}
+                  className="w-full min-h-[44px] px-3 rounded-xl bg-[#FFF3CC] text-xs font-bold text-[#8F6500] flex items-center justify-center gap-1.5"
+                >
+                  <Crown className="w-4 h-4 text-[#D9A526]" strokeWidth={1.75} />
+                  <span>{t('nav.admin')}</span>
+                </button>
+              )}
+            </div>
+
+            {/* 2. Language Segmented Pills (VI / EN / ZH / FR) */}
+            <div className="space-y-1.5">
+              <div className="px-1 text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
+                {t('nav.languageLabel')}
+              </div>
+              <div className="grid grid-cols-4 gap-1.5 p-1 rounded-2xl glass-inset">
+                {languages.map((item) => {
+                  const active = lang === item.code;
+                  return (
+                    <button
+                      key={item.code}
+                      type="button"
+                      onClick={() => setLang(item.code)}
+                      className={`min-h-[44px] rounded-xl text-xs font-bold flex items-center justify-center transition-all ${
+                        active
+                          ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                          : 'text-[#7D5D4E] hover:text-[#5C4033]'
+                      }`}
+                    >
+                      <span>{item.code.toUpperCase()}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* 3. Sound & Visual Effects Master Switches */}
+            <div className="rounded-2xl glass-inset p-1.5 space-y-1">
+              {/* Sound Effects Toggle */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={soundEffectsEnabled}
+                onClick={handleToggleSoundEffects}
+                className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+              >
+                <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#5C4033]">
+                  {soundEffectsEnabled ? (
+                    <Volume2 className="w-4 h-4 text-[#D97A87]" strokeWidth={1.75} />
+                  ) : (
+                    <VolumeX className="w-4 h-4 text-[#8C6D5D]" strokeWidth={1.75} />
+                  )}
+                  <span>{t('nav.soundLabel')}</span>
+                </span>
+                <span
+                  className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${
+                    soundEffectsEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                      soundEffectsEnabled ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {/* Master Effects Switch (when OFF -> ALL background motion & effects freeze completely) */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={anyVisualMotionEnabled}
+                onClick={() => setAllVisualEffects(!anyVisualMotionEnabled)}
+                className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+              >
+                <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#5C4033]">
+                  <Sparkles
+                    className={`w-4 h-4 ${
+                      anyVisualMotionEnabled ? 'text-[#D97A87]' : 'text-[#8C6D5D]'
+                    }`}
+                    strokeWidth={1.75}
+                  />
+                  <span>{t('nav.allEffectsMaster')}</span>
+                </span>
+                <span
+                  className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${
+                    anyVisualMotionEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                      anyVisualMotionEnabled ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {/* Granular 3-Chip Sub-Toggles */}
+              <div className="grid grid-cols-3 gap-1.5 px-1.5 pt-1 pb-1.5">
+                <button
+                  type="button"
+                  onClick={
+                    backgroundStyle === 'minimal' ? toggleMinimalWaves : toggleBgMotion
+                  }
+                  className={`min-h-[40px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+                    (backgroundStyle === 'minimal' ? minimalWavesEnabled : bgMotionEnabled)
+                      ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40'
+                      : 'bg-white/60 text-[#8C6D5D]'
+                  }`}
+                >
+                  {backgroundStyle === 'minimal' ? (
+                    <Waves className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                  ) : (
+                    <Film className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                  )}
+                  <span className="truncate">
+                    {backgroundStyle === 'minimal'
+                      ? t('theme.minimalWaves')
+                      : t('theme.bgMotionShort')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleAmbientEffects}
+                  className={`min-h-[40px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+                    ambientEffectsEnabled
+                      ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40'
+                      : 'bg-white/60 text-[#8C6D5D]'
+                  }`}
+                >
+                  <span aria-hidden="true">{effectiveTheme === 'day' ? '🦋' : '🌠'}</span>
+                  <span className="truncate">
+                    {effectiveTheme === 'day'
+                      ? t('theme.effectButterflies')
+                      : t('theme.effectStars')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleClickEffects}
+                  className={`min-h-[40px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
+                    clickEffectsEnabled
+                      ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40'
+                      : 'bg-white/60 text-[#8C6D5D]'
+                  }`}
+                >
+                  <MousePointerClick className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                  <span className="truncate">{t('theme.effectClick')}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* 4. Trợ lý Mavis AI 1-Tap Launch (replaces floating button cleanly on mobile) */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowMobileSheet(false);
+                setAssistantOpenTrigger((n) => n + 1);
+              }}
+              className="w-full min-h-[46px] px-4 rounded-2xl glass-inset hover:bg-black/[0.05] flex items-center justify-between gap-2 text-sm font-bold text-[#5C4033] transition-colors"
+            >
+              <span className="inline-flex items-center gap-2.5">
+                <ThamieLogo size={26} />
+                <span>{t('nav.openAssistant')}</span>
+              </span>
+              <Sparkles className="w-4 h-4 text-[#D97A87]" strokeWidth={1.75} />
+            </button>
+
+            {/* 5. Compact Ecosystem Apps Strip */}
+            <div className="space-y-1.5 pt-0.5">
+              <div className="px-1 text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
+                {t('apps.title')}
+              </div>
+              <div className="grid grid-cols-2 gap-1.5">
+                {[
+                  { name: 'Thamie Math 9', href: 'https://toan9-1.onrender.com/', icon: Calculator, accent: 'text-sky-600' },
+                  { name: 'Thamie Board', href: 'https://mavischamhoc.onrender.com/', icon: LayoutDashboard, accent: 'text-amber-600' },
+                  { name: 'Thamie Life', href: 'https://mavisagentquanlycuocsong-252.streamlit.app/', icon: Heart, accent: 'text-emerald-600' },
+                  { name: 'Thamie Sleep', href: 'https://chucbanngungon-2.onrender.com/', icon: Moon, accent: 'text-indigo-500' },
+                  { name: 'Thamie Prep', href: 'https://mavisonthi.vercel.app/', icon: GraduationCap, accent: 'text-violet-600' },
+                  { name: 'Thamie Portfolio', href: 'https://mavisportfolio252.vercel.app/', icon: Globe, accent: 'text-teal-600' },
+                ].map((appItem) => {
+                  const Icon = appItem.icon;
+                  return (
+                    <a
+                      key={appItem.name}
+                      href={appItem.href}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={() => setShowMobileSheet(false)}
+                      className="min-h-[44px] px-3 rounded-xl glass-inset hover:bg-black/[0.05] flex items-center justify-between gap-2 text-xs font-bold text-[#5C4033]"
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <Icon className={`w-4 h-4 shrink-0 ${appItem.accent}`} strokeWidth={1.75} />
+                        <span className="truncate">{appItem.name}</span>
+                      </span>
+                      <ExternalLink className="w-3 h-3 opacity-45 shrink-0" strokeWidth={1.75} />
+                    </a>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Toast Notifications (Sleek 1-Layer Frosted Glass, lifted cleanly above Mobile Bottom Nav Bar) */}
+      <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] md:bottom-5 left-3 right-3 sm:right-auto sm:left-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}
@@ -3097,12 +3522,13 @@ export default function App() {
         ))}
       </div>
 
-      {/* Draggable Floating Assistant ("Trợ lý Thamie" — hidden cleanly in Zen Mode) */}
+      {/* Draggable Floating Assistant ("Trợ lý Mavis AI" — trigger hidden on mobile < md, opened from Quick Settings) */}
       {!isUserBanned && !isZenMode && (
         <FloatingAssistant
           apiKey={apiKey}
           isAiReady={isAiReady}
           model={model}
+          externalOpenTrigger={assistantOpenTrigger}
           activeDocument={
             activeTab === 'study'
               ? activeDocument
