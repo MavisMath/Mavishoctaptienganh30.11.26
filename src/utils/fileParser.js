@@ -1,8 +1,27 @@
-import * as pdfjsLib from 'pdfjs-dist';
-import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import mammoth from 'mammoth';
+// Heavy document parsers (pdfjs-dist & mammoth) are loaded lazily on demand
+// so initial landing page bundle stays fast and lightweight!
+let pdfjsPromise = null;
+let mammothPromise = null;
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+async function getPdfJs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = Promise.all([
+      import('pdfjs-dist'),
+      import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
+    ]).then(([pdfjsLib, workerMod]) => {
+      pdfjsLib.GlobalWorkerOptions.workerSrc = workerMod.default;
+      return pdfjsLib;
+    });
+  }
+  return pdfjsPromise;
+}
+
+async function getMammoth() {
+  if (!mammothPromise) {
+    mammothPromise = import('mammoth').then((m) => m.default || m);
+  }
+  return mammothPromise;
+}
 
 export const ACCEPTED_EXTENSIONS = '.jpg,.jpeg,.png,.webp,.pdf,.docx';
 
@@ -100,7 +119,7 @@ export async function extractClipboardImages(clipboardData) {
 
 export async function extractDocxText(file) {
   try {
-    const arrayBuffer = await file.arrayBuffer();
+    const [arrayBuffer, mammoth] = await Promise.all([file.arrayBuffer(), getMammoth()]);
     const result = await mammoth.extractRawText({ arrayBuffer });
     const text = (result.value || '').replace(/\r\n/g, '\n').trim();
     if (!text) {
@@ -119,7 +138,7 @@ export async function extractDocxText(file) {
 
 export async function loadPdfDocument(fileOrBlob, fallbackName = 'Sach.pdf') {
   try {
-    const arrayBuffer = await fileOrBlob.arrayBuffer();
+    const [arrayBuffer, pdfjsLib] = await Promise.all([fileOrBlob.arrayBuffer(), getPdfJs()]);
     const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
     const pdfDoc = await loadingTask.promise;
     return {

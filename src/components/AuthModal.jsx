@@ -119,7 +119,7 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess, onContinueGu
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in max-h-[92vh] flex flex-col"
+        className="w-full max-w-md rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in max-h-[92dvh] flex flex-col"
       >
         {/* Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-[#FCE8EA] via-[#FFFDF5] to-[#FFF3CC] border-b border-[#EFE2D2] flex items-center justify-between gap-3 shrink-0">

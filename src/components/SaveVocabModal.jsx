@@ -197,7 +197,7 @@ export default function SaveVocabModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in flex flex-col max-h-[88vh]"
+        className="w-full max-w-xl rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in flex flex-col max-h-[88dvh]"
       >
         {/* Header */}
         <div className="px-6 py-4 bg-gradient-to-r from-[#FFF3CC] via-[#FFFDF5] to-[#FADADD] border-b border-[#EFE2D2] flex items-center justify-between gap-3 shrink-0">

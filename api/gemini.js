@@ -2,6 +2,27 @@ import { GoogleGenAI } from '@google/genai';
 
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 
+const FAST_LIGHT_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-flash-lite-latest',
+  'gemini-3-flash-preview',
+];
+
+const BALANCED_STANDARD_MODELS = [
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+];
+
+const DEEP_PRIORITY_MODELS = [
+  'gemini-3.1-pro-preview',
+  'gemini-3-flash-preview',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+];
+
 const FALLBACK_MODELS = [
   'gemini-3.5-flash-lite',
   'gemini-3.1-flash-lite',
@@ -10,6 +31,78 @@ const FALLBACK_MODELS = [
   'gemini-3.5-flash',
   'gemini-3.8-flash',
 ];
+
+// Silent Anti-Abuse Sliding-Window Rate Limiter: max 10 AI requests / minute / uid (or IP)
+const RATE_WINDOW_MS = 60 * 1000;
+const RATE_MAX_REQUESTS = 10;
+const rateBuckets = new Map();
+
+function checkAntiAbuseRateLimit(identityKey) {
+  const now = Date.now();
+  const key = String(identityKey || 'anon').slice(0, 128);
+  const existing = rateBuckets.get(key) || [];
+  const recent = existing.filter((ts) => now - ts < RATE_WINDOW_MS);
+
+  if (recent.length >= RATE_MAX_REQUESTS) {
+    const oldest = recent[0];
+    const retryAfterSec = Math.max(1, Math.ceil((RATE_WINDOW_MS - (now - oldest)) / 1000));
+    rateBuckets.set(key, recent);
+    return { allowed: false, retryAfterSec, count: recent.length };
+  }
+
+  recent.push(now);
+  rateBuckets.set(key, recent);
+
+  // Prevent unbounded memory growth across warm serverless invocations
+  if (rateBuckets.size > 1200) {
+    for (const [k, list] of rateBuckets.entries()) {
+      if (!list.length || now - list[list.length - 1] > RATE_WINDOW_MS * 2) {
+        rateBuckets.delete(k);
+      }
+    }
+  }
+  return { allowed: true, retryAfterSec: 0, count: recent.length };
+}
+
+/**
+ * Task & Plan-Aware Model Routing:
+ * - 'light' (TOC split, vocab translation, flashcard autofill): always fast/cheap flash-lite
+ * - 'deep' (deep RAG grading, deep mistake analysis) & 'ocr' (scanned books):
+ *   prioritizes stronger models for Pro / Premium plans!
+ */
+function resolveRoutedModelChain({ requestedModel, taskType = 'standard', userPlan = 'free' }) {
+  const plan = String(userPlan || 'free').toLowerCase();
+  const task = String(taskType || 'standard').toLowerCase();
+
+  let chain;
+  if (task === 'light') {
+    chain = [...FAST_LIGHT_MODELS];
+  } else if (task === 'deep' || (task === 'ocr' && plan === 'premium')) {
+    if (plan === 'premium') {
+      chain = [...DEEP_PRIORITY_MODELS];
+    } else if (plan === 'pro') {
+      chain = [...BALANCED_STANDARD_MODELS];
+    } else {
+      chain = [requestedModel, ...FAST_LIGHT_MODELS];
+    }
+  } else if (plan === 'premium' || plan === 'pro') {
+    chain = [
+      ...(plan === 'premium' ? ['gemini-3-flash-preview', 'gemini-3.5-flash'] : ['gemini-3.5-flash-lite', 'gemini-3-flash-preview']),
+      requestedModel,
+      ...FALLBACK_MODELS,
+    ];
+  } else {
+    chain = [requestedModel, ...FAST_LIGHT_MODELS];
+  }
+
+  const deduped = [];
+  for (const m of chain) {
+    if (m && ALLOWED_MODELS.has(m) && !deduped.includes(m)) {
+      deduped.push(m);
+    }
+  }
+  return deduped.length > 0 ? deduped.slice(0, 4) : [DEFAULT_MODEL];
+}
 
 const ALLOWED_MODELS = new Set([
   'gemini-3-flash-preview',
@@ -140,6 +233,25 @@ export default async function handler(req, res) {
 
   const payload = parseBody(req.body);
   const userOverrideKey = getHeaderValue(req.headers, 'x-gemini-api-key');
+  const userUidHeader = getHeaderValue(req.headers, 'x-user-uid');
+  const userPlanHeader = getHeaderValue(req.headers, 'x-user-plan') || payload.userPlan || 'free';
+  const taskType = String(payload.taskType || 'standard').trim().toLowerCase();
+
+  // Silent Anti-Abuse Rate Limit (10 requests / minute / uid or IP) — protects against bots & account sharing
+  const forwardedIp = getHeaderValue(req.headers, 'x-forwarded-for').split(',')[0].trim();
+  const rateIdentity = userUidHeader
+    ? `uid:${userUidHeader}`
+    : `ip:${forwardedIp || req.socket?.remoteAddress || 'local'}`;
+  const rateCheck = checkAntiAbuseRateLimit(rateIdentity);
+  if (!rateCheck.allowed) {
+    res.setHeader('Retry-After', String(rateCheck.retryAfterSec));
+    return res.status(429).json({
+      error: 'ANTI_ABUSE_RATE_LIMIT',
+      retryAfterSec: rateCheck.retryAfterSec,
+      message: `Bạn đang thao tác hơi nhanh (tối đa ${RATE_MAX_REQUESTS} yêu cầu AI/phút). Vui lòng đợi ${rateCheck.retryAfterSec} giây rồi thử lại nhé!`,
+    });
+  }
+
   const serverKey = getServerApiKey();
 
   const activeKey = userOverrideKey || serverKey;
@@ -191,10 +303,11 @@ export default async function handler(req, res) {
     }
   }
 
-  const modelsToTry = [
-    primaryModel,
-    ...FALLBACK_MODELS.filter((m) => m !== primaryModel),
-  ].slice(0, 4);
+  const modelsToTry = resolveRoutedModelChain({
+    requestedModel: primaryModel,
+    taskType,
+    userPlan: userPlanHeader,
+  });
 
   const ai = new GoogleGenAI({ apiKey: activeKey });
   let lastError = null;

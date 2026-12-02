@@ -416,11 +416,13 @@ function drawFourPointStar(ctx, x, y, size, haloR, tint, alpha) {
   ctx.restore();
 }
 
-function drawWaterShimmer(ctx, ribbons, w, h, ops, timeSec, dt) {
+function drawWaterShimmer(ctx, ribbons, w, h, ops, timeSec, dt, maxCount = ribbons.length) {
   const shimmerRgb = resolveWaterShimmerRgb(ops);
+  const count = Math.min(ribbons.length, Math.max(1, maxCount));
 
   ctx.save();
-  for (const rb of ribbons) {
+  for (let i = 0; i < count; i++) {
+    const rb = ribbons[i];
     rb.depth += rb.flowSpeed * dt;
     if (rb.depth > 1) {
       rb.depth -= 1;
@@ -639,10 +641,11 @@ const MINIMAL_WATER_WAVES = [
 /**
  * Mavis Portfolio-inspired flowing silk-water wave ribbons for Minimalist backdrop mode.
  */
-function drawMinimalWaterWaves(ctx, width, height, timeMs, isNight) {
-  const step = 22;
-  for (let i = 0; i < MINIMAL_WATER_WAVES.length; i++) {
-    const wave = MINIMAL_WATER_WAVES[i];
+function drawMinimalWaterWaves(ctx, width, height, timeMs, isNight, isMobile = false) {
+  const step = isMobile ? 32 : 22;
+  const waveCount = isMobile ? 2 : MINIMAL_WATER_WAVES.length;
+  for (let i = 0; i < waveCount; i++) {
+    const wave = MINIMAL_WATER_WAVES[isMobile ? i * 2 : i];
     const baseY = height * wave.baseYRatio;
 
     ctx.save();
@@ -730,7 +733,11 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
 
   const syncSingleVideoPlayback = useCallback((el, slotOpacity, shouldRunBgMotion) => {
     if (!el) return;
-    if (shouldPlayLayer1Video(shouldRunBgMotion, slotOpacity)) {
+    const isReduced =
+      typeof window !== 'undefined' &&
+      Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+    const isHidden = typeof document !== 'undefined' && document.hidden;
+    if (!isReduced && !isHidden && shouldPlayLayer1Video(shouldRunBgMotion, slotOpacity)) {
       const maybePromise = el.play?.();
       if (maybePromise && typeof maybePromise.catch === 'function') {
         maybePromise.catch(() => {});
@@ -832,18 +839,23 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
     const livingCtx = livingCanvas.getContext('2d', { alpha: true });
     if (!meadowCtx || !lightCtx || !livingCtx) return undefined;
 
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const reducedMotionMq =
+      typeof window !== 'undefined' && window.matchMedia
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = Boolean(reducedMotionMq?.matches);
 
     let width = window.innerWidth;
     let height = window.innerHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let isMobile = width < 768;
+    // Cap canvas DPR <= 1.5 across all devices (iOS, Android, Tablet, Windows) for crisp, low-GPU rendering
+    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      isMobile = width < 768;
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       for (const [cvs, ctx] of [
         [meadowCanvas, meadowCtx],
         [lightCanvas, lightCtx],
@@ -907,6 +919,79 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
     let lastFrameMs = performance.now();
     let clearedMeadow = false;
     let clearedLayer2 = false;
+    let isTabHidden = typeof document !== 'undefined' ? document.hidden : false;
+
+    const pauseAllVideos = () => {
+      for (const layer of BACKGROUND_LAYERS) {
+        videoRefs.current[layer.id]?.pause?.();
+      }
+    };
+
+    const resumeActiveVideos = () => {
+      const { isBgMotionOn: curBgOn, layerOpacities: curOps } = stateRef.current;
+      if (!curBgOn) return;
+      for (const layer of BACKGROUND_LAYERS) {
+        const el = videoRefs.current[layer.id];
+        const op = curOps?.[layer.id] ?? 0;
+        if (el && shouldPlayLayer1Video(true, op)) {
+          const p = el.play?.();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
+      }
+    };
+
+    const stopLoop = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    };
+
+    const startLoop = () => {
+      if (rafId || isTabHidden || reducedMotion) return;
+      lastFrameMs = performance.now();
+      rafId = window.requestAnimationFrame(renderFrame);
+    };
+
+    const clearAllCanvases = () => {
+      meadowCtx.clearRect(0, 0, width, height);
+      lightCtx.clearRect(0, 0, width, height);
+      livingCtx.clearRect(0, 0, width, height);
+      clearedMeadow = true;
+      clearedLayer2 = true;
+    };
+
+    const handleVisibilityChange = () => {
+      isTabHidden = document.hidden;
+      document.documentElement.setAttribute('data-tab-hidden', isTabHidden ? 'true' : 'false');
+      if (isTabHidden) {
+        stopLoop();
+        pauseAllVideos();
+      } else if (!reducedMotion) {
+        resumeActiveVideos();
+        startLoop();
+      }
+    };
+
+    const handleReducedMotionChange = (e) => {
+      reducedMotion = Boolean(e?.matches ?? reducedMotionMq?.matches);
+      if (reducedMotion) {
+        stopLoop();
+        pauseAllVideos();
+        clearAllCanvases();
+      } else if (!isTabHidden) {
+        resumeActiveVideos();
+        startLoop();
+      }
+    };
+
+    document.documentElement.setAttribute('data-tab-hidden', isTabHidden ? 'true' : 'false');
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    reducedMotionMq?.addEventListener?.('change', handleReducedMotionChange);
+    if (reducedMotion) {
+      pauseAllVideos();
+      clearAllCanvases();
+    }
 
     const triggerStartle = (b) => {
       b.state = 'startled';
@@ -943,15 +1028,15 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
     };
 
     const renderFrame = (nowMs) => {
-      if (document.hidden) {
-        lastFrameMs = nowMs;
-        rafId = window.requestAnimationFrame(renderFrame);
+      if (isTabHidden || document.hidden || reducedMotion) {
+        rafId = 0;
         return;
       }
 
       const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
       const timeSec = nowMs / 1000;
+      const mobileScale = isMobile ? 0.5 : 1;
 
       const {
         themeMode: curThemeMode,
@@ -986,11 +1071,11 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
       const minimalWavesActive = !reducedMotion && curMinimalWavesOn;
       if (minimalWavesActive) {
         meadowCtx.clearRect(0, 0, width, height);
-        drawMinimalWaterWaves(meadowCtx, width, height, nowMs, curNightTheme);
+        drawMinimalWaterWaves(meadowCtx, width, height, nowMs, curNightTheme, isMobile);
         clearedMeadow = false;
       } else if (meadowActive) {
         meadowCtx.clearRect(0, 0, width, height);
-        drawMeadowLayer1Motion(meadowCtx, meadowEntities, width, height, dominantSlot, timeSec);
+        drawMeadowLayer1Motion(meadowCtx, meadowEntities, width, height, dominantSlot, timeSec, mobileScale);
         clearedMeadow = false;
       } else if (!clearedMeadow) {
         meadowCtx.clearRect(0, 0, width, height);
@@ -1032,9 +1117,18 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
       // ===================================================================
       lightCtx.clearRect(0, 0, width, height);
 
-      // Stream shimmer (scenic mode only — skipped in minimal mode or when meadow draws ripples)
+      // Stream shimmer (scenic mode only — 50% fewer ribbons on mobile)
       if (!curMinimalBg && !meadowActive) {
-        drawWaterShimmer(lightCtx, entities.waterRibbons, width, height, ops, timeSec, dt);
+        drawWaterShimmer(
+          lightCtx,
+          entities.waterRibbons,
+          width,
+          height,
+          ops,
+          timeSec,
+          dt,
+          Math.max(1, Math.round(entities.waterRibbons.length * mobileScale))
+        );
       }
 
       // Daytime: Luminous Sun + Volumetric Light Rays + Sun Pollen (scenic mode only)
@@ -1047,7 +1141,7 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         });
         drawVolumetricSunRays(
           lightCtx,
-          entities.sunRays,
+          isMobile ? entities.sunRays.slice(0, 3) : entities.sunRays,
           width,
           height,
           sunPos.x,
@@ -1058,7 +1152,9 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         );
         drawLuminousSun(lightCtx, sunPos.x, sunPos.y, dayWeight, warmRatio, timeSec);
 
-        for (const m of entities.sunPollen) {
+        const pollenLimit = Math.max(1, Math.round(entities.sunPollen.length * mobileScale));
+        for (let i = 0; i < pollenLimit; i++) {
+          const m = entities.sunPollen[i];
           m.x += (m.vx + Math.sin(timeSec * m.swayFreq + m.swayPhase) * 8) * dt;
           m.y += (m.vy + Math.cos(timeSec * m.swayFreq * 0.75 + m.swayPhase) * 5) * dt;
           if (m.x > width + 24) m.x = -20;
@@ -1082,7 +1178,9 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         }
 
         const starScale = curMinimalBg ? 0.65 : 1.0;
-        for (const st of entities.stars) {
+        const starLimit = Math.max(1, Math.round(entities.stars.length * mobileScale));
+        for (let i = 0; i < starLimit; i++) {
+          const st = entities.stars[i];
           const twinkle = Math.pow(0.5 + 0.5 * Math.sin(timeSec * st.speed + st.phase), 2.2);
           const alpha = (0.14 + 0.86 * twinkle) * nightWeight * starScale;
           if (alpha < 0.06) continue;
@@ -1115,7 +1213,9 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         }
         drawShootingStars(lightCtx, entities.shootingStars, sprites.goldStar, nightWeight);
 
-        for (const f of entities.fireflies) {
+        const fireflyLimit = Math.max(1, Math.round(entities.fireflies.length * mobileScale));
+        for (let i = 0; i < fireflyLimit; i++) {
+          const f = entities.fireflies[i];
           f.x += (f.vx + Math.sin(timeSec * f.driftFreq + f.driftPhase) * 12) * dt;
           f.y += (f.vy + Math.cos(timeSec * f.driftFreq * 0.75 + f.driftPhase) * 7) * dt;
           if (f.meadowBound) {
@@ -1132,13 +1232,14 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
       }
 
       // ===================================================================
-      // LAYER 2B: DAYTIME ONLY — 3D FALLING SAKURA PETALS & 4 SMART BUTTERFLIES
-      // (Nighttime has NO butterflies — strictly Moon, Stars, Shooting Stars & Fireflies!)
+      // LAYER 2B: DAYTIME ONLY — 3D FALLING SAKURA PETALS & SMART BUTTERFLIES
+      // (Mobile < 768px renders 50% count: 8 petals & 2 butterflies for 60fps!)
       // ===================================================================
       livingCtx.clearRect(0, 0, width, height);
 
       if (dayWeight > 0.05) {
-        const petalCount = isZen ? entities.sakuraPetals.length : curMinimalBg ? 12 : 16;
+        const basePetalCount = isZen ? entities.sakuraPetals.length : curMinimalBg ? 12 : 16;
+        const petalCount = Math.max(1, Math.round(basePetalCount * mobileScale));
         for (let i = 0; i < petalCount; i++) {
           const p = entities.sakuraPetals[i];
           p.x += (p.vxBase + Math.sin(timeSec * p.swayFreq + p.swayPhase) * p.swayAmp) * dt;
@@ -1161,7 +1262,9 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
           drawSakuraPetal3D(livingCtx, p, sprite, dayWeight);
         }
 
-        for (const b of entities.butterflies) {
+        const butterflyLimit = Math.max(1, Math.round(entities.butterflies.length * mobileScale));
+        for (let bi = 0; bi < butterflyLimit; bi++) {
+          const b = entities.butterflies[bi];
           const distToMouse = Math.hypot(pointer.x - b.x, pointer.y - b.y);
 
           if (b.state === 'perched') {
@@ -1291,13 +1394,19 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         }
       }
 
-      rafId = window.requestAnimationFrame(renderFrame);
+      if (!isTabHidden && !document.hidden && !reducedMotion) {
+        rafId = window.requestAnimationFrame(renderFrame);
+      } else {
+        rafId = 0;
+      }
     };
 
-    rafId = window.requestAnimationFrame(renderFrame);
+    startLoop();
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      stopLoop();
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      reducedMotionMq?.removeEventListener?.('change', handleReducedMotionChange);
       window.removeEventListener('resize', resize);
       window.removeEventListener('pointermove', handlePointerMove);
       window.removeEventListener('pointerleave', handlePointerLeave);
@@ -1332,6 +1441,7 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
                   draggable={false}
                   style={{
                     opacity,
+                    transform: 'translate3d(0, 0, 0)',
                     transition: 'opacity 1200ms ease-in-out',
                     willChange: 'opacity',
                   }}
@@ -1362,6 +1472,7 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
                 }
                 style={{
                   opacity,
+                  transform: 'translate3d(0, 0, 0)',
                   transition: 'opacity 1200ms ease-in-out',
                   willChange: 'opacity',
                 }}
@@ -1373,6 +1484,7 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         {/* LAYER 1 CANVAS: Scenic Multi-Layer Meadow OR Minimal Flowing Silk-Water Waves */}
         <canvas
           ref={meadowCanvasRef}
+          style={{ transform: 'translate3d(0, 0, 0)' }}
           className={`fixed inset-0 z-[1] block w-full h-full pointer-events-none transition-opacity duration-500 ${
             isBgMotionOn || isMinimalWavesOn ? 'opacity-100' : 'opacity-0'
           }`}
@@ -1381,15 +1493,17 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         {/* LAYER 2A: Sun, Moon, Shooting Stars, 4-Point Stars ✦, Rays, Shimmer, Pollen & Fireflies */}
         <canvas
           ref={lightCanvasRef}
+          style={{ transform: 'translate3d(0, 0, 0)' }}
           className={`fixed inset-0 z-[2] block w-full h-full pointer-events-none mix-blend-screen transition-opacity duration-500 ${
             effectsEnabled ? 'opacity-100' : 'opacity-0'
           }`}
         />
       </div>
 
-      {/* LAYER 2B: 3D Falling Sakura Petals & 7 Smart Perching Butterflies */}
+      {/* LAYER 2B: 3D Falling Sakura Petals & Smart Perching Butterflies */}
       <canvas
         ref={livingCanvasRef}
+        style={{ transform: 'translate3d(0, 0, 0)' }}
         className={`fixed inset-0 z-[45] block w-full h-full pointer-events-none select-none transition-opacity duration-500 ${
           effectsEnabled ? 'opacity-100' : 'opacity-0'
         }`}

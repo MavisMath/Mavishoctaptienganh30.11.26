@@ -13,10 +13,10 @@ import {
 } from './speechHelper.js';
 import {
   isSoundEnabled,
-  playCorrect,
-  playWrong,
+  playTap,
   playSuccess,
-  playPomodoroBell,
+  playError,
+  playCelebration,
 } from './soundEffects.js';
 
 export {
@@ -33,14 +33,14 @@ export {
 
 export function playGameSound(kind = 'correct', muted = false) {
   if (muted || !isSoundEnabled()) return;
-  if (kind === 'correct' || kind === 'match') {
-    playCorrect();
-  } else if (kind === 'wrong') {
-    playWrong();
-  } else if (kind === 'win') {
+  if (kind === 'tap') {
+    playTap();
+  } else if (kind === 'correct' || kind === 'match' || kind === 'pomodoro_bell') {
     playSuccess();
-  } else if (kind === 'pomodoro_bell') {
-    playPomodoroBell();
+  } else if (kind === 'wrong') {
+    playError();
+  } else if (kind === 'win') {
+    playCelebration();
   }
 }
 

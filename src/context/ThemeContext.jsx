@@ -190,12 +190,39 @@ export function ThemeProvider({ children }) {
   );
   const [now, setNow] = useState(() => new Date());
 
-  // Real-time 1-second clock tick powering both the Navbar live clock & Auto time-based Sky/Theme
+  // Minute-aligned clock tick (60x fewer updates than 1s interval; pauses while tab is hidden!)
+  // The navbar HH:MM display has its own isolated <LiveClockText /> component so App.jsx never re-renders every second.
   useEffect(() => {
-    const timer = window.setInterval(() => {
-      setNow(new Date());
-    }, 1000);
-    return () => window.clearInterval(timer);
+    let timeoutId = 0;
+
+    const scheduleNextMinute = () => {
+      if (timeoutId) window.clearTimeout(timeoutId);
+      if (document.hidden) return;
+      const current = new Date();
+      setNow(current);
+      const msUntilNextMinute =
+        (60 - current.getSeconds()) * 1000 - current.getMilliseconds() + 120;
+      timeoutId = window.setTimeout(scheduleNextMinute, Math.max(500, msUntilNextMinute));
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (timeoutId) {
+          window.clearTimeout(timeoutId);
+          timeoutId = 0;
+        }
+      } else {
+        scheduleNextMinute();
+      }
+    };
+
+    scheduleNextMinute();
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      if (timeoutId) window.clearTimeout(timeoutId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   const setThemeMode = useCallback((nextMode) => {

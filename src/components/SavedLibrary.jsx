@@ -114,7 +114,7 @@ export default function SavedLibrary({
             return (
               <div
                 key={doc.id}
-                className={`card-pastel p-5 flex flex-col justify-between transition-all hover:-translate-y-0.5 ${
+                className={`card-pastel cv-list-item p-5 flex flex-col justify-between transition-all hover:-translate-y-0.5 ${
                   isActive ? 'ring-2 ring-[#E07A8B]/50' : ''
                 }`}
               >
@@ -125,6 +125,8 @@ export default function SavedLibrary({
                       <img
                         src={thumb}
                         alt={doc.worksheet?.title}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
                     ) : (

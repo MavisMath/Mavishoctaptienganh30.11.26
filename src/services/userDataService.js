@@ -19,35 +19,21 @@ import {
   normalizeStudyLog,
 } from '../utils/storage.js';
 
-export const ADMIN_EMAIL = 'thamgiaovien2k4@gmail.com';
+import {
+  ADMIN_EMAIL,
+  TRIAL_DURATION_MS,
+  VALID_PLANS,
+  isAdminEmail,
+  resolveUserAccess,
+  normalizePlanId,
+  normalizeTrialState,
+  normalizeUsageState,
+  getTodayYmd,
+  getCurrentYm,
+  getOrCreateDeviceId,
+} from '../utils/planEntitlements.js';
 
-export function isAdminEmail(email) {
-  return String(email || '').trim().toLowerCase() === ADMIN_EMAIL;
-}
-
-/**
- * Computes real-time access control flags from Firebase auth state & Firestore profile.
- * - Admin (`Thamgiaovien2k4@gmail.com`) is never banned and always has full Pro access.
- * - Signed-in users with `isBanned === true` are locked out of the entire app.
- * - Signed-in users with `tier === 'pro'` unlock Pro features (Study Roadmap & Strict Focus).
- * - Guest users and `tier === 'free'` users use core tabs freely while Pro features show upgrade prompt.
- */
-export function resolveUserAccess(authUser, userProfile) {
-  const email = String(authUser?.email || '').trim();
-  const isAdmin = isAdminEmail(email);
-  const isSignedIn = Boolean(authUser?.uid);
-  const isBanned = Boolean(isSignedIn && !isAdmin && userProfile?.isBanned === true);
-  const tier = isAdmin ? 'pro' : isSignedIn && userProfile?.tier === 'pro' ? 'pro' : 'free';
-  const hasProAccess = Boolean(isAdmin || (isSignedIn && tier === 'pro'));
-
-  return {
-    isSignedIn,
-    isAdmin,
-    isBanned,
-    tier,
-    hasProAccess,
-  };
-}
+export { ADMIN_EMAIL, isAdminEmail, resolveUserAccess };
 
 // Firestore paths under users/{uid}/...
 const usersColRef = () => collection(db, 'users');
@@ -63,6 +49,8 @@ const roadmapsColRef = (uid) => collection(db, 'users', uid, 'roadmaps');
 const roadmapDocRef = (uid, roadmapId) => doc(db, 'users', uid, 'roadmaps', roadmapId);
 const dayExerciseDocRef = (uid, roadmapId, sessionIndex) =>
   doc(db, 'users', uid, 'roadmaps', roadmapId, 'dayExercises', `day_${sessionIndex}`);
+const worksheetCacheDocRef = (uid, contentHash) =>
+  doc(db, 'users', uid, 'worksheetCache', contentHash);
 
 function safeTimestampMs(iso) {
   const t = Date.parse(iso || '');
@@ -425,11 +413,19 @@ export async function saveUserProfileGroup(uid, profile, stats, options = {}) {
       updatedAt: nowIso,
     };
 
-    // Only write Admin-governed flags on initial login sync so client profile edits never clobber Admin toggles
+    // Only write governed account flags on initial account creation (or Admin),
+    // ensuring strict Firestore Security Rules never reject routine profile updates!
     if (options.includeAccountFlags) {
-      payload.role = isAdminEmail(email) ? 'admin' : profile?.role || 'user';
-      payload.tier = profile?.tier === 'pro' || isAdminEmail(email) ? 'pro' : 'free';
-      payload.isBanned = isAdminEmail(email) ? false : Boolean(profile?.isBanned);
+      const adminUser = isAdminEmail(email);
+      const resolvedPlan = normalizePlanId(profile?.plan, profile?.tier, adminUser);
+      payload.role = adminUser ? 'admin' : 'user';
+      payload.plan = adminUser ? 'premium' : resolvedPlan;
+      payload.tier = adminUser || resolvedPlan === 'pro' || resolvedPlan === 'premium' ? 'pro' : 'free';
+      payload.isBanned = adminUser ? false : Boolean(profile?.isBanned);
+      payload.trial = normalizeTrialState(profile?.trial);
+      payload.usage = normalizeUsageState(profile?.usage);
+    } else if (options.includeUsageOnly && profile?.usage) {
+      payload.usage = normalizeUsageState(profile.usage);
     }
 
     await Promise.all([
@@ -444,8 +440,127 @@ export async function saveUserProfileGroup(uid, profile, stats, options = {}) {
 }
 
 /**
- * Subscribes to real-time Admin control flags (`role`, `tier`, `isBanned`) on `users/{uid}`
- * so tier upgrades and account bans take effect immediately without requiring a reload.
+ * Activates the one-time 24-hour Free Pro Trial for a signed-in Free account.
+ * Strictly guarded by Firestore Security Rules (`prevPlan == 'free' && prevTrialUsed == false`).
+ */
+export async function activateUserTrial24h(uid, currentProfile = null) {
+  if (!uid) {
+    throw new Error('Vui lòng đăng nhập tài khoản trước khi kích hoạt Dùng thử 24h.');
+  }
+  const existingTrial = normalizeTrialState(currentProfile?.trial);
+  if (existingTrial.used) {
+    throw new Error('Tài khoản này đã sử dụng lượt Dùng thử Pro 24h trước đó.');
+  }
+
+  const nowMs = Date.now();
+  const startedAt = new Date(nowMs).toISOString();
+  const expiresAt = new Date(nowMs + TRIAL_DURATION_MS).toISOString();
+  const nextTrial = {
+    used: true,
+    startedAt,
+    expiresAt,
+    booksUsed: 0,
+  };
+
+  const patch = {
+    plan: 'trial',
+    trial: nextTrial,
+    updatedAt: startedAt,
+  };
+
+  if (isFirebaseReady && db) {
+    await Promise.all([
+      setDoc(userRootDocRef(uid), patch, { merge: true }),
+      setDoc(profileDocRef(uid), patch, { merge: true }),
+    ]);
+  }
+
+  return patch;
+}
+
+/**
+ * Monotonically records 1 AI usage turn for the current day (`YYYY-MM-DD`) in Firestore.
+ * Compatible with strict Firestore Security Rules (`dailyAiCount` increments +1 or rolls over on new date).
+ */
+export async function recordUserAiUsage(uid, currentUsage = null) {
+  const now = new Date();
+  const today = getTodayYmd(now);
+  const ym = getCurrentYm(now);
+  const base = normalizeUsageState(currentUsage, now);
+  const deviceId = getOrCreateDeviceId();
+  const activeDevices = Array.from(new Set([...(base.activeDevices || []), deviceId])).slice(-6);
+
+  const nextUsage = {
+    dailyAiCount: (base.lastDailyReset === today ? base.dailyAiCount : 0) + 1,
+    lastDailyReset: today,
+    monthlyBooksCount: base.lastMonthlyReset === ym ? base.monthlyBooksCount : 0,
+    lastMonthlyReset: ym,
+    activeDevices,
+  };
+
+  if (isFirebaseReady && db && uid) {
+    const patch = { usage: nextUsage, lastActive: now.toISOString(), updatedAt: now.toISOString() };
+    await Promise.all([
+      setDoc(userRootDocRef(uid), patch, { merge: true }),
+      setDoc(profileDocRef(uid), patch, { merge: true }),
+    ]).catch((err) => {
+      console.warn('[userDataService] Lỗi cập nhật usage AI lên Firestore:', err);
+    });
+  }
+
+  return nextUsage;
+}
+
+/**
+ * Monotonically records 1 newly created Study Roadmap book (increments `usage.monthlyBooksCount`
+ * and `trial.booksUsed` when in Trial 24h mode).
+ */
+export async function recordUserRoadmapBookCreated(
+  uid,
+  { currentUsage = null, currentTrial = null, isTrialMode = false } = {}
+) {
+  const now = new Date();
+  const today = getTodayYmd(now);
+  const ym = getCurrentYm(now);
+  const baseUsage = normalizeUsageState(currentUsage, now);
+  const baseTrial = normalizeTrialState(currentTrial);
+  const deviceId = getOrCreateDeviceId();
+  const activeDevices = Array.from(new Set([...(baseUsage.activeDevices || []), deviceId])).slice(-6);
+
+  const nextUsage = {
+    dailyAiCount: baseUsage.lastDailyReset === today ? baseUsage.dailyAiCount : 0,
+    lastDailyReset: today,
+    monthlyBooksCount: (baseUsage.lastMonthlyReset === ym ? baseUsage.monthlyBooksCount : 0) + 1,
+    lastMonthlyReset: ym,
+    activeDevices,
+  };
+
+  const nextTrial = isTrialMode
+    ? { ...baseTrial, booksUsed: (baseTrial.booksUsed || 0) + 1 }
+    : baseTrial;
+
+  const patch = {
+    usage: nextUsage,
+    ...(isTrialMode ? { trial: nextTrial } : {}),
+    lastActive: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+
+  if (isFirebaseReady && db && uid) {
+    await Promise.all([
+      setDoc(userRootDocRef(uid), patch, { merge: true }),
+      setDoc(profileDocRef(uid), patch, { merge: true }),
+    ]).catch((err) => {
+      console.warn('[userDataService] Lỗi cập nhật số sách lộ trình lên Firestore:', err);
+    });
+  }
+
+  return { usage: nextUsage, trial: nextTrial };
+}
+
+/**
+ * Subscribes to real-time plan, trial, usage & Admin control flags on `users/{uid}`
+ * so plan upgrades, Trial activation, usage telemetry & bans take effect immediately.
  */
 export function subscribeUserAccountControl(uid, callback) {
   if (!isFirebaseReady || !db || !uid || typeof callback !== 'function') {
@@ -458,10 +573,14 @@ export function subscribeUserAccountControl(uid, callback) {
       const data = snap.data() || {};
       const email = String(data.email || auth?.currentUser?.email || '').trim();
       const adminAccount = isAdminEmail(email);
+      const resolvedPlan = normalizePlanId(data.plan, data.tier, adminAccount);
       callback({
         role: adminAccount ? 'admin' : data.role || 'user',
-        tier: adminAccount || data.tier === 'pro' ? 'pro' : 'free',
+        plan: resolvedPlan,
+        tier: adminAccount || resolvedPlan === 'pro' || resolvedPlan === 'premium' ? 'pro' : 'free',
         isBanned: adminAccount ? false : Boolean(data.isBanned),
+        trial: normalizeTrialState(data.trial),
+        usage: normalizeUsageState(data.usage),
       });
     },
     () => {
@@ -525,6 +644,7 @@ export async function fetchAllUsersForAdmin() {
       const data = d.data() || {};
       const email = String(data.email || '').trim();
       const adminRow = isAdminEmail(email);
+      const resolvedPlan = normalizePlanId(data.plan, data.tier, adminRow);
       users.push({
         uid: data.uid || d.id,
         email,
@@ -540,7 +660,10 @@ export async function fetchAllUsersForAdmin() {
         xp: Number(data.stats?.xp) || 0,
         streak: Number(data.stats?.streak) || 1,
         role: adminRow ? 'admin' : data.role || 'user',
-        tier: data.tier === 'pro' || adminRow ? 'pro' : 'free',
+        plan: resolvedPlan,
+        tier: resolvedPlan === 'pro' || resolvedPlan === 'premium' || adminRow ? 'pro' : 'free',
+        trial: normalizeTrialState(data.trial),
+        usage: normalizeUsageState(data.usage),
         isBanned: adminRow ? false : Boolean(data.isBanned),
       });
     });
@@ -563,7 +686,7 @@ export async function fetchAllUsersForAdmin() {
 }
 
 /**
- * Admin-only: Updates a user's `tier` ('free' | 'pro') or `isBanned` (boolean) on Firestore immediately.
+ * Admin-only: Updates a user's `plan` ('free' | 'trial' | 'pro' | 'premium') or `isBanned` (boolean) on Firestore immediately.
  */
 export async function adminUpdateUserControl(targetUid, patch = {}) {
   if (!isFirebaseReady || !db || !targetUid) {
@@ -573,9 +696,22 @@ export async function adminUpdateUserControl(targetUid, patch = {}) {
     throw new Error('Chỉ Quản trị viên mới được phép thay đổi quyền người dùng.');
   }
 
-  const safePatch = { updatedAt: new Date().toISOString() };
-  if (patch.tier === 'free' || patch.tier === 'pro') {
+  const nowIso = new Date().toISOString();
+  const safePatch = { updatedAt: nowIso };
+  if (patch.plan && VALID_PLANS.includes(patch.plan)) {
+    safePatch.plan = patch.plan;
+    safePatch.tier = patch.plan === 'pro' || patch.plan === 'premium' ? 'pro' : 'free';
+    if (patch.plan === 'trial') {
+      safePatch.trial = {
+        used: true,
+        startedAt: nowIso,
+        expiresAt: new Date(Date.now() + TRIAL_DURATION_MS).toISOString(),
+        booksUsed: 0,
+      };
+    }
+  } else if (patch.tier === 'free' || patch.tier === 'pro') {
     safePatch.tier = patch.tier;
+    safePatch.plan = patch.tier;
   }
   if (typeof patch.isBanned === 'boolean') {
     safePatch.isBanned = patch.isBanned;
@@ -586,6 +722,38 @@ export async function adminUpdateUserControl(targetUid, patch = {}) {
     setDoc(profileDocRef(targetUid), safePatch, { merge: true }),
   ]);
   return true;
+}
+
+/**
+ * Cloud Worksheet Content-Hash Cache (`users/{uid}/worksheetCache/{hash}` — 0 AI tokens on re-open!)
+ */
+export async function loadCachedWorksheetFromCloud(uid, contentHash) {
+  if (!isFirebaseReady || !db || !uid || !contentHash) return null;
+  try {
+    const snap = await getDoc(worksheetCacheDocRef(uid, contentHash));
+    if (!snap.exists()) return null;
+    return snap.data()?.worksheet || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCachedWorksheetToCloud(uid, contentHash, worksheet) {
+  if (!isFirebaseReady || !db || !uid || !contentHash || !worksheet) return false;
+  try {
+    await setDoc(
+      worksheetCacheDocRef(uid, contentHash),
+      {
+        contentHash,
+        worksheet,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export async function saveUserFlashcardsGroup(uid, cards = [], decks = []) {
@@ -908,8 +1076,18 @@ export async function syncUserDataOnLogin(authUser, guestData = null) {
     const userEmail = authUser.email || remoteRootRaw?.email || remoteProfileRaw?.email || '';
     const adminAccount = isAdminEmail(userEmail);
     const resolvedRole = adminAccount ? 'admin' : remoteRootRaw?.role || remoteProfileRaw?.role || 'user';
+    const rawPlan = remoteRootRaw?.plan ?? remoteProfileRaw?.plan;
     const rawTier = remoteRootRaw?.tier ?? remoteProfileRaw?.tier;
-    const resolvedTier = adminAccount || rawTier === 'pro' ? 'pro' : 'free';
+    const resolvedPlan = normalizePlanId(rawPlan, rawTier, adminAccount);
+    const resolvedTier =
+      adminAccount || resolvedPlan === 'pro' || resolvedPlan === 'premium' ? 'pro' : 'free';
+    const resolvedTrial = normalizeTrialState(remoteRootRaw?.trial ?? remoteProfileRaw?.trial);
+    const baseUsage = normalizeUsageState(remoteRootRaw?.usage ?? remoteProfileRaw?.usage);
+    const deviceId = getOrCreateDeviceId();
+    const resolvedUsage = {
+      ...baseUsage,
+      activeDevices: Array.from(new Set([...(baseUsage.activeDevices || []), deviceId])).slice(-6),
+    };
     const resolvedBanned = adminAccount
       ? false
       : Boolean(remoteRootRaw?.isBanned ?? remoteProfileRaw?.isBanned ?? false);
@@ -934,7 +1112,10 @@ export async function syncUserDataOnLogin(authUser, guestData = null) {
           ? Number(remoteProfileRaw.dailyVocabGoal)
           : Number(guestData?.dailyVocabGoal) || 10,
       role: resolvedRole,
+      plan: resolvedPlan,
       tier: resolvedTier,
+      trial: resolvedTrial,
+      usage: resolvedUsage,
       isBanned: resolvedBanned,
       totalExercises,
       lastActive: nowIso,
@@ -973,9 +1154,14 @@ export async function syncUserDataOnLogin(authUser, guestData = null) {
         (guestData.roadmaps?.length || 0)
       : 0;
 
-    // 3. Always update users/{uid} access telemetry (email, displayName, photoURL, lastActive, totalExercises, role, tier, isBanned)
+    // 3. On brand-new accounts (or Admin), initialize governed account flags;
+    //    on existing regular accounts, only write safe profile + valid device usage update (strict Firestore Rules safe!)
+    const isBrandNewUser = !rootSnap.exists();
     const writes = [
-      saveUserProfileGroup(uid, mergedProfile, mergedStats, { includeAccountFlags: true }),
+      saveUserProfileGroup(uid, mergedProfile, mergedStats, {
+        includeAccountFlags: isBrandNewUser || adminAccount,
+        includeUsageOnly: !isBrandNewUser && !adminAccount,
+      }),
     ];
     if (!remoteRootRaw?.createdAt) {
       writes.push(

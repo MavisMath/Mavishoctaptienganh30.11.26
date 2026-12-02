@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
-  Map,
+  Map as MapIcon,
   UploadCloud,
   FileText,
   Calendar,
@@ -28,11 +28,19 @@ import {
   Star,
   FolderOpen,
   Cloud,
+  Lock,
+  Crown,
+  Gem,
 } from 'lucide-react';
+import {
+  PLAN_CATALOG,
+  checkAiQuota,
+  checkRoadmapCreateQuota,
+} from '../utils/planEntitlements';
 import MavisMascot from './MavisMascot';
 import InteractiveExercise from './InteractiveExercise';
 import Tooltip, { InfoTooltip } from './Tooltip';
-import { playSuccess } from '../utils/soundEffects';
+import { playSuccess, playCelebration } from '../utils/soundEffects';
 import {
   loadPdfDocument,
   renderPdfPageToImage,
@@ -318,30 +326,37 @@ export default function StudyRoadmap({
   apiKey,
   model,
   isAiReady,
+  userAccess = null,
   flashcards = [],
   flashcardDecks = [],
   mistakes = [],
   onMarkMistakeMastered,
   onExerciseGraded,
   onRoadmapCompletedToday,
+  onRoadmapBookCreated,
+  onAiUsageConsumed,
   onSaveFlashcard,
   onSaveVocabBatch,
   onOpenApiKeyModal,
+  onOpenPricing,
   onActiveRoadmapDocChange,
   onNotify,
 }) {
-  // Load & auto-heal schedules from localStorage immediately
-  const [roadmaps, setRoadmaps] = useState(() =>
-    getRoadmapSchedules()
-      .map(ensureValidRoadmapSchedule)
-      .filter(Boolean)
-  );
+  // Load & auto-heal schedules from localStorage safely (never crashes if storage is malformed)
+  const readSafeRoadmaps = () => {
+    try {
+      const raw = getRoadmapSchedules();
+      return (Array.isArray(raw) ? raw : []).map(ensureValidRoadmapSchedule).filter(Boolean);
+    } catch {
+      return [];
+    }
+  };
+
+  const [roadmaps, setRoadmaps] = useState(readSafeRoadmaps);
 
   // 3 Sub-tabs: 'active' | 'create' | 'completed'
   const [subTab, setSubTab] = useState(() => {
-    const initial = getRoadmapSchedules()
-      .map(ensureValidRoadmapSchedule)
-      .filter(Boolean);
+    const initial = readSafeRoadmaps();
     const hasInProgress = initial.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
     if (hasInProgress) return 'active';
     if (initial.length > 0) return 'completed';
@@ -399,7 +414,25 @@ export default function StudyRoadmap({
   const relinkFolderInputRef = useRef(null);
   const bookAudioFileRef = useRef(null);
   const dayAudioFileRef = useRef(null);
+  const inFlightDayGenRef = useRef(new Map()); // Dedupes Day 1 lazy pre-gen & click
   const todayStr = getTodayDateString();
+  const createQuota = checkRoadmapCreateQuota(userAccess);
+  const isTrialActive = Boolean(userAccess?.isTrialActive);
+  const isSoftLocked = Boolean(userAccess?.isRoadmapSoftLocked);
+
+  const getCreateBlockedMessage = (check) => {
+    if (!check || check.allowed) return '';
+    switch (check.reason) {
+      case 'TRIAL_EXPIRED':
+        return 'Gói Dùng thử 24h đã hết hạn. Bạn vẫn xem được lộ trình & bài tập đã tạo; hãy nâng cấp Pro hoặc Premium để tạo lộ trình sách mới!';
+      case 'TRIAL_BOOK_LIMIT':
+        return 'Gói Dùng thử 24h cho phép tạo 1 lộ trình sách mẫu. Nâng cấp Pro (12 cuốn/tháng) hoặc Premium (Không giới hạn) để tạo thêm!';
+      case 'PRO_MONTHLY_BOOK_LIMIT':
+        return `Bạn đã dùng hết ${check.limit || 12} lộ trình sách trong tháng này của gói Pro. Nâng cấp Premium để tạo không giới hạn!`;
+      default:
+        return 'Nâng cấp gói Pro hoặc Premium để tạo lộ trình học theo sách PDF!';
+    }
+  };
 
   // Ensure non-standard directory attributes are always attached cleanly across Chromium/WebKit/Firefox
   useEffect(() => {
@@ -418,9 +451,7 @@ export default function StudyRoadmap({
   // Reload roadmaps cleanly whenever Auth account switches / Firestore sync finishes / User signs out
   useEffect(() => {
     if (syncVersion === 0) return;
-    const syncedList = getRoadmapSchedules()
-      .map(ensureValidRoadmapSchedule)
-      .filter(Boolean);
+    const syncedList = readSafeRoadmaps();
     setRoadmaps(syncedList);
     setViewingTimelineId(null);
     setActiveSessionContext(null);
@@ -770,6 +801,14 @@ export default function StudyRoadmap({
   const handleAnalyzeBookForPreview = async (e) => {
     e.preventDefault();
 
+    const quotaCheck = checkRoadmapCreateQuota(userAccess);
+    if (!quotaCheck.allowed) {
+      const msg = getCreateBlockedMessage(quotaCheck);
+      onNotify?.(msg, 'info');
+      onOpenPricing?.(quotaCheck.reason === 'PRO_MONTHLY_BOOK_LIMIT' ? 'premium' : 'pro', msg);
+      return;
+    }
+
     if (!selectedFile || !pdfMeta) {
       onNotify?.('Bạn hãy tải lên file sách PDF trước khi phân tích sách nhé!', 'info');
       return;
@@ -791,20 +830,44 @@ export default function StudyRoadmap({
       return;
     }
 
-    const studyDates = generateStudyDates({
+    const rawStudyDates = generateStudyDates({
       startDate,
       totalDays: parsedDays,
       studyWeekdays,
     });
-    if (studyDates.length === 0) {
+    if (rawStudyDates.length === 0) {
       onNotify?.('Không có buổi học nào rơi vào các thứ đã chọn trong khoảng ngày này!', 'info');
       return;
     }
 
+    // Trial 24h limits: max 20 pages / 25,000 chars / 3 sample study days
+    const trialSampleMode = Boolean(quotaCheck.isTrialSample || isTrialActive);
+    const effectiveTotalPages = trialSampleMode
+      ? Math.min(pdfMeta.numPages, PLAN_CATALOG.trial.maxTrialPages)
+      : pdfMeta.numPages;
+    const studyDates = trialSampleMode
+      ? rawStudyDates.slice(0, PLAN_CATALOG.trial.maxTrialDays)
+      : rawStudyDates;
+
     try {
-      setCreatingStep('Bước 1/2: Đang đọc Mục lục (10 trang đầu) & tiêu đề các trang sách...');
+      setCreatingStep(
+        trialSampleMode
+          ? `Bước 1/2 (Dùng thử 24h): Đang đọc Mục lục tối đa ${effectiveTotalPages} trang đầu...`
+          : 'Bước 1/2: Đang đọc Mục lục (5–10 trang đầu) & tiêu đề các trang sách...'
+      );
       const pdfDoc = pdfMeta.pdfDoc || (await loadPdfDocument(selectedFile)).pdfDoc;
       const tocInfo = await extractPdfTocAndHeaders(pdfDoc);
+
+      const safeTocText = trialSampleMode
+        ? String(tocInfo.tocText || '').slice(0, PLAN_CATALOG.trial.maxTrialChars)
+        : tocInfo.tocText;
+      const remainingChars = Math.max(
+        0,
+        PLAN_CATALOG.trial.maxTrialChars - String(safeTocText || '').length
+      );
+      const safePageHeadersText = trialSampleMode
+        ? String(tocInfo.pageHeadersText || '').slice(0, remainingChars)
+        : tocInfo.pageHeadersText;
 
       setCreatingStep(
         folderAudioFiles.length > 0
@@ -820,9 +883,9 @@ export default function StudyRoadmap({
           apiKey,
           model,
           bookTitle: bookTitle.trim(),
-          totalPages: pdfMeta.numPages,
-          tocText: tocInfo.tocText,
-          pageHeadersText: tocInfo.pageHeadersText,
+          totalPages: effectiveTotalPages,
+          tocText: safeTocText,
+          pageHeadersText: safePageHeadersText,
           tocImages: tocInfo.tocImages,
           audioFileNames: folderAudioFiles.map((a) => a.fileName),
           targetSessions: studyDates.length,
@@ -838,7 +901,7 @@ export default function StudyRoadmap({
         );
       }
 
-      const sessions = distributeUnitsAcrossDates(aiUnits, studyDates, pdfMeta.numPages);
+      const sessions = distributeUnitsAcrossDates(aiUnits, studyDates, effectiveTotalPages);
       const matchedListeningDays = sessions.filter(
         (s) => Array.isArray(s.matched_audio_files) && s.matched_audio_files.length > 0
       ).length;
@@ -847,18 +910,22 @@ export default function StudyRoadmap({
         title: bookTitle.trim(),
         subject: detectedSubject,
         startDate,
-        totalDays: parsedDays,
+        totalDays: trialSampleMode ? Math.min(parsedDays, PLAN_CATALOG.trial.maxTrialDays) : parsedDays,
         studyWeekdays: [...studyWeekdays],
         usedAiSplit,
+        isTrialSample: trialSampleMode,
+        effectivePages: effectiveTotalPages,
         folderAudioCount: folderAudioFiles.length,
         matchedListeningDays,
         sessions,
       });
 
       onNotify?.(
-        folderAudioFiles.length > 0
-          ? `Đã phân tích xong ${sessions.length} ngày học & AI tự ghép file MP3 vào ${matchedListeningDays} buổi Listening! Xem trước rồi bấm Xác nhận nhé 🎧✨`
-          : `Đã phân tích xong ${sessions.length} ngày học! Hãy xem trước lịch chia và bấm "Xác nhận & Bắt đầu học" nhé ✨`,
+        trialSampleMode
+          ? `Gói Dùng thử 24h: Đã lập lộ trình mẫu ${sessions.length} ngày đầu (trong phạm vi ${effectiveTotalPages} trang đầu)! Xem trước rồi bấm Xác nhận nhé ✨`
+          : folderAudioFiles.length > 0
+            ? `Đã phân tích xong ${sessions.length} ngày học & AI tự ghép file MP3 vào ${matchedListeningDays} buổi Listening! Xem trước rồi bấm Xác nhận nhé 🎧✨`
+            : `Đã phân tích xong ${sessions.length} ngày học! Hãy xem trước lịch chia và bấm "Xác nhận & Bắt đầu học" nhé ✨`,
         'success'
       );
     } catch (err) {
@@ -957,16 +1024,25 @@ export default function StudyRoadmap({
       setBookAudioFile(null);
       setBookAudioUrl('');
 
+      // Record roadmap book creation usage (Trial 1 book / Pro 12 books/month)
+      onRoadmapBookCreated?.({ isTrialMode: Boolean(draftPreview.isTrialSample || isTrialActive) });
+
       // Automatically switch to active tab & open the Timeline immediately!
       setSubTab('active');
       handleOpenTimelineForRoadmap(scheduleRecord);
 
       onNotify?.(
         folderAudioLibrary.length > 0
-          ? `Đã lưu lộ trình "${scheduleRecord.title}" cùng ${folderAudioLibrary.length} file MP3 vào IndexedDB! 🚀🎧`
-          : `Đã lưu lộ trình "${scheduleRecord.title}" và mở ngay Timeline học tập! 🚀`,
+          ? `Đã lưu lộ trình "${scheduleRecord.title}" cùng ${folderAudioLibrary.length} file MP3! Đang dựng sẵn bài Ngày 1 (các ngày sau tạo khi bấm học) 🚀🎧`
+          : `Đã lưu lộ trình "${scheduleRecord.title}"! Đang dựng sẵn bài tập Ngày 1 trong nền (Ngày 2+ tạo khi mở) 🚀`,
         'success'
       );
+
+      // Lazy Generation Strategy: Pre-generate ONLY Day 1 right after creation; Days 2+ remain strictly on-demand!
+      const dayOneSession = scheduleRecord.sessions?.[0];
+      if (dayOneSession && isAiReady && checkAiQuota(userAccess).allowed) {
+        generateAndCacheRoadmapDay(scheduleRecord, dayOneSession, { silent: true }).catch(() => {});
+      }
     } catch (err) {
       onNotify?.(err.message || 'Không thể lưu lộ trình lúc này.', 'error');
     } finally {
@@ -1202,7 +1278,11 @@ export default function StudyRoadmap({
     );
 
     if (markedCompletedNow) {
-      playSuccess();
+      if (justFinishedRoadmapTitle) {
+        playCelebration();
+      } else {
+        playSuccess();
+      }
       onRoadmapCompletedToday?.();
     }
 
@@ -1344,53 +1424,24 @@ export default function StudyRoadmap({
     );
   };
 
-  // Lazy-load Day Exercise -> Check Cache -> Cut PDF pages from IndexedDB -> Call /api/gemini -> Cache
-  const handleOpenDayExercise = async (roadmap, session) => {
-    if (loadingSessionIndex !== null) return;
+  // Shared deduplicated Lazy Day Generator (used both for Day 1 pre-gen and on-demand Day N opening)
+  const generateAndCacheRoadmapDay = async (roadmap, session, { silent = false } = {}) => {
+    const dedupeKey = `${roadmap.id}_day_${session.sessionIndex}`;
+    if (inFlightDayGenRef.current.has(dedupeKey)) {
+      return inFlightDayGenRef.current.get(dedupeKey);
+    }
 
-    setLoadingSessionIndex(session.sessionIndex);
-    setLoadingSessionMessage(`Đang kiểm tra bài tập đã lưu cho Ngày ${session.sessionIndex}...`);
+    const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
 
-    try {
-      const rawCachedDoc = await getRoadmapDayExerciseFromDB(roadmap.id, session.sessionIndex);
-      let cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
-
-      // Cross-device sync: if local IndexedDB doesn't have this day's JSON yet, check Firestore!
-      if (!cachedDoc && authUserId) {
-        setLoadingSessionMessage(`Đang kiểm tra bài tập Ngày ${session.sessionIndex} đã đồng bộ trên Firestore...`);
-        const cloudDoc = await loadRoadmapDayExerciseFromCloud(
-          authUserId,
-          roadmap.id,
-          session.sessionIndex
+    const run = (async () => {
+      if (!silent) {
+        setLoadingSessionMessage(
+          `Đang lấy sách từ IndexedDB và cắt Trang ${session.startPage}–${session.endPage}...`
         );
-        if (cloudDoc) {
-          cachedDoc = cloudDoc;
-          saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, cloudDoc).catch(() => {});
-        }
       }
-
-      const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
-      if (cachedDoc) {
-        // Sync matched multi-track audio onto cached day if needed (never force audio on Reading days with [])
-        const syncedDoc =
-          effectiveAudio && !cachedDoc.audioAttachment
-            ? { ...cachedDoc, audioAttachment: effectiveAudio }
-            : cachedDoc;
-        setActiveSessionContext({
-          roadmapId: roadmap.id,
-          sessionIndex: session.sessionIndex,
-          documentRecord: syncedDoc,
-        });
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        return;
-      }
-
-      setLoadingSessionMessage(
-        `Đang lấy sách từ IndexedDB và cắt Trang ${session.startPage}–${session.endPage}...`
-      );
       const dbRecord = await getRoadmapByIdFromDB(roadmap.id);
       if (!dbRecord?.pdfBlob) {
-        setRelinkingRoadmapId(roadmap.id);
+        if (!silent) setRelinkingRoadmapId(roadmap.id);
         throw new Error(
           'File PDF gốc chưa có trên thiết bị này. Hãy bấm nút "📂 Chọn lại file PDF/MP3 gốc" ở phía trên để gắn lại sách rồi mở bài học nhé!'
         );
@@ -1405,16 +1456,24 @@ export default function StudyRoadmap({
         extractFullPdfRagContext(pdfDoc, dayPages),
       ]);
 
-      setLoadingSessionMessage(
-        `Trợ lý Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
-      );
+      const safeDayText = isTrialActive
+        ? String(extracted.extractedText || '').slice(0, PLAN_CATALOG.trial.maxTrialChars)
+        : extracted.extractedText;
+
+      if (!silent) {
+        setLoadingSessionMessage(
+          `Trợ lý Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
+        );
+      }
       const worksheet = await parseDocumentToWorksheet({
         apiKey,
         model,
         images: extracted.images,
-        textContent: `Đơn vị bài học: "${session.unitTitle}" thuộc sách "${roadmap.title}" (Trang ${extracted.startPage}–${extracted.endPage}).\n\n${extracted.extractedText}`,
+        textContent: `Đơn vị bài học: "${session.unitTitle}" thuộc sách "${roadmap.title}" (Trang ${extracted.startPage}–${extracted.endPage}).\n\n${safeDayText}`,
         ragContext,
       });
+
+      onAiUsageConsumed?.();
 
       const enrichedWorksheet = {
         ...worksheet,
@@ -1437,7 +1496,7 @@ export default function StudyRoadmap({
           type: 'pdf',
           fileName: `${roadmap.fileName} (Trang ${extracted.startPage}–${extracted.endPage})`,
           images: extracted.images,
-          text: extracted.extractedText,
+          text: safeDayText,
         },
         worksheet: enrichedWorksheet,
         userAnswers: {},
@@ -1467,6 +1526,86 @@ export default function StudyRoadmap({
         })
       );
 
+      return { docRecord, extracted };
+    })();
+
+    inFlightDayGenRef.current.set(dedupeKey, run);
+    try {
+      return await run;
+    } finally {
+      inFlightDayGenRef.current.delete(dedupeKey);
+    }
+  };
+
+  // Lazy-load Day Exercise -> Check Cache (0 tokens, allowed even in Soft-Lock!) -> Check Soft-Lock/Quota -> Generate -> Cache
+  const handleOpenDayExercise = async (roadmap, session) => {
+    if (loadingSessionIndex !== null) return;
+
+    setLoadingSessionIndex(session.sessionIndex);
+    setLoadingSessionMessage(`Đang kiểm tra bài tập đã lưu cho Ngày ${session.sessionIndex}...`);
+
+    try {
+      const rawCachedDoc = await getRoadmapDayExerciseFromDB(roadmap.id, session.sessionIndex);
+      let cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
+
+      // Cross-device sync: if local IndexedDB doesn't have this day's JSON yet, check Firestore!
+      if (!cachedDoc && authUserId) {
+        setLoadingSessionMessage(`Đang kiểm tra bài tập Ngày ${session.sessionIndex} đã đồng bộ trên Firestore...`);
+        const cloudDoc = await loadRoadmapDayExerciseFromCloud(
+          authUserId,
+          roadmap.id,
+          session.sessionIndex
+        );
+        if (cloudDoc) {
+          cachedDoc = cloudDoc;
+          saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, cloudDoc).catch(() => {});
+        }
+      }
+
+      const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
+      // CACHE HIT: Always opens instantly with 0 AI tokens & 0 quota deducted (even when Trial Soft-Locked!)
+      if (cachedDoc) {
+        const syncedDoc =
+          effectiveAudio && !cachedDoc.audioAttachment
+            ? { ...cachedDoc, audioAttachment: effectiveAudio }
+            : cachedDoc;
+        setActiveSessionContext({
+          roadmapId: roadmap.id,
+          sessionIndex: session.sessionIndex,
+          documentRecord: syncedDoc,
+        });
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+
+      // CACHE MISS: Enforce Soft-Lock, Trial 3-day cap, and Daily AI Quota before invoking AI
+      if (isSoftLocked) {
+        const msg =
+          'Gói Dùng thử 24h đã hết hạn. Bạn vẫn xem lại được các ngày học đã tạo; hãy nâng cấp Pro hoặc Premium để mở khóa ngày học tiếp theo!';
+        onNotify?.(msg, 'info');
+        onOpenPricing?.('pro', msg);
+        return;
+      }
+
+      if (isTrialActive && session.sessionIndex > PLAN_CATALOG.trial.maxTrialDays) {
+        const msg = `Gói Dùng thử 24h cho phép tạo trước ${PLAN_CATALOG.trial.maxTrialDays} ngày học mẫu. Nâng cấp Pro hoặc Premium để mở khóa toàn bộ các ngày tiếp theo!`;
+        onNotify?.(msg, 'info');
+        onOpenPricing?.('pro', msg);
+        return;
+      }
+
+      const aiQuota = checkAiQuota(userAccess);
+      if (!aiQuota.allowed) {
+        const msg = `Bạn đã dùng hết ${aiQuota.limit} lượt AI hôm nay. Nâng cấp gói cao hơn để tiếp tục dựng bài tập nhé!`;
+        onNotify?.(msg, 'info');
+        onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro', msg);
+        return;
+      }
+
+      const { docRecord, extracted } = await generateAndCacheRoadmapDay(roadmap, session, {
+        silent: false,
+      });
+
       setActiveSessionContext({
         roadmapId: roadmap.id,
         sessionIndex: session.sessionIndex,
@@ -1474,7 +1613,7 @@ export default function StudyRoadmap({
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
       onNotify?.(
-        `Đã dựng xong bài tập Ngày ${session.sessionIndex} (Trang ${extracted.startPage}–${extracted.endPage}) và lưu cache! ✨`,
+        `Đã dựng xong bài tập Ngày ${session.sessionIndex} (Trang ${extracted.startPage}–${extracted.endPage}) và lưu cache (lần sau mở lại 0 token)! ✨`,
         'success'
       );
     } catch (err) {
@@ -1692,6 +1831,7 @@ export default function StudyRoadmap({
           apiKey={apiKey}
           isAiReady={isAiReady}
           model={model}
+          userAccess={userAccess}
           flashcards={flashcards}
           flashcardDecks={flashcardDecks}
           isStudentMode={false}
@@ -1714,6 +1854,7 @@ export default function StudyRoadmap({
           onSaveVocabBatch={onSaveVocabBatch}
           onBackToUpload={() => setActiveMistakeReview(null)}
           onOpenApiKeyModal={onOpenApiKeyModal}
+          onOpenPricing={onOpenPricing}
           onNotify={onNotify}
         />
       </div>
@@ -1766,6 +1907,7 @@ export default function StudyRoadmap({
           apiKey={apiKey}
           isAiReady={isAiReady}
           model={model}
+          userAccess={userAccess}
           flashcards={flashcards}
           flashcardDecks={flashcardDecks}
           isStudentMode={false}
@@ -1775,6 +1917,7 @@ export default function StudyRoadmap({
           onSaveVocabBatch={onSaveVocabBatch}
           onBackToUpload={() => setActiveSessionContext(null)}
           onOpenApiKeyModal={onOpenApiKeyModal}
+          onOpenPricing={onOpenPricing}
           onNotify={onNotify}
         />
       </div>
@@ -1840,6 +1983,8 @@ export default function StudyRoadmap({
                 <img
                   src={viewingRoadmap.coverThumb}
                   alt={viewingRoadmap.title}
+                  loading="lazy"
+                  decoding="async"
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -1923,6 +2068,26 @@ export default function StudyRoadmap({
             </div>
           </div>
           {renderRelinkAssetsBanner(viewingRoadmap)}
+
+          {isSoftLocked && (
+            <div className="mt-3.5 rounded-2xl border border-rose-300 bg-rose-50/90 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2 text-xs text-rose-900">
+                <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                <span className="font-semibold leading-relaxed">
+                  <strong>Dùng thử 24h đã kết thúc:</strong> Bạn vẫn có thể xem lại lộ trình &amp; mở các bài tập đã lưu cache (0 token). Nâng cấp Pro hoặc Premium để mở khóa các ngày học tiếp theo.
+                </span>
+              </div>
+              {onOpenPricing && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPricing('pro')}
+                  className="btn-pink px-3.5 py-2 text-xs shrink-0"
+                >
+                  <Crown className="w-3.5 h-3.5" /> Nâng cấp Pro / Premium
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Vertical Real-Time Timeline */}
@@ -1933,6 +2098,10 @@ export default function StudyRoadmap({
             const isToday = session.date === todayStr;
             const isOverdue = session.date < todayStr && !session.completed;
             const isDone = Boolean(session.completed);
+            const isSessionLocked =
+              !session.cached &&
+              (isSoftLocked ||
+                (isTrialActive && session.sessionIndex > PLAN_CATALOG.trial.maxTrialDays));
 
             let dotColor = 'bg-[#FFF8E3] border-[#DEC9B3]';
             let cardStyle = 'bg-white/95 border-[#EFE2D2]';
@@ -1955,7 +2124,7 @@ export default function StudyRoadmap({
                 ref={(el) => {
                   if (el) sessionNodeRefs.current[session.sessionIndex] = el;
                 }}
-                className="relative"
+                className="relative cv-list-item"
               >
                 <span
                   className={`absolute -left-[22px] sm:-left-[26px] top-6 w-4 h-4 rounded-full border-2 transition-all ${dotColor}`}
@@ -2046,15 +2215,30 @@ export default function StudyRoadmap({
                         onClick={() => handleOpenDayExercise(viewingRoadmap, session)}
                         disabled={loadingSessionIndex !== null}
                         className={`px-4 py-2.5 text-xs sm:text-sm flex-1 sm:flex-initial ${
-                          isToday ? 'btn-pink' : session.cached ? 'btn-sage' : 'btn-butter'
+                          isSessionLocked
+                            ? 'btn-cream border-rose-300 text-rose-700'
+                            : isToday
+                              ? 'btn-pink'
+                              : session.cached
+                                ? 'btn-sage'
+                                : 'btn-butter'
                         }`}
                       >
-                        <Play className="w-4 h-4" />
-                        {session.cached
-                          ? isDone
-                            ? 'Ôn lại ngay ⚡'
-                            : 'Tiếp tục học ⚡'
-                          : 'Mở bài học ngay'}
+                        {isSessionLocked ? (
+                          <>
+                            <Lock className="w-4 h-4" />
+                            Mở khóa ngày tiếp theo
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-4 h-4" />
+                            {session.cached
+                              ? isDone
+                                ? 'Ôn lại ngay ⚡'
+                                : 'Tiếp tục học ⚡'
+                              : 'Mở bài học ngay'}
+                          </>
+                        )}
                       </button>
 
                       <div className="flex items-center gap-1.5">
@@ -2186,7 +2370,7 @@ export default function StudyRoadmap({
     return (
       <div
         key={rm.id}
-        className={`card-pastel p-5 sm:p-6 transition-all hover:-translate-y-0.5 ${
+        className={`card-pastel cv-list-item p-5 sm:p-6 transition-all hover:-translate-y-0.5 ${
           isCompletedList ? 'bg-[#EEFAF5]/45 border-[#A8E6CF]' : ''
         }`}
       >
@@ -2194,7 +2378,13 @@ export default function StudyRoadmap({
           {/* Book Cover */}
           <div className="w-20 h-28 rounded-2xl border-2 border-[#EFE2D2] bg-[#FFF8E3] overflow-hidden shrink-0 flex items-center justify-center mx-auto md:mx-0">
             {rm.coverThumb ? (
-              <img src={rm.coverThumb} alt={rm.title} className="w-full h-full object-cover" />
+              <img
+                src={rm.coverThumb}
+                alt={rm.title}
+                loading="lazy"
+                decoding="async"
+                className="w-full h-full object-cover"
+              />
             ) : (
               <FileText className="w-8 h-8 text-[#C4A693]" />
             )}
@@ -2458,20 +2648,100 @@ export default function StudyRoadmap({
     <div className="w-[calc(100%-24px)] sm:w-full max-w-5xl mx-auto sm:px-4 pb-8 md:pb-24 pt-3 sm:pt-4">
       {/* Compact Frosted Glass Header + 3 Sub-tabs */}
       <div className="page-header-glass p-4 sm:p-5 mb-5">
-        <div className="flex items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="w-9 h-9 rounded-xl glass-inset flex items-center justify-center shrink-0 text-[#265C46]">
-              <Map className="w-4.5 h-4.5" strokeWidth={1.75} />
+              <MapIcon className="w-4.5 h-4.5" strokeWidth={1.75} />
             </span>
             <h1 className="page-header-title font-display font-semibold text-lg sm:text-2xl truncate">
               Học theo lộ trình
             </h1>
             <InfoTooltip
-              content={`AI đọc Mục lục sách PDF & chia bài học từng ngày · Đã lưu ${formatFileSize(totalStoredBytes)} trong IndexedDB`}
+              content={`AI đọc Mục lục sách PDF (5–10 trang đầu), dựng sẵn Ngày 1 và tạo lười các ngày sau · Đã lưu ${formatFileSize(totalStoredBytes)} trong IndexedDB`}
               position="bottom"
             />
           </div>
+
+          {/* Active Plan / Trial Countdown / Quota Pill */}
+          {userAccess && (
+            <button
+              type="button"
+              onClick={() => onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold border transition-transform hover:scale-[1.02] shrink-0 ${
+                userAccess?.isPremium
+                  ? 'bg-violet-100 text-violet-800 border-violet-300'
+                  : userAccess?.isPro
+                    ? 'bg-[#FFF3CC] text-[#8F6500] border-[#F2D57E]'
+                    : userAccess?.isTrialActive
+                      ? 'bg-sky-100 text-sky-800 border-sky-300'
+                      : 'bg-rose-100 text-rose-800 border-rose-300'
+              }`}
+            >
+              {userAccess?.isPremium ? (
+                <>
+                  <Gem className="w-3.5 h-3.5" />
+                  <span>PREMIUM · Không giới hạn</span>
+                </>
+              ) : userAccess?.isPro ? (
+                <>
+                  <Crown className="w-3.5 h-3.5" />
+                  <span>
+                    PRO · {userAccess?.monthlyBooksCount ?? 0}/{userAccess?.monthlyBooksLimit ?? 12} cuốn/tháng
+                  </span>
+                </>
+              ) : userAccess?.isTrialActive ? (
+                <>
+                  <Clock className="w-3.5 h-3.5" />
+                  <span>{userAccess?.trialBadgeText || 'Trial 24h'}</span>
+                </>
+              ) : (
+                <>
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Dùng thử đã hết · Nâng cấp</span>
+                </>
+              )}
+            </button>
+          )}
         </div>
+
+        {/* Soft-Lock or Active Trial Notice */}
+        {isSoftLocked && (
+          <div className="mt-3.5 rounded-2xl border border-rose-300/80 bg-rose-50/90 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2 text-xs text-rose-900">
+              <Lock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <span className="font-semibold leading-relaxed">
+                Gói Dùng thử 24h đã kết thúc. Bạn vẫn xem lại được toàn bộ lộ trình &amp; bài tập đã tạo; hãy nâng cấp Pro/Premium để tạo lộ trình mới hoặc mở khóa ngày tiếp theo.
+              </span>
+            </div>
+            {onOpenPricing && (
+              <button
+                type="button"
+                onClick={() => onOpenPricing('pro')}
+                className="btn-pink px-3.5 py-1.5 text-xs shrink-0"
+              >
+                <Crown className="w-3.5 h-3.5" /> Nâng cấp Pro / Premium
+              </button>
+            )}
+          </div>
+        )}
+
+        {isTrialActive && !isSoftLocked && (
+          <div className="mt-3.5 rounded-2xl border border-sky-200 bg-sky-50/85 px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-900">
+            <span className="font-semibold">
+              ✨ <strong>{userAccess?.trialBadgeText || 'Trial 24h'}</strong> · Tạo tối đa{' '}
+              <strong>1 lộ trình sách mẫu</strong> (≤ {PLAN_CATALOG?.trial?.maxTrialPages ?? 20} trang / 25.000 ký tự, dựng trước {PLAN_CATALOG?.trial?.maxTrialDays ?? 3} ngày học mẫu). Đã dùng: {userAccess?.trial?.booksUsed || 0}/1 sách.
+            </span>
+            {onOpenPricing && (
+              <button
+                type="button"
+                onClick={() => onOpenPricing('pro')}
+                className="text-sky-700 font-extrabold hover:underline shrink-0"
+              >
+                Nâng cấp Pro →
+              </button>
+            )}
+          </div>
+        )}
 
         {/* 3 Compact Sub-tabs (Borderless Soft Tint, 44px touch height) */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 mt-4">
@@ -2480,16 +2750,19 @@ export default function StudyRoadmap({
               id: 'active',
               label: `Đang học (${activeRoadmaps.length})`,
               icon: BookOpen,
+              locked: false,
             },
             {
               id: 'create',
               label: 'Tạo lộ trình mới',
-              icon: PlusCircle,
+              icon: createQuota.allowed ? PlusCircle : Lock,
+              locked: !createQuota.allowed,
             },
             {
               id: 'completed',
               label: `Đã xong (${completedRoadmaps.length})`,
               icon: Trophy,
+              locked: false,
             },
           ].map((tab) => {
             const Icon = tab.icon;
@@ -2498,7 +2771,18 @@ export default function StudyRoadmap({
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setSubTab(tab.id)}
+                onClick={() => {
+                  if (tab.id === 'create' && tab.locked) {
+                    const msg = getCreateBlockedMessage(createQuota);
+                    onNotify?.(msg, 'info');
+                    onOpenPricing?.(
+                      createQuota.reason === 'PRO_MONTHLY_BOOK_LIMIT' ? 'premium' : 'pro',
+                      msg
+                    );
+                    return;
+                  }
+                  setSubTab(tab.id);
+                }}
                 className={`min-h-[44px] px-4 py-2.5 rounded-2xl text-xs sm:text-sm font-bold transition-all flex items-center justify-center gap-2 ${
                   isSelected
                     ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
@@ -2507,7 +2791,7 @@ export default function StudyRoadmap({
               >
                 <Icon
                   className={`w-4 h-4 shrink-0 ${
-                    isSelected ? 'text-[#FFE28A]' : 'text-[#D97A87]'
+                    isSelected ? 'text-[#FFE28A]' : tab.locked ? 'text-rose-500' : 'text-[#D97A87]'
                   }`}
                   strokeWidth={1.75}
                 />
@@ -2674,6 +2958,8 @@ export default function StudyRoadmap({
                             <img
                               src={pdfMeta.coverThumb}
                               alt={pdfMeta.fileName}
+                              loading="lazy"
+                              decoding="async"
                               className="w-full h-full object-cover"
                             />
                           ) : (

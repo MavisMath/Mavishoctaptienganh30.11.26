@@ -71,20 +71,20 @@ function defineConfig() {
         },
         keyframes: {
           floatSlow: {
-            '0%, 100%': { transform: 'translateY(0px)' },
-            '50%': { transform: 'translateY(-6px)' },
+            '0%, 100%': { transform: 'translate3d(0, 0, 0)' },
+            '50%': { transform: 'translate3d(0, -6px, 0)' },
           },
           wiggle: {
-            '0%, 100%': { transform: 'rotate(-3deg)' },
-            '50%': { transform: 'rotate(3deg)' },
+            '0%, 100%': { transform: 'translate3d(0, 0, 0) rotate(-3deg)' },
+            '50%': { transform: 'translate3d(0, 0, 0) rotate(3deg)' },
           },
           popIn: {
-            '0%': { opacity: '0', transform: 'scale(0.92) translateY(6px)' },
-            '100%': { opacity: '1', transform: 'scale(1) translateY(0)' },
+            '0%': { opacity: '0', transform: 'translate3d(0, 6px, 0) scale(0.94)' },
+            '100%': { opacity: '1', transform: 'translate3d(0, 0, 0) scale(1)' },
           },
           shimmer: {
-            '0%': { backgroundPosition: '-200% 0' },
-            '100%': { backgroundPosition: '200% 0' },
+            '0%': { transform: 'translate3d(-100%, 0, 0)' },
+            '100%': { transform: 'translate3d(100%, 0, 0)' },
           },
         },
         animation: {

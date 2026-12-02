@@ -1,6 +1,44 @@
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const API_ENDPOINT = '/api/gemini';
 
+// Runtime user context for automatic Model Routing & Anti-Abuse Rate Limit (10 req/min/uid)
+let aiRuntimeContext = { uid: '', plan: 'free' };
+const clientRequestTimestamps = [];
+
+export function setAiRuntimeContext({ uid = '', plan = 'free' } = {}) {
+  aiRuntimeContext = {
+    uid: String(uid || '').trim(),
+    plan: String(plan || 'free').trim().toLowerCase(),
+  };
+}
+
+export function getRoutedModelForTask(taskType = 'standard', plan = aiRuntimeContext.plan, fallbackModel = DEFAULT_MODEL) {
+  const p = String(plan || 'free').toLowerCase();
+  const t = String(taskType || 'standard').toLowerCase();
+  if (t === 'light') return 'gemini-3.5-flash-lite';
+  if (t === 'deep' || (t === 'ocr' && p === 'premium')) {
+    if (p === 'premium') return 'gemini-3.1-pro-preview';
+    if (p === 'pro') return 'gemini-3-flash-preview';
+    return 'gemini-3.5-flash-lite';
+  }
+  if (p === 'premium') return 'gemini-3-flash-preview';
+  return fallbackModel || DEFAULT_MODEL;
+}
+
+function checkClientAntiAbuseLimit() {
+  const now = Date.now();
+  while (clientRequestTimestamps.length > 0 && now - clientRequestTimestamps[0] >= 60000) {
+    clientRequestTimestamps.shift();
+  }
+  if (clientRequestTimestamps.length >= 10) {
+    const retrySec = Math.max(1, Math.ceil((60000 - (now - clientRequestTimestamps[0])) / 1000));
+    throw new Error(
+      `Bạn đang gửi yêu cầu AI hơi nhanh (tối đa 10 lượt/phút). Vui lòng đợi ${retrySec} giây rồi thử lại nhé!`
+    );
+  }
+  clientRequestTimestamps.push(now);
+}
+
 const SCHEMA_TYPE = {
   OBJECT: 'OBJECT',
   ARRAY: 'ARRAY',
@@ -64,10 +102,26 @@ export async function checkServerApiStatus() {
   }
 }
 
-async function callGeminiProxy({ apiKey = '', model = DEFAULT_MODEL, contents, generationConfig }) {
+async function callGeminiProxy({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  taskType = 'standard',
+  contents,
+  generationConfig,
+}) {
+  // Silent client-side Anti-Abuse Rate Limit (10 requests / minute)
+  checkClientAntiAbuseLimit();
+
+  const routedModel = getRoutedModelForTask(taskType, aiRuntimeContext.plan, model);
+
   const headers = {
     'Content-Type': 'application/json',
+    'x-user-plan': aiRuntimeContext.plan || 'free',
   };
+
+  if (aiRuntimeContext.uid) {
+    headers['x-user-uid'] = aiRuntimeContext.uid;
+  }
 
   // Optional personal fallback key: only sent if user explicitly entered one in Settings
   const cleanedUserKey = (apiKey || '').trim();
@@ -81,7 +135,9 @@ async function callGeminiProxy({ apiKey = '', model = DEFAULT_MODEL, contents, g
       method: 'POST',
       headers,
       body: JSON.stringify({
-        model: model || DEFAULT_MODEL,
+        model: routedModel,
+        taskType,
+        userPlan: aiRuntimeContext.plan || 'free',
         contents,
         generationConfig,
       }),
@@ -105,7 +161,7 @@ async function callGeminiProxy({ apiKey = '', model = DEFAULT_MODEL, contents, g
   return {
     text: data?.text || '',
     keySource: data?.keySource || 'server',
-    model: data?.model || model,
+    model: data?.model || routedModel,
   };
 }
 
@@ -602,6 +658,7 @@ NHIỆM VỤ:
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: images && images.length > 0 ? 'ocr' : 'standard',
     contents: [{ role: 'user', parts }],
     generationConfig: {
       systemInstruction: systemPrompt,
@@ -750,6 +807,7 @@ ${JSON.stringify(compactWorksheet)}`,
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'deep',
     contents: [{ role: 'user', parts }],
     generationConfig: {
       responseMimeType: 'application/json',
@@ -853,6 +911,7 @@ Hãy chấm điểm sắc thái ý nghĩa và ngữ pháp trên thang 0–10:
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'deep',
     contents: prompt,
     generationConfig: {
       responseMimeType: 'application/json',
@@ -947,6 +1006,7 @@ Hãy trả về JSON đầy đủ cho Thẻ ghi nhớ (Flashcard) hỗ trợ 3 n
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'light',
     contents: prompt,
     generationConfig: {
       responseMimeType: 'application/json',
@@ -1073,6 +1133,7 @@ Hãy trả về đúng JSON theo schema, ngôn ngữ giải thích hoàn toàn b
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'light',
     contents: prompt,
     generationConfig: {
       responseMimeType: 'application/json',
@@ -1171,6 +1232,7 @@ Trả về đủ đúng ${cleanTerms.length} mục theo thứ tự tương ứng
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'light',
     contents: prompt,
     generationConfig: {
       responseMimeType: 'application/json',
@@ -1220,6 +1282,7 @@ ${JSON.stringify(summaryItems.slice(0, 15))}`;
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'standard',
     contents: prompt,
     generationConfig: {
       systemInstruction:
@@ -1289,6 +1352,7 @@ ${contextBlock}`;
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'standard',
     contents,
     generationConfig: {
       systemInstruction,
@@ -1409,6 +1473,7 @@ NHIỆM VỤ:
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'light',
     contents: [{ role: 'user', parts }],
     generationConfig: {
       responseMimeType: 'application/json',
@@ -1604,6 +1669,7 @@ NHIỆM VỤ:
   const response = await callGeminiProxy({
     apiKey,
     model,
+    taskType: 'light',
     contents: prompt,
     generationConfig: {
       responseMimeType: 'application/json',
@@ -1676,6 +1742,7 @@ export async function testGeminiConnection(apiKey = '', model = DEFAULT_MODEL) {
     const response = await callGeminiProxy({
       apiKey,
       model,
+      taskType: 'light',
       contents: 'Trả lời đúng 1 câu tiếng Việt ngắn gọn: "Trợ lý Mavis AI đã sẵn sàng đồng hành cùng bạn!"',
     });
     const sourceLabel =

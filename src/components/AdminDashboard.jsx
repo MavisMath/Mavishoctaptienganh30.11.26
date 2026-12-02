@@ -18,7 +18,7 @@ import {
   Clock,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
-import { UserAvatar } from './UserProfileModal';
+import { UserAvatar } from './UserAvatar';
 import { useLanguage } from '../context/LanguageContext';
 import {
   ADMIN_EMAIL,
@@ -32,18 +32,50 @@ import { copyTextToClipboard } from '../utils/shareLink';
 const ADMIN_FIRESTORE_RULES_SNIPPET = `rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isSignedIn() { return request.auth != null; }
     function isAdmin() {
-      return request.auth != null && request.auth.token.email.lower() == '${ADMIN_EMAIL}';
+      return isSignedIn() && request.auth.token.email.lower() == '${ADMIN_EMAIL}';
     }
+    function isOwner(uid) { return isSignedIn() && request.auth.uid == uid; }
+
+    function isValidUserPlanChange(oldData, newData) {
+      let oldPlan = oldData.get('plan', oldData.get('tier', 'free'));
+      let newPlan = newData.get('plan', oldPlan);
+      let oldTrial = oldData.get('trial', {'used': false, 'startedAt': null, 'expiresAt': null, 'booksUsed': 0});
+      let newTrial = newData.get('trial', oldTrial);
+      let unchanged = (newPlan == oldPlan)
+        && (newData.get('tier', oldData.get('tier', 'free')) == oldData.get('tier', 'free'))
+        && (newTrial.get('used', false) == oldTrial.get('used', false))
+        && (newTrial.get('expiresAt', null) == oldTrial.get('expiresAt', null));
+      let validTrialStart = (oldPlan == 'free') && (newPlan == 'trial')
+        && (oldTrial.get('used', false) == false) && (newTrial.get('used', false) == true)
+        && (newTrial.get('expiresAt', null) is string);
+      return unchanged || validTrialStart;
+    }
+
     match /users/{userId} {
-      allow read, write: if isAdmin() || (request.auth != null && request.auth.uid == userId);
-    }
-    match /users/{userId}/{document=**} {
-      allow read, write: if isAdmin() || (request.auth != null && request.auth.uid == userId);
+      allow read: if isAdmin() || isOwner(userId);
+      allow create: if isAdmin() || (isOwner(userId)
+        && request.resource.data.get('plan', 'free') == 'free'
+        && request.resource.data.get('role', 'user') == 'user'
+        && request.resource.data.get('isBanned', false) == false);
+      allow update: if isAdmin() || (isOwner(userId)
+        && request.resource.data.get('role', resource.data.get('role', 'user')) == resource.data.get('role', 'user')
+        && request.resource.data.get('isBanned', resource.data.get('isBanned', false)) == resource.data.get('isBanned', false)
+        && isValidUserPlanChange(resource.data, request.resource.data));
+      allow delete: if isAdmin();
+
+      match /profile/main {
+        allow read: if isAdmin() || isOwner(userId);
+        allow create: if isAdmin() || (isOwner(userId) && request.resource.data.get('plan', 'free') == 'free');
+        allow update: if isAdmin() || (isOwner(userId) && isValidUserPlanChange(resource.data, request.resource.data));
+      }
+      match /worksheetCache/{hashId} { allow read, write: if isAdmin() || isOwner(userId); }
+      match /{document=**} { allow read, write: if isAdmin() || isOwner(userId); }
     }
     match /focusStatus/{userId} {
       allow read: if true;
-      allow write: if isAdmin() || (request.auth != null && request.auth.uid == userId);
+      allow write: if isAdmin() || isOwner(userId);
     }
   }
 }`;
@@ -109,16 +141,21 @@ export default function AdminDashboard({ currentUser, onNotify }) {
   const stats = useMemo(() => {
     const total = users.length;
     const activeToday = users.filter((u) => isDateTodayLocal(u.lastActive, todayStr)).length;
-    const proCount = users.filter((u) => u.tier === 'pro').length;
+    const paidCount = users.filter((u) => u.plan === 'pro' || u.plan === 'premium' || u.tier === 'pro').length;
+    const trialCount = users.filter((u) => u.plan === 'trial').length;
+    const premiumCount = users.filter((u) => u.plan === 'premium').length;
     const bannedCount = users.filter((u) => Boolean(u.isBanned)).length;
-    return { total, activeToday, proCount, bannedCount };
+    return { total, activeToday, proCount: paidCount, trialCount, premiumCount, bannedCount };
   }, [users, todayStr]);
 
   const filteredUsers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return users.filter((u) => {
+      const planId = u.plan || (u.tier === 'pro' ? 'pro' : 'free');
       if (filterMode === 'today' && !isDateTodayLocal(u.lastActive, todayStr)) return false;
-      if (filterMode === 'pro' && u.tier !== 'pro') return false;
+      if (filterMode === 'trial' && planId !== 'trial') return false;
+      if (filterMode === 'pro' && planId !== 'pro') return false;
+      if (filterMode === 'premium' && planId !== 'premium') return false;
       if (filterMode === 'banned' && !u.isBanned) return false;
       if (!q) return true;
       return (
@@ -129,19 +166,27 @@ export default function AdminDashboard({ currentUser, onNotify }) {
     });
   }, [users, searchQuery, filterMode, todayStr]);
 
-  const handleToggleTier = async (targetUser, nextTier) => {
-    if (targetUser.tier === nextTier) return;
+  const handleChangePlan = async (targetUser, nextPlan) => {
+    const currentPlan = targetUser.plan || (targetUser.tier === 'pro' ? 'pro' : 'free');
+    if (currentPlan === nextPlan) return;
     const key = `${targetUser.uid}_tier`;
     setBusyUidKey(key);
     try {
-      await adminUpdateUserControl(targetUser.uid, { tier: nextTier });
+      await adminUpdateUserControl(targetUser.uid, { plan: nextPlan });
+      const nextTier = nextPlan === 'free' ? 'free' : 'pro';
       setUsers((prev) =>
-        prev.map((u) => (u.uid === targetUser.uid ? { ...u, tier: nextTier } : u))
+        prev.map((u) =>
+          u.uid === targetUser.uid ? { ...u, plan: nextPlan, tier: nextTier } : u
+        )
       );
+      const labelMap = {
+        free: 'Free',
+        trial: 'Trial 24h',
+        pro: 'Pro',
+        premium: 'Premium',
+      };
       onNotify?.(
-        nextTier === 'pro'
-          ? `⭐ Đã nâng cấp "${targetUser.displayName}" lên gói Nâng cao Pro!`
-          : `Đã chuyển "${targetUser.displayName}" về gói Thường.`,
+        `✨ Đã chuyển "${targetUser.displayName}" sang gói ${labelMap[nextPlan] || nextPlan}!`,
         'success'
       );
     } catch (err) {
@@ -339,7 +384,9 @@ export default function AdminDashboard({ currentUser, onNotify }) {
           {[
             { id: 'all', label: `Tất cả (${stats.total})` },
             { id: 'today', label: `Hôm nay (${stats.activeToday})` },
-            { id: 'pro', label: `Pro (${stats.proCount})` },
+            { id: 'trial', label: `Trial (${stats.trialCount})` },
+            { id: 'pro', label: `Pro (${stats.proCount - stats.premiumCount})` },
+            { id: 'premium', label: `Premium (${stats.premiumCount})` },
             { id: 'banned', label: `Bị khóa (${stats.bannedCount})` },
           ].map((f) => (
             <button
@@ -383,8 +430,8 @@ export default function AdminDashboard({ currentUser, onNotify }) {
                 <tr>
                   <th className="py-3.5 px-4">Người dùng</th>
                   <th className="py-3.5 px-4 whitespace-nowrap">Online gần nhất</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap text-center">Số bài đã làm</th>
-                  <th className="py-3.5 px-4 whitespace-nowrap">Gói học (Thường / Pro)</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap text-center">Hoạt động &amp; AI</th>
+                  <th className="py-3.5 px-4 whitespace-nowrap">Gói học (4 cấp)</th>
                   <th className="py-3.5 px-4 whitespace-nowrap">Trạng thái tài khoản</th>
                 </tr>
               </thead>
@@ -392,7 +439,9 @@ export default function AdminDashboard({ currentUser, onNotify }) {
                 {filteredUsers.map((u) => {
                   const isRowAdmin = isAdminEmail(u.email);
                   const activeToday = isDateTodayLocal(u.lastActive, todayStr);
-                  const isPro = u.tier === 'pro';
+                  const currentPlan = isRowAdmin
+                    ? 'premium'
+                    : u.plan || (u.tier === 'pro' ? 'pro' : 'free');
                   const isBanned = Boolean(u.isBanned);
                   const tierBusy = busyUidKey === `${u.uid}_tier`;
                   const banBusy = busyUidKey === `${u.uid}_ban`;
@@ -450,49 +499,46 @@ export default function AdminDashboard({ currentUser, onNotify }) {
                         </div>
                       </td>
 
-                      {/* Total Exercises */}
+                      {/* Total Exercises + AI Usage */}
                       <td className="py-3.5 px-4 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#FFF8E3] border border-[#EFE0B9] font-black text-[#5C4033]">
                           <BookOpenCheck className="w-3.5 h-3.5 text-[#D97A87]" />
                           <span>{u.totalExercises} bài</span>
                         </div>
                         <div className="text-[10px] font-bold text-[#9B7B6B] mt-0.5">
-                          ⭐ {u.xp} XP · 🔥 {u.streak} ngày
+                          ⭐ {u.xp} XP · AI: {u.usage?.dailyAiCount || 0}/ngày · Sách: {u.usage?.monthlyBooksCount || 0}/tháng
                         </div>
                       </td>
 
-                      {/* Control 1: Tier Switch (Thường / Nâng cao Pro) */}
+                      {/* Control 1: 4-Tier Plan Switch (Free / Trial / Pro / Premium) */}
                       <td className="py-3.5 px-4 whitespace-nowrap">
                         <div className="inline-flex p-1 rounded-xl bg-[#FFF8E3] border border-[#EFE0B9] gap-1">
-                          <button
-                            type="button"
-                            disabled={tierBusy || isRowAdmin}
-                            onClick={() => handleToggleTier(u, 'free')}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-all disabled:opacity-60 ${
-                              !isPro
-                                ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
-                                : 'text-[#7D5D4E] hover:bg-white'
-                            }`}
-                          >
-                            Thường
-                          </button>
-                          <button
-                            type="button"
-                            disabled={tierBusy}
-                            onClick={() => handleToggleTier(u, 'pro')}
-                            className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold transition-all inline-flex items-center gap-1 disabled:opacity-60 ${
-                              isPro
-                                ? 'bg-[#FFE28A] text-[#5C4033] border border-[#D9A526] shadow-sm'
-                                : 'text-[#7D5D4E] hover:bg-white'
-                            }`}
-                          >
-                            {tierBusy ? (
-                              <Loader2 className="w-3 h-3 animate-spin" />
-                            ) : (
-                              <Sparkles className="w-3 h-3 text-[#B8820D]" />
-                            )}
-                            Nâng cao Pro
-                          </button>
+                          {[
+                            { id: 'free', label: 'Free', activeCls: 'bg-[#5C4033] text-[#FFFDF5]' },
+                            { id: 'trial', label: 'Trial', activeCls: 'bg-sky-500 text-white' },
+                            { id: 'pro', label: 'Pro', activeCls: 'bg-[#FFE28A] text-[#5C4033] border border-[#D9A526]' },
+                            { id: 'premium', label: 'Premium', activeCls: 'bg-violet-600 text-white' },
+                          ].map((opt) => {
+                            const active = currentPlan === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                disabled={tierBusy || (isRowAdmin && opt.id !== 'premium')}
+                                onClick={() => handleChangePlan(u, opt.id)}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition-all inline-flex items-center gap-1 disabled:opacity-55 ${
+                                  active
+                                    ? `${opt.activeCls} shadow-sm`
+                                    : 'text-[#7D5D4E] hover:bg-white'
+                                }`}
+                              >
+                                {tierBusy && active ? (
+                                  <Loader2 className="w-3 h-3 animate-spin" />
+                                ) : null}
+                                {opt.label}
+                              </button>
+                            );
+                          })}
                         </div>
                       </td>
 

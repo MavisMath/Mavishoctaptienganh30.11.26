@@ -10,6 +10,7 @@
     scroll-behavior: smooth;
     overflow-x: hidden;
     overflow-x: clip;
+    overscroll-behavior: none;
     max-width: 100%;
     -webkit-tap-highlight-color: transparent;
   }
@@ -17,11 +18,33 @@
   body,
   #root {
     background-color: #FBF9F5;
-    min-height: 100vh;
     min-height: 100dvh;
     overflow-x: hidden;
     overflow-x: clip;
+    overscroll-behavior: none;
     max-width: 100%;
+  }
+
+  /* Instant cross-device tap response (iOS/Android/Tablet/Windows):
+     removes 300ms double-tap delay & adds silky active:scale-95 transition-transform */
+  button,
+  a,
+  [role='button'],
+  [role='tab'],
+  [role='menuitem'],
+  [role='menuitemradio'],
+  [role='option'] {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+    transition-property: transform, opacity, color, background-color, border-color, box-shadow;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+  }
+
+  button:not(:disabled):active,
+  [role='button']:not([aria-disabled='true']):active,
+  a:active {
+    transform: scale3d(0.95, 0.95, 1);
   }
 }
 
@@ -41,6 +64,12 @@
   .no-scrollbar {
     -ms-overflow-style: none;
     scrollbar-width: none;
+  }
+
+  /* Skip off-screen layout/paint for long lists (Saved Library, Mistake Notebook, Vocabulary, Roadmaps) */
+  .cv-list-item {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 156px;
   }
 }
 
@@ -124,15 +153,15 @@
   }
 
   .glass-pill-btn {
-    @apply bg-white/80 hover:bg-white backdrop-blur-xl text-slate-800 border border-white/60 shadow-sm transition-all;
+    @apply bg-white/85 hover:bg-white text-slate-800 border border-white/60 shadow-sm transition-all active:scale-95;
   }
 
   .glass-pill-btn-active {
-    @apply bg-slate-900 text-white border border-slate-900 shadow-sm transition-all;
+    @apply bg-slate-900 text-white border border-slate-900 shadow-sm transition-all active:scale-95;
   }
 
   .glass-pill-badge {
-    @apply bg-white/80 backdrop-blur-xl text-slate-700 border border-white/60 shadow-sm;
+    @apply bg-white/85 text-slate-700 border border-white/60 shadow-sm;
   }
 
   .page-title-shadow {
@@ -141,7 +170,7 @@
 
   /* Refined Hairline Tactile Buttons (no chunky cartoon borders) */
   .btn-tactile {
-    @apply inline-flex items-center justify-center gap-2 font-bold rounded-2xl border transition-all duration-150 select-none active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100;
+    @apply inline-flex items-center justify-center gap-2 font-bold rounded-2xl border transition-all duration-150 select-none active:scale-95 disabled:opacity-45 disabled:cursor-not-allowed disabled:active:scale-100;
   }
 
   .btn-pink {
@@ -175,7 +204,7 @@
   }
 
   .btn-primary-cta:hover:not(:disabled) {
-    transform: translateY(-1px);
+    transform: translate3d(0, -1px, 0);
     box-shadow:
       0 14px 30px -6px rgba(185, 84, 106, 0.48),
       0 4px 10px rgba(15, 23, 42, 0.18),
@@ -183,7 +212,7 @@
   }
 
   .btn-primary-cta:active:not(:disabled) {
-    transform: translateY(0) scale(0.985);
+    transform: translate3d(0, 0, 0) scale(0.95);
     box-shadow: 0 4px 12px -4px rgba(185, 84, 106, 0.35);
   }
 }
@@ -588,6 +617,40 @@ html[data-theme='night'] .info-tip-btn:hover {
   animation: spinSlow 5.5s linear infinite;
 }
 
+/* Anime Pink Butterfly Assistant gentle hover wing-flap (GPU transform only; freezes when effects OFF) */
+@keyframes butterflyFlapLeft {
+  0%, 100% { transform: scale3d(1, 1, 1) rotate(0deg); }
+  50% { transform: scale3d(0.56, 1, 1) rotate(-5deg); }
+}
+
+@keyframes butterflyFlapRight {
+  0%, 100% { transform: scale3d(1, 1, 1) rotate(0deg); }
+  50% { transform: scale3d(0.56, 1, 1) rotate(5deg); }
+}
+
+.butterfly-wing-left,
+.butterfly-wing-right {
+  transform-box: view-box;
+  transform-origin: 32px 33px;
+}
+
+.butterfly-assistant-trigger[data-motion-enabled='true']:hover .butterfly-wing-left,
+.butterfly-assistant-trigger[data-motion-enabled='true']:focus-visible .butterfly-wing-left {
+  animation: butterflyFlapLeft 0.56s ease-in-out infinite;
+  will-change: transform;
+}
+
+.butterfly-assistant-trigger[data-motion-enabled='true']:hover .butterfly-wing-right,
+.butterfly-assistant-trigger[data-motion-enabled='true']:focus-visible .butterfly-wing-right {
+  animation: butterflyFlapRight 0.56s ease-in-out infinite;
+  will-change: transform;
+}
+
+.butterfly-assistant-trigger[data-motion-enabled='false'] .butterfly-wing-left,
+.butterfly-assistant-trigger[data-motion-enabled='false'] .butterfly-wing-right {
+  animation: none !important;
+}
+
 /* ==========================================================================
    MINIMALIST CLEAN BACKDROP MODE (`data-bg-style="minimal"`)
    Inspired by Mavis Portfolio (https://mavisportfolio252.vercel.app/):
@@ -683,16 +746,17 @@ html[data-bg-style='minimal'][data-theme='night'] .mobile-bottom-nav {
 @keyframes slideUpSheet {
   from {
     opacity: 0;
-    transform: translateY(20px);
+    transform: translate3d(0, 20px, 0);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 .animate-sheet-up {
   animation: slideUpSheet 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
 }
 
 html[data-bg-style='minimal'][data-theme='night'] .nav-glass-bar,
@@ -754,4 +818,96 @@ html[data-bg-style='minimal'][data-theme='night'] .glass-pill-badge {
 
 html[data-bg-style='minimal'][data-theme='night'] .glass-pill-btn:hover {
   background-color: #312622 !important;
+}
+
+/* ==========================================================================
+   TAB-HIDDEN & PREFERS-REDUCED-MOTION GLOBAL PAUSE
+   + ZERO STACKED / NESTED BACKDROP-BLUR INSIDE CARDS & HEADERS
+   ========================================================================== */
+html[data-tab-hidden='true'] *,
+html[data-tab-hidden='true'] *::before,
+html[data-tab-hidden='true'] *::after {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-play-state: paused !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Never stack nested backdrop-filter passes inside cards/headers (keep blur strictly on outer Header & Main Cards) */
+.card-pastel [class*='backdrop-blur-'],
+.page-header-glass [class*='backdrop-blur-'],
+.nav-glass-bar [class*='backdrop-blur-'],
+.mobile-bottom-nav [class*='backdrop-blur-'] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+/* ==========================================================================
+   MOBILE GPU OPTIMIZATION (< 768px):
+   - Keep identical frosted visual aesthetic while slashing expensive 24px
+     backdrop-filter fill-rate to lightweight blur(4px) or clean bg-white/85
+     for cards, badges, and scrollable lists so touch scrolling stays 60fps.
+   ========================================================================== */
+@media (max-width: 767px) {
+  html:not([data-bg-style='minimal']) .card-pastel,
+  html:not([data-bg-style='minimal']) .page-header-glass {
+    background-color: rgba(255, 255, 255, 0.86);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+  }
+
+  html:not([data-bg-style='minimal']) .nav-glass-bar,
+  html:not([data-bg-style='minimal']) .mobile-bottom-nav {
+    background-color: rgba(255, 255, 255, 0.88);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+
+  /* Small cards, badges & pill buttons: avoid nested GPU blur passes during scroll */
+  .glass-pill-btn,
+  .glass-pill-badge {
+    background-color: rgba(255, 255, 255, 0.85);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  /* Downgrade heavy utility blurs inside mobile viewport to light backdrop-blur-sm (4px) */
+  .backdrop-blur-xl,
+  .backdrop-blur-2xl,
+  .backdrop-blur-lg,
+  .backdrop-blur-md {
+    backdrop-filter: blur(4px) !important;
+    -webkit-backdrop-filter: blur(4px) !important;
+  }
+
+  html[data-theme='night']:not([data-bg-style='minimal']) .card-pastel,
+  html[data-theme='night']:not([data-bg-style='minimal']) .page-header-glass {
+    background-color: rgba(10, 15, 32, 0.86) !important;
+    backdrop-filter: blur(4px) !important;
+    -webkit-backdrop-filter: blur(4px) !important;
+  }
+
+  html[data-theme='night']:not([data-bg-style='minimal']) .nav-glass-bar,
+  html[data-theme='night']:not([data-bg-style='minimal']) header,
+  html[data-theme='night']:not([data-bg-style='minimal']) .mobile-bottom-nav {
+    background-color: rgba(8, 12, 28, 0.90) !important;
+    backdrop-filter: blur(6px) !important;
+    -webkit-backdrop-filter: blur(6px) !important;
+  }
+
+  html[data-theme='night']:not([data-bg-style='minimal']) .glass-pill-btn,
+  html[data-theme='night']:not([data-bg-style='minimal']) .glass-pill-badge {
+    background-color: rgba(15, 23, 42, 0.85) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
 }

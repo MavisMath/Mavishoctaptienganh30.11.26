@@ -144,19 +144,23 @@ export default function ClickBurstOverlay() {
     const ctx = canvas.getContext('2d', { alpha: true });
     if (!ctx) return undefined;
 
-    const reducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (reducedMotion) return undefined;
+    const reducedMotionMq =
+      typeof window !== 'undefined' && window.matchMedia
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = Boolean(reducedMotionMq?.matches);
 
     let width = window.innerWidth;
     let height = window.innerHeight;
-    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    let isMobile = width < 768;
+    // Cap canvas DPR <= 1.5 across all devices (iOS, Android, Tablet, Windows)
+    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
-      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      isMobile = width < 768;
+      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -166,27 +170,35 @@ export default function ClickBurstOverlay() {
     const sprites = getNatureSprites();
     const particles = [];
     let dirty = false;
+    let rafId = 0;
+    let lastFrameMs = performance.now();
+
+    const ensureLoopRunning = () => {
+      if (rafId || document.hidden || reducedMotion || particles.length === 0) return;
+      lastFrameMs = performance.now();
+      rafId = window.requestAnimationFrame(tick);
+    };
 
     const spawnBurst = (x, y) => {
-      if (!stateRef.current.clickEffectsEnabled) return;
+      if (!stateRef.current.clickEffectsEnabled || document.hidden || reducedMotion) return;
       const atmo = getAtmosphereAtHour(stateRef.current.decimalHour);
 
-      // Wide concentric water-bubble ripples (both Day & Night!)
-      particles.push(
-        {
-          kind: 'bubbleRing',
-          x,
-          y,
-          startR: 12,
-          maxR: atmo.isDay ? rand(155, 200) : rand(165, 215),
-          lineWidth: 2.2,
-          color: atmo.isDay ? '255, 198, 220' : '176, 224, 255',
-          highlight: atmo.isDay ? '255, 245, 250' : '236, 248, 255',
-          age: 0,
-          duration: rand(1.1, 1.45),
-          baseAlpha: 0.52,
-        },
-        {
+      // Wide concentric water-bubble ripples (50% fewer on Mobile < 768px)
+      particles.push({
+        kind: 'bubbleRing',
+        x,
+        y,
+        startR: 12,
+        maxR: atmo.isDay ? rand(155, 200) : rand(165, 215),
+        lineWidth: 2.2,
+        color: atmo.isDay ? '255, 198, 220' : '176, 224, 255',
+        highlight: atmo.isDay ? '255, 245, 250' : '236, 248, 255',
+        age: 0,
+        duration: rand(1.1, 1.45),
+        baseAlpha: 0.52,
+      });
+      if (!isMobile) {
+        particles.push({
           kind: 'bubbleRing',
           x,
           y,
@@ -198,12 +210,12 @@ export default function ClickBurstOverlay() {
           age: 0,
           duration: rand(0.85, 1.15),
           baseAlpha: 0.44,
-        }
-      );
+        });
+      }
 
       if (atmo.isDay) {
-        // 1. 2–3 BIG Lush Ghibli Butterflies fanning wide outward (58px – 84px!)
-        const butterflyCount = Math.random() < 0.5 ? 3 : 2;
+        // 1. Ghibli Butterflies (50% fewer on Mobile: 1 vs 2-3)
+        const butterflyCount = isMobile ? 1 : Math.random() < 0.5 ? 3 : 2;
         const baseAngle = rand(0, Math.PI * 2);
         for (let i = 0; i < butterflyCount; i++) {
           const angle = baseAngle + (Math.PI * 2 * i) / butterflyCount + rand(-0.35, 0.35);
@@ -225,8 +237,8 @@ export default function ClickBurstOverlay() {
           });
         }
 
-        // 2. 4–5 BIG 5-Petal Sakura Blossoms fanning out in a wide ring (32px – 52px!)
-        const blossomCount = Math.random() < 0.5 ? 5 : 4;
+        // 2. 5-Petal Sakura Blossoms (50% fewer on Mobile: 2 vs 4-5)
+        const blossomCount = isMobile ? 2 : Math.random() < 0.5 ? 5 : 4;
         const blossomBase = rand(0, Math.PI * 2);
         for (let i = 0; i < blossomCount; i++) {
           const angle = blossomBase + (Math.PI * 2 * i) / blossomCount + rand(-0.28, 0.28);
@@ -250,8 +262,8 @@ export default function ClickBurstOverlay() {
           });
         }
 
-        // 3. 4 Large Airy Sakura Petals drifting wide (28px – 42px)
-        const petalCount = 4;
+        // 3. Airy Sakura Petals (50% fewer on Mobile: 2 vs 4)
+        const petalCount = isMobile ? 2 : 4;
         for (let i = 0; i < petalCount; i++) {
           const angle = rand(0, Math.PI * 2);
           const speed = rand(90, 175);
@@ -274,8 +286,8 @@ export default function ClickBurstOverlay() {
           });
         }
       } else {
-        // NIGHTTIME: Wide expanding circle of BIG Soft Round Stars ("sao tròn") + BIG Glowing Fireflies ("đom đóm")
-        const roundStarCount = 6;
+        // NIGHTTIME: Soft Round Stars + Glowing Fireflies (50% fewer on Mobile)
+        const roundStarCount = isMobile ? 3 : 6;
         const startAng = rand(0, Math.PI * 2);
         for (let i = 0; i < roundStarCount; i++) {
           const angle = startAng + (Math.PI * 2 * i) / roundStarCount + rand(-0.24, 0.24);
@@ -303,8 +315,7 @@ export default function ClickBurstOverlay() {
           });
         }
 
-        // BIG Glowing Yellow-Green Fireflies fanning out wide like floating lantern bubbles
-        const fireflyCount = 5;
+        const fireflyCount = isMobile ? 2 : 5;
         const ffStart = startAng + Math.PI / roundStarCount;
         for (let i = 0; i < fireflyCount; i++) {
           const angle = ffStart + (Math.PI * 2 * i) / fireflyCount + rand(-0.28, 0.28);
@@ -331,8 +342,8 @@ export default function ClickBurstOverlay() {
           });
         }
 
-        // 3 Medium Crisp 4-Point Sparkling Stars for gentle celestial accent
-        for (let i = 0; i < 3; i++) {
+        const starAccentCount = isMobile ? 1 : 3;
+        for (let i = 0; i < starAccentCount; i++) {
           const angle = rand(0, Math.PI * 2);
           const speed = rand(75, 145);
           particles.push({
@@ -355,25 +366,49 @@ export default function ClickBurstOverlay() {
         }
       }
 
-      if (particles.length > 90) {
-        particles.splice(0, particles.length - 90);
+      const maxCap = isMobile ? 42 : 90;
+      if (particles.length > maxCap) {
+        particles.splice(0, particles.length - maxCap);
       }
+      ensureLoopRunning();
     };
 
     const handlePointerDown = (e) => {
       spawnBurst(e.clientX, e.clientY);
     };
 
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else if (particles.length > 0) {
+        ensureLoopRunning();
+      }
+    };
+
+    const handleReducedMotionChange = (e) => {
+      reducedMotion = Boolean(e?.matches ?? reducedMotionMq?.matches);
+      if (reducedMotion) {
+        if (rafId) {
+          window.cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        particles.length = 0;
+        ctx.clearRect(0, 0, width, height);
+        dirty = false;
+      }
+    };
+
     window.addEventListener('resize', resize, { passive: true });
     window.addEventListener('pointerdown', handlePointerDown, { passive: true });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    reducedMotionMq?.addEventListener?.('change', handleReducedMotionChange);
 
-    let rafId = 0;
-    let lastFrameMs = performance.now();
-
-    const tick = (nowMs) => {
-      if (document.hidden) {
-        lastFrameMs = nowMs;
-        rafId = window.requestAnimationFrame(tick);
+    function tick(nowMs) {
+      if (document.hidden || reducedMotion) {
+        rafId = 0;
         return;
       }
 
@@ -388,7 +423,7 @@ export default function ClickBurstOverlay() {
           ctx.clearRect(0, 0, width, height);
           dirty = false;
         }
-        rafId = window.requestAnimationFrame(tick);
+        rafId = 0;
         return;
       }
 
@@ -486,13 +521,17 @@ export default function ClickBurstOverlay() {
         dirty = false;
       }
 
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
+      if (particles.length > 0 && !document.hidden && !reducedMotion) {
+        rafId = window.requestAnimationFrame(tick);
+      } else {
+        rafId = 0;
+      }
+    }
 
     return () => {
-      window.cancelAnimationFrame(rafId);
+      if (rafId) window.cancelAnimationFrame(rafId);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      reducedMotionMq?.removeEventListener?.('change', handleReducedMotionChange);
       window.removeEventListener('resize', resize);
       window.removeEventListener('pointerdown', handlePointerDown);
     };
@@ -501,6 +540,7 @@ export default function ClickBurstOverlay() {
   return (
     <div
       className="fixed inset-0 z-[9999] pointer-events-none overflow-hidden select-none"
+      style={{ transform: 'translate3d(0, 0, 0)' }}
       aria-hidden="true"
     >
       <canvas ref={canvasRef} className="block w-full h-full pointer-events-none" />

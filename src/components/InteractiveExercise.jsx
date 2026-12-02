@@ -31,9 +31,10 @@ import {
   BookmarkCheck,
   BookmarkPlus,
   Headphones,
+  FileDown,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
-import { playCorrect, playWrong, playSuccess } from '../utils/soundEffects';
+import { playTap, playSuccess, playError, playCelebration } from '../utils/soundEffects';
 import ListeningAudioPlayer from './ListeningAudioPlayer';
 import SaveVocabModal from './SaveVocabModal';
 import { gradeTranslationWithAI, verifyAndExplainWithRag } from '../services/geminiService';
@@ -175,6 +176,7 @@ export default function InteractiveExercise({
   apiKey,
   isAiReady,
   model,
+  userAccess = null,
   flashcards = [],
   flashcardDecks = [],
   isStudentMode = false,
@@ -186,6 +188,7 @@ export default function InteractiveExercise({
   isRemixing,
   onBackToUpload,
   onOpenApiKeyModal,
+  onOpenPricing,
   onNotify,
 }) {
   const worksheet = documentRecord?.worksheet;
@@ -316,6 +319,7 @@ export default function InteractiveExercise({
       if (!currentMc || !currentMc.options?.[idx]) return;
 
       e.preventDefault();
+      playTap();
       const chosenOption = currentMc.options[idx];
       const nextAnswers = { ...userAnswers, [currentMc.item_id]: chosenOption };
       setUserAnswers(nextAnswers);
@@ -577,11 +581,11 @@ export default function InteractiveExercise({
         fireCelebrationConfetti();
       }
       if (percent >= 70) {
-        playSuccess();
+        playCelebration();
       } else if (correctCount > 0) {
-        playCorrect();
+        playSuccess();
       } else {
-        playWrong();
+        playError();
       }
 
       onExerciseGraded?.({
@@ -1808,6 +1812,40 @@ export default function InteractiveExercise({
             {!isStudentMode && (
               <button
                 type="button"
+                onClick={async () => {
+                  if (userAccess && !userAccess.canExportPdf) {
+                    const msg =
+                      'Tính năng Xuất đề thi kèm đáp án ra PDF dành riêng cho gói Premium!';
+                    onNotify?.(msg, 'info');
+                    onOpenPricing?.('premium', msg);
+                    return;
+                  }
+                  const { exportWorksheetToPdf } = await import('../utils/pdfExportHelper');
+                  const ok = exportWorksheetToPdf(documentRecord, { includeAnswers: true });
+                  if (ok) {
+                    onNotify?.('Đang mở khung Xuất / Lưu PDF bài tập...', 'success');
+                  }
+                }}
+                className="btn-cream px-3 py-2 text-xs sm:text-sm inline-flex items-center gap-1.5"
+                title={
+                  userAccess?.canExportPdf
+                    ? 'Xuất đề bài & giải thích ra file PDF trình bày đẹp'
+                    : 'Gói Premium — Xuất đề bài ra PDF'
+                }
+              >
+                <FileDown className="w-4 h-4 text-violet-600" />
+                <span>Xuất PDF</span>
+                {userAccess && !userAccess.canExportPdf && (
+                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700">
+                    VIP
+                  </span>
+                )}
+              </button>
+            )}
+
+            {!isStudentMode && (
+              <button
+                type="button"
                 onClick={handleShareQuiz}
                 className={`px-3.5 py-2 text-xs sm:text-sm ${
                   copiedShareLink ? 'btn-sage' : 'btn-pink'
@@ -2027,7 +2065,7 @@ export default function InteractiveExercise({
       >
         {/* LEFT PANEL: Upgraded Reading Text + Key Vocabulary / Original PDF Image Switcher */}
         {showSourcePanel && hasSourcePreview && (
-          <aside className="lg:col-span-5 lg:sticky lg:top-20 card-pastel p-4 overflow-hidden flex flex-col max-h-[82vh]">
+          <aside className="lg:col-span-5 lg:sticky lg:top-20 card-pastel p-4 overflow-hidden flex flex-col max-h-[82dvh]">
             {/* 2-Tab Switcher Header */}
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-3 border-b border-[#EFE2D2] shrink-0">
               <div className="inline-flex bg-[#FFF8E3] p-1 rounded-2xl border border-[#EFE2D2]">
@@ -2330,6 +2368,8 @@ export default function InteractiveExercise({
                       <img
                         src={sourcePreview.images[activeImageIdx] || sourcePreview.images[0]}
                         alt="Tài liệu gốc"
+                        loading="lazy"
+                        decoding="async"
                         style={{ width: `${imageZoom}%`, maxWidth: 'none' }}
                         className="rounded-lg shadow-sm mx-auto transition-all"
                       />

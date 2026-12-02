@@ -572,9 +572,11 @@ export default function UploadZone({
                       <img
                         src={img.dataUrl}
                         alt={img.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-full h-full object-cover"
                       />
-                      <span className="absolute bottom-1.5 left-1.5 bg-slate-900/75 text-white text-[10px] font-bold px-2 py-0.5 rounded-md backdrop-blur-sm">
+                      <span className="absolute bottom-1.5 left-1.5 bg-slate-900/85 text-white text-[10px] font-bold px-2 py-0.5 rounded-md">
                         Trang {idx + 1}
                       </span>
                       <button
@@ -638,6 +640,8 @@ export default function UploadZone({
                         <img
                           src={thumb.thumbUrl}
                           alt={`Trang ${thumb.pageNumber}`}
+                          loading="lazy"
+                          decoding="async"
                           className="w-full aspect-[3/4] object-cover"
                         />
                         <div
@@ -756,6 +760,8 @@ export default function UploadZone({
                       <img
                         src={img.dataUrl}
                         alt={img.name}
+                        loading="lazy"
+                        decoding="async"
                         className="w-4 h-4 rounded object-cover"
                       />
                       <span className="max-w-[130px] truncate">{img.name}</span>

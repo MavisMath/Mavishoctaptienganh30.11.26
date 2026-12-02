@@ -31,6 +31,7 @@ import {
   FolderPlus,
   ArrowLeft,
   Target,
+  FileDown,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
 import Tooltip, { InfoTooltip } from './Tooltip';
@@ -246,6 +247,7 @@ const MODE_TABS = [
 export default function FlashcardDeck({
   apiKey = '',
   model = '',
+  userAccess = null,
   flashcards = [],
   flashcardDecks = [],
   dailyVocabGoal: controlledDailyGoal,
@@ -257,6 +259,7 @@ export default function FlashcardDeck({
   onRenameDeck,
   onDeleteDeck,
   onAwardXp,
+  onOpenPricing,
   onNotify,
 }) {
   const { t } = useLanguage();
@@ -441,6 +444,13 @@ export default function FlashcardDeck({
   };
 
   const handleAutofillNewWord = async () => {
+    if (userAccess && !userAccess.hasAiVocab3Langs) {
+      const msg =
+        'Tính năng Từ vựng AI 3 ngôn ngữ (tự tra IPA/Pinyin, Hán Việt & ví dụ) có trong Dùng thử 24h, Pro và Premium. Bạn vẫn có thể tự thêm từ vựng thủ công hoàn toàn miễn phí!';
+      onNotify?.(msg, 'info');
+      onOpenPricing?.('pro', msg);
+      return;
+    }
     const clean = newTerm.trim();
     if (!clean) {
       onNotify?.('Hãy nhập từ vựng bạn muốn tra trước khi bấm AI tự động điền nhé!', 'info');
@@ -1138,6 +1148,43 @@ export default function FlashcardDeck({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={async () => {
+                if (userAccess && !userAccess.canExportPdf) {
+                  const msg = 'Tính năng Xuất sổ từ vựng ra PDF sắc nét dành riêng cho gói Premium!';
+                  onNotify?.(msg, 'info');
+                  onOpenPricing?.('premium', msg);
+                  return;
+                }
+                const targetCards = scopedCards.length > 0 ? scopedCards : safeFlashcards;
+                if (targetCards.length === 0) {
+                  onNotify?.('Chưa có thẻ từ vựng nào để xuất PDF!', 'info');
+                  return;
+                }
+                const { exportFlashcardsToPdf } = await import('../utils/pdfExportHelper');
+                const ok = exportFlashcardsToPdf(targetCards, {
+                  title: activeProjectDeck?.name || 'Sổ từ vựng Thamie Study',
+                });
+                if (ok) {
+                  onNotify?.(`Đang mở khung Xuất PDF cho ${targetCards.length} từ vựng...`, 'success');
+                }
+              }}
+              className="btn-cream min-h-[44px] px-3.5 py-2 text-xs inline-flex items-center gap-1.5"
+              title={
+                userAccess?.canExportPdf
+                  ? 'Xuất danh sách từ vựng ra file PDF trình bày đẹp'
+                  : 'Gói Premium — Xuất từ vựng ra PDF'
+              }
+            >
+              <FileDown className="w-4 h-4 text-violet-600" strokeWidth={1.75} />
+              <span>Xuất PDF</span>
+              {userAccess && !userAccess.canExportPdf && (
+                <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700">
+                  VIP
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={() => setSoundMuted((m) => !m)}
               className="btn-cream min-h-[44px] px-3.5 py-2 text-xs"
             >
@@ -1482,7 +1529,7 @@ export default function FlashcardDeck({
                 return (
                   <div
                     key={deck.id}
-                    className="card-pastel p-5 flex flex-col justify-between gap-4 hover:-translate-y-0.5 transition-all"
+                    className="card-pastel cv-list-item p-5 flex flex-col justify-between gap-4 hover:-translate-y-0.5 transition-all"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2 mb-2">
@@ -1584,7 +1631,7 @@ export default function FlashcardDeck({
           <form
             onClick={(e) => e.stopPropagation()}
             onSubmit={handleCreateCard}
-            className="w-full max-w-xl rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in max-h-[92vh] flex flex-col"
+            className="w-full max-w-xl rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in max-h-[92dvh] flex flex-col"
           >
             {/* Modal Header */}
             <div className="px-6 py-4 bg-gradient-to-r from-[#FCE8EA] via-[#FFFDF5] to-[#FFF3CC] border-b border-[#EFE2D2] flex items-center justify-between gap-2 shrink-0">
@@ -1877,7 +1924,20 @@ export default function FlashcardDeck({
 
               {/* 3D Flip Card */}
               <div
-                onClick={() => setIsFlipped((f) => !f)}
+                role="button"
+                tabIndex={0}
+                data-self-click-sound="true"
+                onClick={() => {
+                  playGameSound('tap', soundMuted);
+                  setIsFlipped((f) => !f);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    playGameSound('tap', soundMuted);
+                    setIsFlipped((f) => !f);
+                  }
+                }}
                 className="perspective-1000 cursor-pointer select-none"
               >
                 <div
@@ -2730,7 +2790,7 @@ export default function FlashcardDeck({
             const srsBadge = formatSrsBadge(card);
 
             return (
-              <div key={card.id} className="card-pastel p-4 sm:p-5 flex flex-col justify-between">
+              <div key={card.id} className="card-pastel cv-list-item p-4 sm:p-5 flex flex-col justify-between">
                 {isEditing ? (
                   /* Inline Edit Mode */
                   <div className="space-y-2.5 animate-pop-in">

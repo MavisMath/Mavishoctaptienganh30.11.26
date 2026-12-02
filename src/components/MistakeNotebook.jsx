@@ -16,7 +16,7 @@ import {
 import MavisMascot from './MavisMascot';
 import { InfoTooltip } from './Tooltip';
 import { useLanguage } from '../context/LanguageContext';
-import { playCorrect, playWrong, playSuccess } from '../utils/soundEffects';
+import { playSuccess, playError, playCelebration } from '../utils/soundEffects';
 
 function normalizeAns(str) {
   return String(str || '')
@@ -131,7 +131,7 @@ export default function MistakeNotebook({
         setSessionMastered((s) => s + 1);
         onMarkMastered?.(current.id, true);
         if (practiceIdx === practiceQueue.length - 1) {
-          playSuccess();
+          playCelebration();
           confetti({
             particleCount: 65,
             spread: 65,
@@ -139,11 +139,11 @@ export default function MistakeNotebook({
             colors: ['#A8E6CF', '#FFE28A', '#FADADD'],
           });
         } else {
-          playCorrect();
+          playSuccess();
         }
       } else {
         setCheckedStatus('wrong');
-        playWrong();
+        playError();
       }
     };
 
@@ -387,7 +387,7 @@ export default function MistakeNotebook({
           {visibleList.map((m) => (
             <div
               key={m.id}
-              className={`card-pastel p-4 sm:p-5 transition-all ${
+              className={`card-pastel cv-list-item p-4 sm:p-5 transition-all ${
                 m.mastered ? 'bg-[#EEFAF5]/50 border-[#A8E6CF]' : ''
               }`}
             >

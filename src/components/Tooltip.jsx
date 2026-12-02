@@ -29,7 +29,7 @@ export default function Tooltip({
         role="tooltip"
         className={`pointer-events-none select-none absolute z-[80] ${posClass} ${
           wide ? 'w-max max-w-[260px] whitespace-normal text-left' : 'whitespace-nowrap'
-        } px-2.5 py-1.5 rounded-xl bg-slate-900/90 text-white border border-white/15 backdrop-blur-md shadow-lg text-[11px] font-bold leading-snug opacity-0 scale-95 group-hover/tip:opacity-100 group-hover/tip:scale-100 group-focus-within/tip:opacity-100 group-focus-within/tip:scale-100 transition-all duration-150`}
+        } px-2.5 py-1.5 rounded-xl bg-slate-900/92 text-white border border-white/15 shadow-lg text-[11px] font-bold leading-snug opacity-0 scale-95 group-hover/tip:opacity-100 group-hover/tip:scale-100 group-focus-within/tip:opacity-100 group-focus-within/tip:scale-100 transition-all duration-150`}
       >
         {content}
       </span>

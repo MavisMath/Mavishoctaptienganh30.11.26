@@ -27,6 +27,13 @@ import {
   parseYoutubeUrl,
   fetchYoutubeOembedMeta,
 } from '../data/studyMusicCatalog';
+import {
+  usePomodoroTimer,
+  useStudyTimeSnapshot,
+  switchPomodoroPhase,
+  togglePomodoro,
+  resetPomodoro,
+} from '../utils/studyTimerStore';
 
 function formatCountdown(totalSeconds) {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -53,6 +60,164 @@ function formatActualDuration(totalMinutes, t) {
   return `${mins} ${t('selfStudy.minutesUnit')}`;
 }
 
+// Isolated 1-second leaf pill so SelfStudyHub & App.jsx do NOT re-render every second!
+const LiveStudyTimePill = React.memo(function LiveStudyTimePill({ isCloudSynced, t }) {
+  const { actualStudySeconds, actualStudyMinutes, isPaused } = useStudyTimeSnapshot();
+  const liveSecondsRemainder = Math.max(0, Math.floor(actualStudySeconds || 0)) % 60;
+
+  return (
+    <div className="rounded-2xl glass-inset px-3.5 py-2 min-h-[44px] flex items-center gap-2">
+      <span className="text-xs font-semibold text-[#5C4033]">
+        {t('selfStudy.actualTodayPrefix')}
+      </span>
+      <span className="text-sm sm:text-base font-bold text-[#265C46] bg-[#EEFAF5] px-2.5 py-0.5 rounded-xl">
+        {formatActualDuration(actualStudyMinutes, t)}
+      </span>
+      <span
+        title={
+          isPaused
+            ? t('selfStudy.trackingPaused')
+            : `${t('selfStudy.trackingLive')} (+${String(liveSecondsRemainder).padStart(2, '0')}s)`
+        }
+        className={`w-2 h-2 rounded-full shrink-0 ${
+          isPaused ? 'bg-[#D9A526]' : 'bg-emerald-400 animate-pulse'
+        }`}
+      />
+      {isCloudSynced && (
+        <span title={t('selfStudy.cloudSyncedHint')} className="shrink-0">
+          <Cloud className="w-3.5 h-3.5 text-[#2E7D5E]" strokeWidth={1.75} />
+        </span>
+      )}
+    </div>
+  );
+});
+
+// Isolated Pomodoro Countdown Card so only this tiny card re-renders every second while ticking!
+const PomodoroTimerCard = React.memo(function PomodoroTimerCard({ completedPomodorosToday, t }) {
+  const { phase: pomodoroPhase, secondsLeft: pomodoroSecondsLeft, running: pomodoroRunning } =
+    usePomodoroTimer();
+
+  const totalPhaseSeconds = pomodoroPhase === 'break' ? 5 * 60 : 25 * 60;
+  const pomoProgress = Math.max(
+    0,
+    Math.min(1, (totalPhaseSeconds - pomodoroSecondsLeft) / totalPhaseSeconds)
+  );
+  const ringRadius = 74;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - pomoProgress);
+
+  return (
+    <div className="card-pastel p-5 sm:p-6 text-center space-y-5">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-display font-semibold text-lg text-[#5C4033] inline-flex items-center gap-2">
+          <Clock className="w-4.5 h-4.5 text-[#D97A87]" strokeWidth={1.75} />
+          {t('selfStudy.pomoTitle')}
+        </h2>
+        <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full glass-inset text-[#8F6500]">
+          🍅 {completedPomodorosToday}
+        </span>
+      </div>
+
+      {/* Phase Switcher: 25m Focus | 5m Break (min 44px touch targets) */}
+      <div className="grid grid-cols-2 gap-1 glass-inset p-1 rounded-2xl">
+        <button
+          type="button"
+          onClick={() => switchPomodoroPhase('focus')}
+          className={`min-h-[44px] py-2 px-2 rounded-xl text-xs font-bold transition-all active:scale-95 ${
+            pomodoroPhase === 'focus'
+              ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+              : 'text-[#7D5D4E] hover:bg-black/[0.04]'
+          }`}
+        >
+          {t('selfStudy.pomoFocus')}
+        </button>
+        <button
+          type="button"
+          onClick={() => switchPomodoroPhase('break')}
+          className={`min-h-[44px] py-2 px-2 rounded-xl text-xs font-bold transition-all active:scale-95 ${
+            pomodoroPhase === 'break'
+              ? 'bg-[#5CC49E] text-white shadow-sm'
+              : 'text-[#7D5D4E] hover:bg-black/[0.04]'
+          }`}
+        >
+          {t('selfStudy.pomoBreak')}
+        </button>
+      </div>
+
+      {/* Circular Pastel Progress Ring */}
+      <div className="relative w-44 h-44 mx-auto flex items-center justify-center">
+        <svg className="w-44 h-44 -rotate-90" viewBox="0 0 176 176">
+          <circle
+            cx="88"
+            cy="88"
+            r={ringRadius}
+            fill="none"
+            stroke="#EFE2D2"
+            strokeWidth="12"
+          />
+          <circle
+            cx="88"
+            cy="88"
+            r={ringRadius}
+            fill="none"
+            stroke={pomodoroPhase === 'focus' ? '#FF8B94' : '#5CC49E'}
+            strokeWidth="12"
+            strokeLinecap="round"
+            strokeDasharray={ringCircumference}
+            strokeDashoffset={ringOffset}
+            className="transition-all duration-500"
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center">
+          <span className="font-mono font-black text-4xl tracking-tight text-[#5C4033]">
+            {formatCountdown(pomodoroSecondsLeft)}
+          </span>
+          <span className="text-[11px] font-extrabold text-[#8C6D5D] mt-1">
+            {pomodoroPhase === 'focus' ? t('selfStudy.pomoFocus') : t('selfStudy.pomoBreak')}
+          </span>
+        </div>
+      </div>
+
+      {/* Pomodoro Action Buttons (min 44px touch targets) */}
+      <div className="flex items-center justify-center gap-2.5">
+        <button
+          type="button"
+          onClick={togglePomodoro}
+          className={`px-6 min-h-[44px] py-2.5 text-sm flex-1 ${
+            pomodoroRunning ? 'btn-butter' : 'btn-pink'
+          }`}
+        >
+          {pomodoroRunning ? (
+            <>
+              <Pause className="w-4 h-4" />
+              {t('selfStudy.pomoPause')}
+            </>
+          ) : (
+            <>
+              <Play className="w-4 h-4" />
+              {t('selfStudy.pomoStart')}
+            </>
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={resetPomodoro}
+          className="btn-cream min-w-[44px] min-h-[44px] px-3 py-2.5 text-sm"
+          title={t('selfStudy.pomoReset')}
+          aria-label={t('selfStudy.pomoReset')}
+        >
+          <RotateCcw className="w-4 h-4" />
+        </button>
+      </div>
+
+      <div className="pt-3 border-t border-dashed border-[#EFE2D2] text-xs font-extrabold text-[#7D5D4E] flex items-center justify-center gap-1.5">
+        <CheckCircle2 className="w-4 h-4 text-[#2E7D5E]" />
+        {t('selfStudy.pomoCompleted', { count: completedPomodorosToday })}
+      </div>
+    </div>
+  );
+});
+
 export default function SelfStudyHub({
   // Music player controller from App.jsx
   playlists,
@@ -73,26 +238,19 @@ export default function SelfStudyHub({
   onChangeRepeatMode,
   onAddCustomTrack,
   onRemoveCustomTrack,
-  // Pomodoro controller from App.jsx
-  pomodoroPhase, // 'focus' | 'break'
-  pomodoroSecondsLeft,
-  pomodoroRunning,
   completedPomodorosToday,
-  onSwitchPomodoroPhase,
-  onTogglePomodoro,
-  onResetPomodoro,
   // Real study time tracker & Daily Study Journal + AI Rescheduler from App.jsx
   apiKey = '',
   model = '',
   actualStudyMinutes,
-  actualStudySeconds,
-  isStudyTrackerPaused,
   isCloudSynced,
   studyLogs = {},
   roadmapSyncVersion = 0,
   onSaveStudyLog,
   onApplyRescheduledRoadmap,
   onEnterZenMode,
+  miniPlayerDismissed = false,
+  onShowMiniPlayer,
   onNotify,
 }) {
   const { t } = useLanguage();
@@ -114,16 +272,6 @@ export default function SelfStudyHub({
     { id: 'repeat_category', label: t('selfStudy.repeatCategory') },
     { id: 'sequential_all', label: t('selfStudy.repeatSequential') },
   ];
-
-  // SVG Ring progress for Pomodoro
-  const totalPhaseSeconds = pomodoroPhase === 'break' ? 5 * 60 : 25 * 60;
-  const pomoProgress = Math.max(
-    0,
-    Math.min(1, (totalPhaseSeconds - pomodoroSecondsLeft) / totalPhaseSeconds)
-  );
-  const ringRadius = 74;
-  const ringCircumference = 2 * Math.PI * ringRadius;
-  const ringOffset = ringCircumference * (1 - pomoProgress);
 
   const handleAddCustomSubmit = async (e) => {
     e.preventDefault();
@@ -163,8 +311,6 @@ export default function SelfStudyHub({
     }
   };
 
-  const liveSecondsRemainder = Math.max(0, Math.floor(actualStudySeconds || 0)) % 60;
-
   return (
     <div data-no-vocab-highlight="true" className="w-[calc(100%-24px)] sm:w-full max-w-6xl mx-auto sm:px-4 pb-8 md:pb-24 pt-3 sm:pt-4">
       {/* Compact Frosted Glass Header + Real Study Time & Fullscreen Living Wallpaper */}
@@ -180,31 +326,9 @@ export default function SelfStudyHub({
             <InfoTooltip content={t('selfStudy.subtitle')} position="bottom" />
           </div>
 
-          {/* Real Study Time Pill + Fullscreen Living Wallpaper (Zen Mode) Button */}
+          {/* Isolated Real Study Time Pill + Fullscreen Living Wallpaper (Zen Mode) Button */}
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <div className="rounded-2xl glass-inset px-3.5 py-2 min-h-[44px] flex items-center gap-2">
-              <span className="text-xs font-semibold text-[#5C4033]">
-                {t('selfStudy.actualTodayPrefix')}
-              </span>
-              <span className="text-sm sm:text-base font-bold text-[#265C46] bg-[#EEFAF5] px-2.5 py-0.5 rounded-xl">
-                {formatActualDuration(actualStudyMinutes, t)}
-              </span>
-              <span
-                title={
-                  isStudyTrackerPaused
-                    ? t('selfStudy.trackingPaused')
-                    : `${t('selfStudy.trackingLive')} (+${String(liveSecondsRemainder).padStart(2, '0')}s)`
-                }
-                className={`w-2 h-2 rounded-full shrink-0 ${
-                  isStudyTrackerPaused ? 'bg-[#D9A526]' : 'bg-emerald-400 animate-pulse'
-                }`}
-              />
-              {isCloudSynced && (
-                <span title={t('selfStudy.cloudSyncedHint')} className="shrink-0">
-                  <Cloud className="w-3.5 h-3.5 text-[#2E7D5E]" strokeWidth={1.75} />
-                </span>
-              )}
-            </div>
+            <LiveStudyTimePill isCloudSynced={isCloudSynced} t={t} />
 
             {onEnterZenMode && (
               <Tooltip content={t('selfStudy.zenModeTooltip')} position="left" wide>
@@ -224,116 +348,9 @@ export default function SelfStudyHub({
 
       {/* Responsive Studio Grid: 1-column stack on Mobile (<768px), 2-column balanced on Tablet (md) & Desktop (lg) */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5 sm:gap-6 items-start">
-        {/* LEFT COLUMN: POMODORO TIMER */}
+        {/* LEFT COLUMN: ISOLATED POMODORO TIMER */}
         <div className="md:col-span-5 lg:col-span-4 space-y-4">
-          <div className="card-pastel p-5 sm:p-6 text-center space-y-5">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-display font-semibold text-lg text-[#5C4033] inline-flex items-center gap-2">
-                <Clock className="w-4.5 h-4.5 text-[#D97A87]" strokeWidth={1.75} />
-                {t('selfStudy.pomoTitle')}
-              </h2>
-              <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full glass-inset text-[#8F6500]">
-                🍅 {completedPomodorosToday}
-              </span>
-            </div>
-
-            {/* Phase Switcher: 25m Focus | 5m Break (min 44px touch targets) */}
-            <div className="grid grid-cols-2 gap-1 glass-inset p-1 rounded-2xl">
-              <button
-                type="button"
-                onClick={() => onSwitchPomodoroPhase?.('focus')}
-                className={`min-h-[44px] py-2 px-2 rounded-xl text-xs font-bold transition-all ${
-                  pomodoroPhase === 'focus'
-                    ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
-                    : 'text-[#7D5D4E] hover:bg-black/[0.04]'
-                }`}
-              >
-                {t('selfStudy.pomoFocus')}
-              </button>
-              <button
-                type="button"
-                onClick={() => onSwitchPomodoroPhase?.('break')}
-                className={`min-h-[44px] py-2 px-2 rounded-xl text-xs font-bold transition-all ${
-                  pomodoroPhase === 'break'
-                    ? 'bg-[#5CC49E] text-white shadow-sm'
-                    : 'text-[#7D5D4E] hover:bg-black/[0.04]'
-                }`}
-              >
-                {t('selfStudy.pomoBreak')}
-              </button>
-            </div>
-
-            {/* Circular Pastel Progress Ring */}
-            <div className="relative w-44 h-44 mx-auto flex items-center justify-center">
-              <svg className="w-44 h-44 -rotate-90" viewBox="0 0 176 176">
-                <circle
-                  cx="88"
-                  cy="88"
-                  r={ringRadius}
-                  fill="none"
-                  stroke="#EFE2D2"
-                  strokeWidth="12"
-                />
-                <circle
-                  cx="88"
-                  cy="88"
-                  r={ringRadius}
-                  fill="none"
-                  stroke={pomodoroPhase === 'focus' ? '#FF8B94' : '#5CC49E'}
-                  strokeWidth="12"
-                  strokeLinecap="round"
-                  strokeDasharray={ringCircumference}
-                  strokeDashoffset={ringOffset}
-                  className="transition-all duration-500"
-                />
-              </svg>
-              <div className="absolute inset-0 flex flex-col items-center justify-center">
-                <span className="font-mono font-black text-4xl tracking-tight text-[#5C4033]">
-                  {formatCountdown(pomodoroSecondsLeft)}
-                </span>
-                <span className="text-[11px] font-extrabold text-[#8C6D5D] mt-1">
-                  {pomodoroPhase === 'focus' ? t('selfStudy.pomoFocus') : t('selfStudy.pomoBreak')}
-                </span>
-              </div>
-            </div>
-
-            {/* Pomodoro Action Buttons (min 44px touch targets) */}
-            <div className="flex items-center justify-center gap-2.5">
-              <button
-                type="button"
-                onClick={onTogglePomodoro}
-                className={`px-6 min-h-[44px] py-2.5 text-sm flex-1 ${
-                  pomodoroRunning ? 'btn-butter' : 'btn-pink'
-                }`}
-              >
-                {pomodoroRunning ? (
-                  <>
-                    <Pause className="w-4 h-4" />
-                    {t('selfStudy.pomoPause')}
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-4 h-4" />
-                    {t('selfStudy.pomoStart')}
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={onResetPomodoro}
-                className="btn-cream min-w-[44px] min-h-[44px] px-3 py-2.5 text-sm"
-                title={t('selfStudy.pomoReset')}
-                aria-label={t('selfStudy.pomoReset')}
-              >
-                <RotateCcw className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="pt-3 border-t border-dashed border-[#EFE2D2] text-xs font-extrabold text-[#7D5D4E] flex items-center justify-center gap-1.5">
-              <CheckCircle2 className="w-4 h-4 text-[#2E7D5E]" />
-              {t('selfStudy.pomoCompleted', { count: completedPomodorosToday })}
-            </div>
-          </div>
+          <PomodoroTimerCard completedPomodorosToday={completedPomodorosToday} t={t} />
         </div>
 
         {/* RIGHT COLUMN: 3-CATEGORY YOUTUBE STUDY MUSIC PLAYER */}
@@ -347,6 +364,8 @@ export default function SelfStudyHub({
                   <img
                     src={getYoutubeThumbnail(currentTrack.videoId)}
                     alt={currentTrack.title}
+                    loading="lazy"
+                    decoding="async"
                     className="w-full h-full object-cover"
                   />
                 ) : (
@@ -355,7 +374,7 @@ export default function SelfStudyHub({
                   </div>
                 )}
                 {isPlaying && (
-                  <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-slate-900/80 backdrop-blur-sm text-white text-[10px] font-bold inline-flex items-center gap-1">
+                  <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-slate-900/85 text-white text-[10px] font-bold inline-flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
                     {t('selfStudy.nowPlaying')}
                   </span>
@@ -376,6 +395,16 @@ export default function SelfStudyHub({
                           time: formatStartTimestamp(currentTrack.startSeconds),
                         })}
                       </span>
+                    )}
+                    {miniPlayerDismissed && onShowMiniPlayer && (
+                      <button
+                        type="button"
+                        onClick={onShowMiniPlayer}
+                        className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-[#FCE8EA] text-[#5C4033] hover:bg-[#FADADD] inline-flex items-center gap-1 transition-colors"
+                      >
+                        <Music2 className="w-3 h-3 text-[#D97A87]" strokeWidth={1.75} />
+                        {t('selfStudy.miniShowAgain')}
+                      </button>
                     )}
                   </div>
                   <h3 className="font-display font-bold text-lg sm:text-xl text-[#5C4033] truncate">
@@ -535,6 +564,7 @@ export default function SelfStudyHub({
                           alt={tr.title}
                           className="w-full h-full object-cover"
                           loading="lazy"
+                          decoding="async"
                         />
                         <span
                           className={`absolute inset-0 flex items-center justify-center transition-colors ${

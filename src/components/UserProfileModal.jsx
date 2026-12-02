@@ -22,10 +22,17 @@ import {
   ExternalLink,
   Smartphone,
   Monitor,
+  Crown,
+  Gem,
+  Sparkles,
+  Clock,
 } from 'lucide-react';
 import { copyTextToClipboard } from '../utils/shareLink';
 import ProFeatureGate from './ProFeatureGate';
+import { UserAvatar } from './UserAvatar';
 import { useLanguage } from '../context/LanguageContext';
+
+export { UserAvatar };
 
 const DEFAULT_WIN_BLOCKED_APPS = 'Discord, Steam, LeagueClient, Valorant, RobloxPlayerBeta, EpicGamesLauncher';
 const DEFAULT_WIN_BLOCKED_TABS = 'TikTok, YouTube, Facebook, Instagram, Netflix';
@@ -143,46 +150,6 @@ const STUDY_GOAL_PRESETS = [
 
 const DAILY_VOCAB_PRESETS = [5, 10, 15, 20, 30];
 
-export function UserAvatar({ photoURL, displayName, size = 'md' }) {
-  const [imgFailed, setImgFailed] = useState(false);
-
-  useEffect(() => {
-    setImgFailed(false);
-  }, [photoURL]);
-
-  const dims =
-    size === 'lg'
-      ? 'w-16 h-16 text-xl'
-      : size === 'sm'
-        ? 'w-7 h-7 text-xs'
-        : 'w-9 h-9 text-sm';
-
-  const initial = String(displayName || 'M')
-    .trim()
-    .charAt(0)
-    .toUpperCase();
-
-  if (photoURL && !imgFailed) {
-    return (
-      <img
-        src={photoURL}
-        alt={displayName || 'Avatar'}
-        referrerPolicy="no-referrer"
-        onError={() => setImgFailed(true)}
-        className={`${dims} rounded-full object-cover border-2 border-[#E08A95] bg-[#FADADD] shrink-0`}
-      />
-    );
-  }
-
-  return (
-    <span
-      className={`${dims} rounded-full bg-gradient-to-br from-[#FADADD] to-[#FFE28A] border-2 border-[#E08A95] text-[#5C4033] font-display font-black inline-flex items-center justify-center shrink-0 select-none`}
-    >
-      {initial || <UserRound className="w-4 h-4" />}
-    </span>
-  );
-}
-
 export default function UserProfileModal({
   isOpen,
   user,
@@ -193,9 +160,12 @@ export default function UserProfileModal({
   completedRoadmapsCount = 0,
   isCloudSynced = false,
   hasProAccess = false,
+  userAccess = null,
   focusStatus = null,
   focusUid = '',
   onOpenAuth,
+  onOpenPricing,
+  onStartTrial,
   onToggleManualDailyGoal,
   onSaveProfile,
   onSignOut,
@@ -317,7 +287,7 @@ export default function UserProfileModal({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-xl rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in max-h-[92vh] flex flex-col"
+        className="w-full max-w-xl rounded-3xl bg-[#FFFDF5] border-2 border-[#E8B4BA] shadow-float overflow-hidden animate-pop-in max-h-[92dvh] flex flex-col"
       >
         {/* Top Pastel Profile Banner */}
         <div className="px-6 py-5 bg-gradient-to-r from-[#FCE8EA] via-[#FFFDF5] to-[#FFF3CC] border-b border-[#EFE2D2] flex items-center justify-between gap-3 shrink-0">
@@ -354,12 +324,30 @@ export default function UserProfileModal({
                 {user && (
                   <span
                     className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded-full border ${
-                      profile?.tier === 'pro'
-                        ? 'bg-[#FFF3CC] text-[#8F6500] border-[#F2D57E]'
-                        : 'bg-white/90 text-[#7D5D4E] border-[#EFE2D2]'
+                      userAccess?.isPremium
+                        ? 'bg-violet-100 text-violet-800 border-violet-300'
+                        : userAccess?.isPro
+                          ? 'bg-[#FFF3CC] text-[#8F6500] border-[#F2D57E]'
+                          : userAccess?.isTrialActive
+                            ? 'bg-sky-100 text-sky-800 border-sky-300'
+                            : 'bg-white/90 text-[#7D5D4E] border-[#EFE2D2]'
                     }`}
                   >
-                    {profile?.tier === 'pro' ? t('profile.proBadge') : t('profile.freeBadge')}
+                    {userAccess?.isPremium ? (
+                      <>
+                        <Gem className="w-3 h-3" /> PREMIUM
+                      </>
+                    ) : userAccess?.isPro ? (
+                      <>
+                        <Crown className="w-3 h-3" /> PRO
+                      </>
+                    ) : userAccess?.isTrialActive ? (
+                      <>
+                        <Clock className="w-3 h-3" /> {userAccess.trialBadgeText}
+                      </>
+                    ) : (
+                      t('profile.freeBadge')
+                    )}
                   </span>
                 )}
               </div>
@@ -419,6 +407,118 @@ export default function UserProfileModal({
               <div className="text-[11px] font-extrabold text-[#2E7D5E] mt-1">{t('profile.statRoadmaps')}</div>
             </div>
           </div>
+
+          {/* 4-Tier Plan & AI Quota Status Card */}
+          {userAccess && (
+            <div className="rounded-2xl border-2 border-[#EFE2D2] bg-gradient-to-br from-[#FFFDF8] via-white to-[#FFF7F9] p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {userAccess.isPremium ? (
+                    <span className="w-8 h-8 rounded-xl bg-violet-100 border border-violet-300 flex items-center justify-center text-violet-700 shrink-0">
+                      <Gem className="w-4 h-4" />
+                    </span>
+                  ) : userAccess.isPro ? (
+                    <span className="w-8 h-8 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] flex items-center justify-center text-[#9C6F04] shrink-0">
+                      <Crown className="w-4 h-4" />
+                    </span>
+                  ) : userAccess.isTrialActive ? (
+                    <span className="w-8 h-8 rounded-xl bg-sky-100 border border-sky-300 flex items-center justify-center text-sky-700 shrink-0">
+                      <Clock className="w-4 h-4" />
+                    </span>
+                  ) : (
+                    <span className="w-8 h-8 rounded-xl bg-[#FCE8EA] border border-[#F2C8CE] flex items-center justify-center text-[#C96B7D] shrink-0">
+                      <Sparkles className="w-4 h-4" />
+                    </span>
+                  )}
+                  <div>
+                    <div className="text-xs sm:text-sm font-extrabold text-[#5C4033]">
+                      {userAccess.isPremium
+                        ? 'Gói Premium'
+                        : userAccess.isPro
+                          ? 'Gói Pro'
+                          : userAccess.isTrialActive
+                            ? userAccess.trialBadgeText
+                            : 'Gói Free'}
+                    </div>
+                    <div className="text-[11px] font-semibold text-[#8C6D5D]">
+                      {userAccess.isPremium
+                        ? 'Model AI ưu tiên · Xuất PDF · Hỗ trợ 3–4 thiết bị'
+                        : userAccess.isPro
+                          ? `Lộ trình sách: ${userAccess.monthlyBooksCount}/${userAccess.monthlyBooksLimit} cuốn/tháng · Tối đa ${userAccess.maxDevices} thiết bị`
+                          : userAccess.isTrialActive
+                            ? `Sách mẫu: ${userAccess.trial?.booksUsed || 0}/1 cuốn (≤ 20 trang, 3 ngày mẫu)`
+                            : 'Nâng cấp hoặc dùng thử Pro 24h để mở Lộ trình & Kỷ luật'}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {userAccess.canStartTrial && onStartTrial && (
+                    <button
+                      type="button"
+                      onClick={() => onStartTrial()}
+                      className="px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-300 text-[#7A5100] text-xs font-extrabold"
+                    >
+                      Dùng thử 24h
+                    </button>
+                  )}
+                  {onOpenPricing && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose?.();
+                        onOpenPricing(userAccess.isPro ? 'premium' : 'pro');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-[#5C4033] hover:bg-[#493228] text-[#FFFDF5] text-xs font-extrabold"
+                    >
+                      {userAccess.isPremium ? 'Xem quyền lợi' : 'Bảng giá'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Premium: strictly "Không giới hạn", NO % progress bar! */}
+              {userAccess.isPremium ? (
+                <div className="flex items-center justify-between rounded-xl bg-violet-50 border border-violet-200 px-3 py-2 text-xs">
+                  <span className="font-bold text-violet-800">Dung lượng AI &amp; Lộ trình</span>
+                  <span className="inline-flex items-center gap-1 font-black text-violet-700">
+                    <Sparkles className="w-3.5 h-3.5" /> Không giới hạn
+                  </span>
+                </div>
+              ) : (
+                <div className="space-y-1.5 pt-0.5">
+                  <div className="flex items-center justify-between text-[11px] font-extrabold text-[#5C4033]">
+                    <span>
+                      Dung lượng AI hôm nay:{' '}
+                      <span className="text-[#C4454F]">
+                        {userAccess.dailyAiCount}/{userAccess.dailyAiLimit} lượt
+                      </span>
+                    </span>
+                    <span className="text-[#8C6D5D] font-semibold">
+                      Còn {userAccess.dailyAiRemaining} lượt
+                    </span>
+                  </div>
+                  <div className="h-2 w-full rounded-full bg-[#F3E9DF] overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        userAccess.dailyAiCount >= userAccess.dailyAiLimit
+                          ? 'bg-[#E05A66]'
+                          : 'bg-gradient-to-r from-[#D98292] to-[#E5A97C]'
+                      }`}
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round(
+                            (userAccess.dailyAiCount / Math.max(1, userAccess.dailyAiLimit)) * 100
+                          )
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Editable Profile & Goals Form */}
           <form id="mavis-profile-form" onSubmit={handleSubmit} className="space-y-4">
@@ -499,7 +599,7 @@ export default function UserProfileModal({
             </div>
           </form>
 
-          {/* STRICT FOCUS MODE — Pro & Admin only */}
+          {/* STRICT FOCUS MODE — Trial / Pro / Premium / Admin */}
           {!hasProAccess ? (
             <ProFeatureGate
               compact
@@ -507,7 +607,13 @@ export default function UserProfileModal({
               featureDescription={t('proGate.focusDesc')}
               isSignedIn={Boolean(user)}
               userEmail={user?.email || ''}
+              userAccess={userAccess}
               onOpenAuth={onOpenAuth}
+              onStartTrial={onStartTrial}
+              onOpenPricing={(hl) => {
+                onClose?.();
+                onOpenPricing?.(hl);
+              }}
             />
           ) : focusStatus && (
             <div

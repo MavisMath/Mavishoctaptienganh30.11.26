@@ -271,18 +271,28 @@ export function createMeadowLayer1Entities() {
  * swaying distant treeline, shimmering river ripples, 340 anchored grass blades,
  * 42 wind-bent wildflowers, and 14 drifting petals) aligned 1:1 to the locked `object-cover` artwork rect.
  */
-export function drawMeadowLayer1Motion(ctx, entities, viewW, viewH, dominantSlot, timeSec) {
+export function drawMeadowLayer1Motion(
+  ctx,
+  entities,
+  viewW,
+  viewH,
+  dominantSlot,
+  timeSec,
+  densityScale = 1
+) {
   const pal = MEADOW_PALETTES[dominantSlot] || MEADOW_PALETTES.noon;
   const rect = getCoverRect(1376, 768, viewW, viewH);
   const toX = (nx) => rect.x + nx * rect.w;
   const toY = (ny) => rect.y + ny * rect.h;
+  const stride = densityScale < 0.75 ? 2 : 1;
 
   ctx.save();
 
   // --- LỚP 1A: SAO LẤP LÁNH (CHẠNG VẠNG & ĐÊM) ---
   if (pal.starAlpha > 0.02) {
     ctx.save();
-    for (const s of entities.stars) {
+    for (let i = 0; i < entities.stars.length; i += stride) {
+      const s = entities.stars[i];
       const twinkle = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(timeSec * s.speed + s.phase));
       ctx.globalAlpha = pal.starAlpha * twinkle * 0.85;
       ctx.fillStyle = '#f8fafc';
@@ -376,7 +386,8 @@ export function drawMeadowLayer1Motion(ctx, entities, viewW, viewH, dominantSlot
   ctx.save();
   ctx.strokeStyle = pal.waterHighlight;
   ctx.lineCap = 'round';
-  for (const rp of entities.ripples) {
+  for (let i = 0; i < entities.ripples.length; i += stride) {
+    const rp = entities.ripples[i];
     const pulse = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(timeSec * rp.speed + rp.phase));
     const drift = Math.sin(timeSec * 0.9 + rp.phase) * 4 * rp.depth;
     const x = toX(rp.nx) + drift;
@@ -393,7 +404,8 @@ export function drawMeadowLayer1Motion(ctx, entities, viewW, viewH, dominantSlot
 
   // --- LỚP 1D: 340 SỢI CỎ ANIME NEO GỐC ĐUNG ĐƯA THEO TRƯỜNG GIÓ ---
   ctx.save();
-  for (const b of entities.grassBlades) {
+  for (let i = 0; i < entities.grassBlades.length; i += stride) {
+    const b = entities.grassBlades[i];
     const bx = toX(b.nx);
     const by = toY(b.ny);
     const hPx = b.height * rect.h;
@@ -422,7 +434,8 @@ export function drawMeadowLayer1Motion(ctx, entities, viewW, viewH, dominantSlot
 
   // --- LỚP 1E: 42 BÔNG HOA DẠI TRÊN CUỐNG CONG ĐUNG ĐƯA ---
   ctx.save();
-  for (const f of entities.flowers) {
+  for (let i = 0; i < entities.flowers.length; i += stride) {
+    const f = entities.flowers[i];
     const fx = toX(f.nx);
     const fy = toY(f.ny);
     const stemPx = f.stemH * rect.h;
@@ -470,7 +483,8 @@ export function drawMeadowLayer1Motion(ctx, entities, viewW, viewH, dominantSlot
   // --- LỚP 1F: 14 CÁNH HOA & LÁ BAY NHẸ TRONG GIÓ ---
   ctx.save();
   ctx.fillStyle = pal.petalColor;
-  for (const lf of entities.driftingLeaves) {
+  for (let i = 0; i < entities.driftingLeaves.length; i += stride) {
+    const lf = entities.driftingLeaves[i];
     const lx = ((lf.x + timeSec * lf.vx) % 1.15) - 0.07;
     const ly = (lf.y + timeSec * lf.vy + Math.sin(timeSec * 1.6 + lf.swayPhase) * 0.03) % 1.05;
     const px = toX(lx);

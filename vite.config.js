@@ -156,5 +156,18 @@ export default defineConfig(({ mode }) => ({
   },
   build: {
     target: 'esnext',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('pdfjs-dist')) return 'vendor-pdf';
+          if (id.includes('mammoth') || id.includes('jszip')) return 'vendor-docx';
+          if (id.includes('firebase')) return 'vendor-firebase';
+          if (id.includes('lucide-react')) return 'vendor-icons';
+          if (id.includes('react-dom') || id.includes('react/')) return 'vendor-react';
+          return undefined;
+        },
+      },
+    },
   },
 }));

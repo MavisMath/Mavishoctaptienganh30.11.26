@@ -1,0 +1,138 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn()
+        && request.auth.token.email != null
+        && request.auth.token.email.lower() == 'thamgiaovien2k4@gmail.com';
+    }
+
+    // Check that sensitive admin-governed fields were NOT altered by a non-admin client
+    function protectedFieldsUnchanged() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      return !changed.hasAny(['plan', 'tier', 'role', 'isBanned', 'trial', 'usage']);
+    }
+
+    // Valid one-time 24h Trial activation by owner (strictly free -> trial, trial.used: false -> true)
+    function isValidTrialActivation() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let prevPlan = resource.data.get('plan', 'free');
+      let prevTrialUsed = resource.data.get('trial', {}).get('used', false);
+      let nextTrial = request.resource.data.trial;
+      return prevPlan == 'free'
+        && prevTrialUsed == false
+        && !changed.hasAny(['role', 'isBanned'])
+        && request.resource.data.plan == 'trial'
+        && nextTrial is map
+        && nextTrial.used == true
+        && nextTrial.booksUsed == 0
+        && nextTrial.startedAt is string
+        && nextTrial.expiresAt is string;
+    }
+
+    // Valid monotonic usage/device update by owner (cannot self-upgrade plan, cannot reset trial.used, cannot reduce counters on same date)
+    function isValidUsageUpdate() {
+      let changed = request.resource.data.diff(resource.data).affectedKeys();
+      let prevUsage = resource.data.get('usage', {});
+      let nextUsage = request.resource.data.get('usage', prevUsage);
+      let prevDailyDate = prevUsage.get('lastDailyReset', '');
+      let nextDailyDate = nextUsage.get('lastDailyReset', '');
+      let prevDailyCount = prevUsage.get('dailyAiCount', 0);
+      let nextDailyCount = nextUsage.get('dailyAiCount', 0);
+
+      let prevMonth = prevUsage.get('lastMonthlyReset', '');
+      let nextMonth = nextUsage.get('lastMonthlyReset', '');
+      let prevMonthCount = prevUsage.get('monthlyBooksCount', 0);
+      let nextMonthCount = nextUsage.get('monthlyBooksCount', 0);
+
+      let dailyOk = (nextDailyDate == prevDailyDate && nextDailyCount >= prevDailyCount && nextDailyCount <= prevDailyCount + 1)
+        || (nextDailyDate > prevDailyDate && nextDailyCount >= 0 && nextDailyCount <= 1);
+
+      let monthlyOk = (nextMonth == prevMonth && nextMonthCount >= prevMonthCount && nextMonthCount <= prevMonthCount + 1)
+        || (nextMonth > prevMonth && nextMonthCount >= 0 && nextMonthCount <= 1);
+
+      let prevTrial = resource.data.get('trial', {});
+      let nextTrial = request.resource.data.get('trial', prevTrial);
+      let trialOk = !changed.hasAny(['trial'])
+        || (
+          nextTrial.get('used', false) == prevTrial.get('used', false)
+          && nextTrial.get('startedAt', null) == prevTrial.get('startedAt', null)
+          && nextTrial.get('expiresAt', null) == prevTrial.get('expiresAt', null)
+          && nextTrial.get('booksUsed', 0) >= prevTrial.get('booksUsed', 0)
+          && nextTrial.get('booksUsed', 0) <= prevTrial.get('booksUsed', 0) + 1
+        );
+
+      return !changed.hasAny(['plan', 'tier', 'role', 'isBanned'])
+        && dailyOk
+        && monthlyOk
+        && trialOk;
+    }
+
+    // Root user document: strictly protects plan, tier, role, isBanned, trial & usage
+    match /users/{userId} {
+      allow read: if isAdmin() || isOwner(userId);
+
+      allow create: if isAdmin() || (
+        isOwner(userId)
+        && request.resource.data.get('plan', 'free') == 'free'
+        && request.resource.data.get('tier', 'free') == 'free'
+        && request.resource.data.get('role', 'user') == 'user'
+        && request.resource.data.get('isBanned', false) == false
+        && request.resource.data.get('trial', {}).get('used', false) == false
+      );
+
+      allow update: if isAdmin() || (
+        isOwner(userId) && (
+          protectedFieldsUnchanged()
+          || isValidTrialActivation()
+          || isValidUsageUpdate()
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // Profile mirror subdocument: same protection against client plan/trial/usage spoofing
+    match /users/{userId}/profile/{docId} {
+      allow read: if isAdmin() || isOwner(userId);
+
+      allow create: if isAdmin() || (
+        isOwner(userId)
+        && request.resource.data.get('plan', 'free') == 'free'
+        && request.resource.data.get('tier', 'free') == 'free'
+        && request.resource.data.get('role', 'user') == 'user'
+        && request.resource.data.get('isBanned', false) == false
+        && request.resource.data.get('trial', {}).get('used', false) == false
+      );
+
+      allow update: if isAdmin() || (
+        isOwner(userId) && (
+          protectedFieldsUnchanged()
+          || isValidTrialActivation()
+          || isValidUsageUpdate()
+        )
+      );
+
+      allow delete: if isAdmin();
+    }
+
+    // User study data subcollections (flashcards, mistakes, roadmaps, dayExercises, selfStudy, studyLogs, worksheetCache)
+    match /users/{userId}/{subcol}/{document=**} {
+      allow read, write: if isAdmin() || (isOwner(userId) && subcol != 'profile');
+    }
+
+    // Public read-only focus status for iOS Shortcuts / MacroDroid / Windows Strict Focus
+    match /focusStatus/{userId} {
+      allow read: if true;
+      allow write: if isAdmin() || isOwner(userId);
+    }
+  }
+}

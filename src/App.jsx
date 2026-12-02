@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useRef, useMemo, lazy, Suspense } from 'react';
 import {
   PlusCircle,
   FolderOpen,
@@ -8,7 +8,7 @@ import {
   Star,
   SlidersHorizontal,
   BookOpenCheck,
-  Map,
+  Map as MapIcon,
   CheckCircle2,
   AlertCircle,
   Info,
@@ -26,7 +26,7 @@ import {
   Moon,
   Sun,
   Clock,
-  Image,
+  Image as ImageIcon,
   Palette,
   Film,
   Waves,
@@ -40,34 +40,82 @@ import {
   GraduationCap,
   Globe,
   ExternalLink,
+  Gem,
 } from 'lucide-react';
 import ThamieLogo from './components/ThamieLogo';
+import PinkButterflyIcon from './components/PinkButterflyIcon';
 import UploadZone from './components/UploadZone';
-import InteractiveExercise from './components/InteractiveExercise';
-import SavedLibrary from './components/SavedLibrary';
-import MistakeNotebook from './components/MistakeNotebook';
-import FlashcardDeck from './components/FlashcardDeck';
-import StudyRoadmap from './components/StudyRoadmap';
-import SelfStudyHub from './components/SelfStudyHub';
-import SelfStudyMiniPlayer from './components/SelfStudyMiniPlayer';
-import ZenWallpaperDock from './components/ZenWallpaperDock';
-import AdminDashboard from './components/AdminDashboard';
-import ProFeatureGate from './components/ProFeatureGate';
+import LiveClockText from './components/LiveClockText';
 import AmbientSkyCanvas from './components/AmbientSkyCanvas';
 import ClickBurstOverlay from './components/ClickBurstOverlay';
+import { UserAvatar } from './components/UserAvatar';
+import {
+  configureStudyTimerCallbacks,
+  hydrateStudyTimeFromState,
+  setTimerRuntimeFlags,
+  startStudyTimeTracker,
+  usePomodoroRunning,
+} from './utils/studyTimerStore';
 import {
   isSoundEnabled,
   toggleSoundEnabled,
   subscribeSoundEnabled,
-  playClick,
+  installAudioAutoUnlock,
+  unlockAudioContext,
+  playTap,
 } from './utils/soundEffects';
 import { useLanguage } from './context/LanguageContext';
 import { useTheme, getThemeModeIcon } from './context/ThemeContext';
-import FloatingAssistant from './components/FloatingAssistant';
 import HighlightTooltip from './components/HighlightTooltip';
-import ApiKeyModal from './components/ApiKeyModal';
-import AuthModal from './components/AuthModal';
-import UserProfileModal, { UserAvatar } from './components/UserProfileModal';
+import ErrorBoundary from './components/ErrorBoundary';
+import ProFeatureGate from './components/ProFeatureGate';
+
+// Resilient React.lazy wrapper: verifies default export and retries once on transient chunk fetch errors
+function lazyWithRetry(importer) {
+  return lazy(async () => {
+    try {
+      const mod = await importer();
+      if (!mod || !mod.default) {
+        throw new Error('Component module is missing a default export.');
+      }
+      return mod;
+    } catch (firstErr) {
+      await new Promise((r) => setTimeout(r, 300));
+      const retryMod = await importer();
+      if (!retryMod || !retryMod.default) {
+        throw firstErr;
+      }
+      return retryMod;
+    }
+  });
+}
+
+// Code-split heavy secondary tabs & modals so initial bundle loads fast on mobile & desktop
+const InteractiveExercise = lazyWithRetry(() => import('./components/InteractiveExercise'));
+const SavedLibrary = lazyWithRetry(() => import('./components/SavedLibrary'));
+const MistakeNotebook = lazyWithRetry(() => import('./components/MistakeNotebook'));
+const FlashcardDeck = lazyWithRetry(() => import('./components/FlashcardDeck'));
+const StudyRoadmap = lazyWithRetry(() => import('./components/StudyRoadmap'));
+const SelfStudyHub = lazyWithRetry(() => import('./components/SelfStudyHub'));
+const SelfStudyMiniPlayer = lazyWithRetry(() => import('./components/SelfStudyMiniPlayer'));
+const ZenWallpaperDock = lazyWithRetry(() => import('./components/ZenWallpaperDock'));
+const AdminDashboard = lazyWithRetry(() => import('./components/AdminDashboard'));
+const PricingModal = lazyWithRetry(() => import('./components/PricingModal'));
+const FloatingAssistant = lazyWithRetry(() => import('./components/FloatingAssistant'));
+const ApiKeyModal = lazyWithRetry(() => import('./components/ApiKeyModal'));
+const AuthModal = lazyWithRetry(() => import('./components/AuthModal'));
+const UserProfileModal = lazyWithRetry(() => import('./components/UserProfileModal'));
+
+function LazyTabFallback() {
+  return (
+    <div className="w-[calc(100%-24px)] sm:w-full max-w-2xl mx-auto py-12 px-4">
+      <div className="card-pastel p-8 flex flex-col items-center justify-center gap-3 text-center">
+        <div className="w-9 h-9 rounded-full border-2 border-[#E07A8B]/30 border-t-[#E07A8B] animate-spin" />
+        <span className="text-xs font-bold text-[#7D5D4E]">Đang tải...</span>
+      </div>
+    </div>
+  );
+}
 import {
   DEFAULT_DECK_ID,
   getApiKey,
@@ -115,6 +163,11 @@ import {
   saveUserProfileGroup,
   recordUserExerciseActivity,
   subscribeUserAccountControl,
+  activateUserTrial24h,
+  recordUserAiUsage,
+  recordUserRoadmapBookCreated,
+  loadCachedWorksheetFromCloud,
+  saveCachedWorksheetToCloud,
   saveUserFlashcardsGroup,
   saveUserMistakesGroup,
   saveUserSelfStudyGroup,
@@ -123,6 +176,15 @@ import {
   saveRoadmapDayExerciseToCloud,
   syncDailyFocusStatus,
 } from './services/userDataService';
+import {
+  checkAiQuota,
+  incrementGuestDailyAiUsage,
+} from './utils/planEntitlements';
+import {
+  computeWorksheetContentHash,
+  getLocalCachedWorksheet,
+  saveLocalCachedWorksheet,
+} from './utils/aiWorksheetCache';
 import {
   DEFAULT_MUSIC_PLAYLISTS,
   resolveNextTrackPointer,
@@ -133,6 +195,7 @@ import {
   checkServerApiStatus,
   parseDocumentToWorksheet,
   generateSimilarPractice,
+  setAiRuntimeContext,
 } from './services/geminiService';
 import { parseSharedQuizFromUrl } from './utils/shareLink';
 import {
@@ -161,15 +224,8 @@ export default function App() {
     toggleClickEffects,
     setAllEffects,
     setAllVisualEffects,
-    now,
     timeMeta,
   } = useTheme();
-
-  // Compact HH:MM clock (no seconds, cleaner visual rhythm)
-  const liveClockStr = useMemo(() => {
-    const pad = (n) => String(n).padStart(2, '0');
-    return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-  }, [now]);
 
   // Compact Navbar Dropdown State ('theme' | 'effects' | 'lang' | 'avatar' | 'apps' | null) & Mobile Quick Settings Sheet
   const [openNavMenu, setOpenNavMenu] = useState(null);
@@ -228,14 +284,17 @@ export default function App() {
   const [isProfileCloudSynced, setIsProfileCloudSynced] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showPricingModal, setShowPricingModal] = useState(false);
+  const [pricingHighlight, setPricingHighlight] = useState('pro');
+  const [pricingReason, setPricingReason] = useState('');
+  const [guestUsageTick, setGuestUsageTick] = useState(0);
   const [completedRoadmapsCount, setCompletedRoadmapsCount] = useState(0);
   const [roadmapSyncVersion, setRoadmapSyncVersion] = useState(0);
   const [dailyFocusState, setDailyFocusState] = useState(() => getDailyFocusState());
   const [selfStudyState, setSelfStudyState] = useState(() => getSelfStudyState());
   const [studyLogs, setStudyLogs] = useState(() => getStudyLogsMap());
-  const [isStudyTrackerPaused, setIsStudyTrackerPaused] = useState(false);
 
-  // Persistent Self-Study YouTube Music Player & Pomodoro State (lives at App level -> never interrupts on tab switch!)
+  // Persistent Self-Study YouTube Music Player State (Pomodoro & 1-sec Study Seconds live in isolated studyTimerStore!)
   const [musicCategory, setMusicCategory] = useState('motivation');
   const [musicIndex, setMusicIndex] = useState(0);
   const [musicPlaying, setMusicPlaying] = useState(false);
@@ -243,10 +302,32 @@ export default function App() {
   const [musicMuted, setMusicMuted] = useState(false);
   const [hasStartedMusic, setHasStartedMusic] = useState(false);
   const [miniPlayerDismissed, setMiniPlayerDismissed] = useState(false);
+  const [miniPlayerMinimized, setMiniPlayerMinimized] = useState(false);
 
-  const [pomodoroPhase, setPomodoroPhase] = useState('focus'); // 'focus' | 'break'
-  const [pomodoroSecondsLeft, setPomodoroSecondsLeft] = useState(25 * 60);
-  const [pomodoroRunning, setPomodoroRunning] = useState(false);
+  // Floating Butterfly Assistant visibility (persisted in localStorage so user can hide/show anytime)
+  const [showFloatingAssistant, setShowFloatingAssistant] = useState(() => {
+    try {
+      const raw = localStorage.getItem('thamie_assistant_visible_v1');
+      return raw === null ? true : raw !== 'false';
+    } catch {
+      return true;
+    }
+  });
+
+  const setFloatingAssistantVisible = useCallback((nextVal) => {
+    setShowFloatingAssistant((prev) => {
+      const resolved = typeof nextVal === 'function' ? nextVal(prev) : Boolean(nextVal);
+      try {
+        localStorage.setItem('thamie_assistant_visible_v1', resolved ? 'true' : 'false');
+      } catch {
+        // ignore storage quota errors
+      }
+      return resolved;
+    });
+  }, []);
+
+  // Only toggles on Start/Pause/Reset/Complete (NEVER re-renders App.jsx every second!)
+  const pomodoroRunning = usePomodoroRunning();
 
   const ytMountRef = useRef(null);
   const ytPlayerRef = useRef(null);
@@ -269,27 +350,40 @@ export default function App() {
   const [toasts, setToasts] = useState([]);
   const mainContentRef = useRef(null);
 
-  useEffect(() => subscribeSoundEnabled(setSoundEffectsEnabled), []);
+  useEffect(() => {
+    installAudioAutoUnlock();
+    return subscribeSoundEnabled(setSoundEffectsEnabled);
+  }, []);
 
   const handleToggleSoundEffects = useCallback(() => {
     const next = toggleSoundEnabled();
     setSoundEffectsEnabled(next);
   }, []);
 
-  // Gentle tactile wooden pop/tap sound on interactive UI clicks across the entire app
+  // Crisp Duolingo-style tap sound on interactive buttons, tabs & options across the entire app
+  // Uses capture phase so controls calling e.stopPropagation() (e.g. quiz choices) still trigger,
+  // and defers playTap() by 1 microtask so synchronous playSuccess/playError/playCelebration take priority.
   useEffect(() => {
     const handleGlobalUiClick = (e) => {
+      if (!isSoundEnabled()) return;
       const target = e.target;
       if (!target || typeof target.closest !== 'function') return;
       if (target.closest('[data-sound-toggle="true"], [data-no-click-sound="true"]')) return;
       const interactive = target.closest(
-        'button, [role="tab"], [role="button"], [role="menuitemradio"], [role="option"], input[type="radio"], input[type="checkbox"], label'
+        'button, a, [role="tab"], [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], input[type="radio"], input[type="checkbox"], label'
       );
-      if (!interactive || interactive.disabled) return;
-      playClick();
+      if (!interactive || interactive.disabled || interactive.dataset?.selfClickSound === 'true') {
+        return;
+      }
+      unlockAudioContext();
+      // Defer to the next macrotask (~1ms) so capture + target + React onClick finish first;
+      // if React onClick triggers playSuccess/playError/playCelebration, playTap auto-suppresses.
+      window.setTimeout(() => {
+        playTap();
+      }, 0);
     };
-    window.addEventListener('click', handleGlobalUiClick, { passive: true });
-    return () => window.removeEventListener('click', handleGlobalUiClick);
+    window.addEventListener('click', handleGlobalUiClick, { capture: true, passive: true });
+    return () => window.removeEventListener('click', handleGlobalUiClick, { capture: true });
   }, []);
 
   const handleEnterZenMode = useCallback(() => {
@@ -377,11 +471,105 @@ export default function App() {
 
   const activeDocument = documents.find((d) => d.id === activeDocId) || null;
   const unresolvedMistakeCount = mistakes.filter((m) => !m.mastered).length;
+  // Minute-only tick ONLY when Trial 24h is active (keeps countdown fresh with 0 timer re-renders for Free/Pro/Premium)
+  const [trialMinuteTick, setTrialMinuteTick] = useState(0);
+  useEffect(() => {
+    if (userProfile?.plan !== 'trial') return undefined;
+    const id = window.setInterval(() => {
+      if (!document.hidden) setTrialMinuteTick((n) => n + 1);
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, [userProfile?.plan]);
+
   // Always let requests run directly against /api/gemini without blocking users to enter a key
   const isAiReady = true;
-  const { isAdmin, isBanned: isUserBanned, hasProAccess } = resolveUserAccess(
-    authUser,
-    userProfile
+  const userAccess = useMemo(
+    () => resolveUserAccess(authUser, userProfile, Date.now()),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [authUser, userProfile, trialMinuteTick, guestUsageTick]
+  );
+  const {
+    isAdmin,
+    isBanned: isUserBanned,
+    hasProAccess,
+    hasRoadmapAccess,
+  } = userAccess;
+
+  // Keep geminiService runtime context synced with current UID & effective 4-tier plan (Model Routing + Anti-Abuse)
+  useEffect(() => {
+    setAiRuntimeContext({
+      uid: authUser?.uid || '',
+      plan: userAccess.effectivePlan,
+    });
+  }, [authUser?.uid, userAccess.effectivePlan]);
+
+  const openPricingModal = useCallback((highlight = 'pro', reason = '') => {
+    setPricingHighlight(highlight || 'pro');
+    setPricingReason(reason || '');
+    setShowPricingModal(true);
+  }, []);
+
+  const handleStartTrial24h = useCallback(async () => {
+    if (!authUser?.uid) {
+      setShowPricingModal(false);
+      setShowAuthModal(true);
+      notify('Đăng nhập Google để mở ngay 24h dùng thử Pro miễn phí nhé!', 'info');
+      return;
+    }
+    try {
+      const res = await activateUserTrial24h(authUser.uid, userProfile);
+      setUserProfile(res.profile);
+      saveLocalUserProfile(res.profile);
+      setShowPricingModal(false);
+      notify(
+        '✨ Đã kích hoạt Dùng thử Pro miễn phí 24h! Mở khóa Lộ trình sách mẫu (≤ 20 trang, 3 ngày) & Chế độ Kỷ luật.',
+        'success'
+      );
+    } catch (err) {
+      notify(err?.message || 'Không thể kích hoạt dùng thử 24h lúc này.', 'error');
+    }
+  }, [authUser?.uid, userProfile, notify]);
+
+  const handleConsumeAiUsage = useCallback(() => {
+    if (userAccess.isAdmin || userAccess.isPremium) return;
+    if (authUser?.uid) {
+      recordUserAiUsage(authUser.uid, userProfile?.usage)
+        .then((nextUsage) => {
+          setUserProfile((prev) => {
+            const next = { ...prev, usage: nextUsage };
+            saveLocalUserProfile(next);
+            return next;
+          });
+        })
+        .catch(() => {});
+    } else {
+      incrementGuestDailyAiUsage();
+      setGuestUsageTick((v) => v + 1);
+    }
+  }, [authUser?.uid, userAccess.isAdmin, userAccess.isPremium, userProfile?.usage]);
+
+  const handleRoadmapBookCreated = useCallback(
+    ({ isTrialMode = false } = {}) => {
+      if (!authUser?.uid || userAccess.isAdmin || userAccess.isPremium) return;
+      recordUserRoadmapBookCreated(authUser.uid, {
+        currentUsage: userProfile?.usage,
+        currentTrial: userProfile?.trial,
+        isTrialMode,
+      })
+        .then(({ usage: nextUsage, trial: nextTrial }) => {
+          setUserProfile((prev) => {
+            const next = {
+              ...prev,
+              usage: nextUsage,
+              ...(nextTrial ? { trial: nextTrial } : {}),
+            };
+            saveLocalUserProfile(next);
+            return next;
+          });
+        })
+        .catch(() => {});
+    },
+    [authUser?.uid, userAccess.isAdmin, userAccess.isPremium, userProfile?.usage, userProfile?.trial]
   );
 
   // Check whether backend /api/gemini has GEMINI_API_KEY configured on startup & when modal closes
@@ -454,6 +642,7 @@ export default function App() {
       if (result.selfStudy) {
         const syncedSelfStudy = saveSelfStudyState(result.selfStudy);
         setSelfStudyState(syncedSelfStudy);
+        hydrateStudyTimeFromState(syncedSelfStudy);
       }
       if (result.studyLogs) {
         const syncedLogs = saveStudyLogsMap(result.studyLogs);
@@ -508,31 +697,41 @@ export default function App() {
     };
   }, [notify, refreshCompletedRoadmapsCount]);
 
-  // Subscribe in real-time to Admin control flags (`role`, `tier`, `isBanned`) on users/{uid}
+  // Subscribe in real-time to Admin/Plan flags (`role`, `plan`, `tier`, `trial`, `usage`, `isBanned`) on users/{uid}
   useEffect(() => {
     if (!authUser?.uid) return undefined;
     return subscribeUserAccountControl(authUser.uid, (flags) => {
-      let upgradedToProNow = false;
+      let upgradedPlanLabel = '';
       setUserProfile((prev) => {
-        if (
+        const same =
           prev?.role === flags.role &&
           prev?.tier === flags.tier &&
-          Boolean(prev?.isBanned) === Boolean(flags.isBanned)
+          prev?.plan === flags.plan &&
+          Boolean(prev?.isBanned) === Boolean(flags.isBanned) &&
+          JSON.stringify(prev?.trial || null) === JSON.stringify(flags.trial || null) &&
+          JSON.stringify(prev?.usage || null) === JSON.stringify(flags.usage || null);
+        if (same) return prev;
+        if (
+          (prev?.plan === 'free' || prev?.plan === 'trial' || prev?.tier === 'free') &&
+          (flags.plan === 'pro' || flags.plan === 'premium') &&
+          !flags.isBanned
         ) {
-          return prev;
-        }
-        if (prev?.tier === 'free' && flags.tier === 'pro' && !flags.isBanned) {
-          upgradedToProNow = true;
+          upgradedPlanLabel = flags.plan === 'premium' ? 'Premium' : 'Pro';
         }
         const next = { ...prev, ...flags };
         saveLocalUserProfile(next);
         return next;
       });
-      if (upgradedToProNow) {
-        notify(t('toasts.proActivated'), 'success');
+      if (upgradedPlanLabel) {
+        notify(
+          upgradedPlanLabel === 'Premium'
+            ? '💎 Tài khoản của bạn đã được nâng cấp lên gói Premium (Không giới hạn)!'
+            : t('toasts.proActivated'),
+          'success'
+        );
       }
     });
-  }, [authUser?.uid, notify]);
+  }, [authUser?.uid, notify, t]);
 
   // Close all open modals & pause Self-Study playback immediately if account becomes banned realtime
   useEffect(() => {
@@ -540,7 +739,6 @@ export default function App() {
     setShowProfileModal(false);
     setShowApiModal(false);
     setShowAuthModal(false);
-    setPomodoroRunning(false);
     setMusicPlaying(false);
     try {
       ytPlayerRef.current?.pauseVideo?.();
@@ -930,19 +1128,32 @@ export default function App() {
       }
     }
     setMusicPlaying(false);
+    setMiniPlayerMinimized(false);
     setMiniPlayerDismissed(true);
   }, []);
 
-  // Pomodoro Countdown Tick (runs across ALL tabs!)
+  const handleShowMiniPlayer = useCallback(() => {
+    setHasStartedMusic(true);
+    setMiniPlayerMinimized(false);
+    setMiniPlayerDismissed(false);
+  }, []);
+
+  const handleHideAssistant = useCallback(() => {
+    setFloatingAssistantVisible(false);
+    notify(t('nav.assistantHiddenToast'), 'info');
+  }, [setFloatingAssistantVisible, notify, t]);
+
+  // Sync ban & music playback flags into isolated external studyTimerStore (zero 1-sec App.jsx re-renders!)
   useEffect(() => {
-    if (!pomodoroRunning || isUserBanned) return undefined;
-    const timer = window.setInterval(() => {
-      setPomodoroSecondsLeft((prev) => {
-        if (prev > 1) return prev - 1;
-        // Phase complete! Play gentle bell & switch Focus <-> Break
+    setTimerRuntimeFlags({ isBanned: isUserBanned, isMusicPlaying: musicPlaying });
+  }, [isUserBanned, musicPlaying]);
+
+  // Wire low-frequency callbacks: App.jsx ONLY updates on Pomodoro completion or whole-minute rollovers (1x/60s)!
+  useEffect(() => {
+    configureStudyTimerCallbacks({
+      onPomodoroComplete: (finishedPhase) => {
         playGameSound('pomodoro_bell', false);
-        setPomodoroRunning(false);
-        if (pomodoroPhase === 'focus') {
+        if (finishedPhase === 'focus') {
           setSelfStudyState((cur) =>
             saveSelfStudyState({
               ...cur,
@@ -951,31 +1162,59 @@ export default function App() {
           );
           setStats((curStats) => awardUserProgress(curStats, 15, false));
           notify(t('selfStudy.pomoFocusDoneToast'), 'success');
-          setPomodoroPhase('break');
-          return 5 * 60;
+        } else {
+          notify(t('selfStudy.pomoBreakDoneToast'), 'info');
         }
-        notify(t('selfStudy.pomoBreakDoneToast'), 'info');
-        setPomodoroPhase('focus');
-        return 25 * 60;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [pomodoroRunning, pomodoroPhase, isUserBanned, notify, t]);
+      },
+      onStudyMinuteChange: (snap) => {
+        setSelfStudyState((prev) => {
+          const base =
+            prev.date === snap.date
+              ? prev
+              : normalizeSelfStudyState({
+                  ...prev,
+                  date: snap.date,
+                  actualStudySeconds: 0,
+                  actualStudyMinutes: 0,
+                  completedPomodorosToday: 0,
+                });
+          const nextState = {
+            ...base,
+            date: snap.date,
+            actualStudySeconds: snap.actualStudySeconds,
+            actualStudyMinutes: snap.actualStudyMinutes,
+          };
+          saveSelfStudyState(nextState);
+          return nextState;
+        });
+      },
+      onStudyCheckpointSave: (snap) => {
+        const cur = selfStudyRef.current;
+        const base =
+          cur.date === snap.date
+            ? cur
+            : normalizeSelfStudyState({
+                ...cur,
+                date: snap.date,
+                actualStudySeconds: 0,
+                actualStudyMinutes: 0,
+                completedPomodorosToday: 0,
+              });
+        saveSelfStudyState({
+          ...base,
+          date: snap.date,
+          actualStudySeconds: snap.actualStudySeconds,
+          actualStudyMinutes: snap.actualStudyMinutes,
+        });
+      },
+    });
+  }, [notify, t]);
 
-  const handleSwitchPomodoroPhase = useCallback((phase) => {
-    setPomodoroRunning(false);
-    setPomodoroPhase(phase);
-    setPomodoroSecondsLeft(phase === 'break' ? 5 * 60 : 25 * 60);
+  // Hydrate & start isolated external 1-sec study timer store once on mount
+  useEffect(() => {
+    hydrateStudyTimeFromState(selfStudyRef.current);
+    return startStudyTimeTracker();
   }, []);
-
-  const handleTogglePomodoro = useCallback(() => {
-    setPomodoroRunning((r) => !r);
-  }, []);
-
-  const handleResetPomodoro = useCallback(() => {
-    setPomodoroRunning(false);
-    setPomodoroSecondsLeft(pomodoroPhase === 'break' ? 5 * 60 : 25 * 60);
-  }, [pomodoroPhase]);
 
   const handleSaveDailyStudyLog = useCallback(
     async (logPayload, { silent = false } = {}) => {
@@ -1013,101 +1252,6 @@ export default function App() {
     },
     [authUser?.uid, refreshCompletedRoadmapsCount]
   );
-
-  // Automatic Real Study Time Tracker (`actualStudyMinutes` — pauses automatically if leaving tab > 2 minutes!)
-  useEffect(() => {
-    if (isUserBanned) return undefined;
-
-    let lastTouchThrottle = 0;
-    const markUserActive = () => {
-      const nowMs = Date.now();
-      if (nowMs - lastTouchThrottle < 4000) return;
-      lastTouchThrottle = nowMs;
-      lastActivityMsRef.current = nowMs;
-      if (!document.hidden) {
-        hiddenSinceMsRef.current = null;
-        setIsStudyTrackerPaused(false);
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.hidden) {
-        hiddenSinceMsRef.current = Date.now();
-      } else {
-        hiddenSinceMsRef.current = null;
-        lastActivityMsRef.current = Date.now();
-        setIsStudyTrackerPaused(false);
-      }
-    };
-
-    const handleBeforeUnload = () => {
-      saveSelfStudyState(selfStudyRef.current);
-    };
-
-    window.addEventListener('pointerdown', markUserActive, { passive: true });
-    window.addEventListener('keydown', markUserActive, { passive: true });
-    window.addEventListener('scroll', markUserActive, { passive: true });
-    window.addEventListener('mousemove', markUserActive, { passive: true });
-    document.addEventListener('visibilitychange', handleVisibility);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-
-    let unsavedTicks = 0;
-    const tickTimer = window.setInterval(() => {
-      const nowMs = Date.now();
-      const todayKey = getLocalTodayDateString();
-
-      // Pause immediately if user left the tab for more than 2 minutes (120,000 ms)
-      const awayOverTwoMin =
-        document.hidden &&
-        hiddenSinceMsRef.current !== null &&
-        nowMs - hiddenSinceMsRef.current > 120000;
-
-      // Also pause if visible tab has been completely untouched for > 10 min while idle
-      const idleWhileVisible =
-        !document.hidden &&
-        nowMs - lastActivityMsRef.current > 600000 &&
-        !pomodoroRunning &&
-        !musicPlaying;
-
-      if (awayOverTwoMin || idleWhileVisible) {
-        setIsStudyTrackerPaused(true);
-        return;
-      }
-
-      setIsStudyTrackerPaused(false);
-      unsavedTicks += 1;
-
-      setSelfStudyState((prev) => {
-        const base =
-          prev.date === todayKey
-            ? prev
-            : normalizeSelfStudyState({ ...prev, date: todayKey, actualStudySeconds: 0, actualStudyMinutes: 0, completedPomodorosToday: 0 });
-        const nextSeconds = (base.actualStudySeconds || 0) + 1;
-        const nextMinutes = Math.floor(nextSeconds / 60);
-        const nextState = {
-          ...base,
-          date: todayKey,
-          actualStudySeconds: nextSeconds,
-          actualStudyMinutes: nextMinutes,
-        };
-        if (unsavedTicks >= 15 || nextMinutes !== base.actualStudyMinutes) {
-          unsavedTicks = 0;
-          saveSelfStudyState(nextState);
-        }
-        return nextState;
-      });
-    }, 1000);
-
-    return () => {
-      window.clearInterval(tickTimer);
-      window.removeEventListener('pointerdown', markUserActive);
-      window.removeEventListener('keydown', markUserActive);
-      window.removeEventListener('scroll', markUserActive);
-      window.removeEventListener('mousemove', markUserActive);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-    };
-  }, [isUserBanned, pomodoroRunning, musicPlaying]);
 
   // Strict Focus Mode ("Chế độ Kỷ luật — Khóa App Giải Trí") live daily status calculation
   const focusUid = useMemo(
@@ -1272,6 +1416,7 @@ export default function App() {
       saveDailyFocusState(freshFocus);
       if (cleanGuest.selfStudy) {
         setSelfStudyState(cleanGuest.selfStudy);
+        hydrateStudyTimeFromState(cleanGuest.selfStudy);
       }
       setStudyLogs({});
       setRoadmapSyncVersion((v) => v + 1);
@@ -1347,7 +1492,7 @@ export default function App() {
     );
   };
 
-  // Convert uploaded document -> interactive worksheet (with full RAG context & optional Listening audio)
+  // Convert uploaded document -> interactive worksheet (0-token Content-Hash Cache + Daily Quota + RAG + Audio)
   const handleGenerateWorksheet = async ({
     images,
     textContent,
@@ -1359,14 +1504,11 @@ export default function App() {
   }) => {
     setIsProcessing(true);
     try {
-      const worksheet = await parseDocumentToWorksheet({
-        apiKey,
-        model,
-        images,
+      const contentHash = computeWorksheetContentHash({
         textContent,
-        answerKeyImages,
+        images,
         answerKeyText,
-        ragContext,
+        answerKeyImages,
       });
 
       const compactRagContext = ragContext
@@ -1379,8 +1521,91 @@ export default function App() {
           }
         : null;
 
+      // 1. Check 0-token Cache first (existing doc -> localStorage cache -> Firestore cache)
+      const existingSameDoc = contentHash
+        ? documents.find((d) => d.contentHash && d.contentHash === contentHash)
+        : null;
+      if (existingSameDoc) {
+        setActiveDocId(existingSameDoc.id);
+        setLastQuickView('study');
+        setActiveTab('study');
+        notify(
+          `⚡ Mở lại ngay "${existingSameDoc.worksheet?.title || 'bài tập'}" từ bộ nhớ đệm (0 token AI)!`,
+          'success'
+        );
+        return;
+      }
+
+      let cachedWorksheet = contentHash ? getLocalCachedWorksheet(contentHash) : null;
+      if (!cachedWorksheet && contentHash && authUser?.uid) {
+        cachedWorksheet = await loadCachedWorksheetFromCloud(authUser.uid, contentHash);
+        if (cachedWorksheet) {
+          saveLocalCachedWorksheet(contentHash, cachedWorksheet);
+        }
+      }
+
+      if (cachedWorksheet) {
+        const cachedDoc = {
+          id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          contentHash,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          sourcePreview,
+          ragContext: compactRagContext,
+          ragVerified: false,
+          audioAttachment: audioAttachment || null,
+          worksheet: cachedWorksheet,
+          userAnswers: {},
+          hintLevels: {},
+          assistedItems: {},
+          gradedResult: null,
+        };
+        setDocuments((prev) => [cachedDoc, ...prev]);
+        setActiveDocId(cachedDoc.id);
+        setLastQuickView('study');
+        setActiveTab('study');
+        notify(
+          `⚡ Đã tải "${cachedWorksheet.title}" từ bộ nhớ cache (0 token AI, không trừ lượt hôm nay)!`,
+          'success'
+        );
+        return;
+      }
+
+      // 2. Cache MISS -> Enforce Daily AI Quota before calling AI
+      const quota = checkAiQuota(userAccess);
+      if (!quota.allowed) {
+        const reason =
+          userAccess.isFree
+            ? `Gói Free giới hạn ${quota.limit} lượt tạo bài AI/ngày. Hãy dùng thử Pro 24h miễn phí hoặc nâng cấp để tiếp tục học!`
+            : `Bạn đã dùng hết ${quota.limit} lượt AI hôm nay của gói ${userAccess.spec?.name || 'hiện tại'}. Nâng cấp Premium để dùng Không giới hạn!`;
+        notify(reason, 'info');
+        openPricingModal(userAccess.isPro ? 'premium' : 'pro', reason);
+        return;
+      }
+
+      const worksheet = await parseDocumentToWorksheet({
+        apiKey,
+        model,
+        images,
+        textContent,
+        answerKeyImages,
+        answerKeyText,
+        ragContext,
+      });
+
+      handleConsumeAiUsage();
+
+      // Save result JSON to local + cloud cache so re-opening/re-uploading costs 0 tokens
+      if (contentHash) {
+        saveLocalCachedWorksheet(contentHash, worksheet);
+        if (authUser?.uid) {
+          saveCachedWorksheetToCloud(authUser.uid, contentHash, worksheet).catch(() => {});
+        }
+      }
+
       const newDoc = {
         id: `doc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        contentHash,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         sourcePreview,
@@ -1550,6 +1775,14 @@ export default function App() {
 
   // Infinite Practice Mode ("Biến hóa đề tương tự")
   const handleGenerateRemix = async (currentWorksheet, theme) => {
+    const quota = checkAiQuota(userAccess);
+    if (!quota.allowed) {
+      const reason = `Bạn đã dùng hết ${quota.limit} lượt tạo bài AI hôm nay. Nâng cấp Pro hoặc Premium để biến hóa đề không giới hạn!`;
+      notify(reason, 'info');
+      openPricingModal(userAccess.isPro ? 'premium' : 'pro', reason);
+      return;
+    }
+
     setIsRemixing(true);
     try {
       const remixed = await generateSimilarPractice({
@@ -1558,6 +1791,8 @@ export default function App() {
         currentWorksheet,
         theme,
       });
+
+      handleConsumeAiUsage();
 
       const newDoc = {
         id: `remix_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
@@ -1787,9 +2022,24 @@ export default function App() {
         {
           id: 'roadmap',
           label: t('nav.roadmap'),
-          icon: Map,
-          badge: !hasProAccess ? t('nav.proBadge') : null,
-          badgeStyle: 'bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]',
+          icon: MapIcon,
+          badge: userAccess.isTrialActive
+            ? userAccess.trialBadgeText
+            : userAccess.isPremium
+              ? 'PREMIUM'
+              : userAccess.isPro
+                ? 'PRO'
+                : t('nav.proBadge'),
+          mobileBadge: userAccess.isTrialActive
+            ? 'Trial'
+            : userAccess.isPremium
+              ? 'VIP'
+              : 'PRO',
+          badgeStyle: userAccess.isTrialActive
+            ? 'bg-sky-100 text-sky-800 border border-sky-300'
+            : userAccess.isPremium
+              ? 'bg-violet-100 text-violet-800 border border-violet-300'
+              : 'bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]',
         },
         {
           id: 'library',
@@ -1840,7 +2090,7 @@ export default function App() {
   // FULL-SCREEN LOCKDOWN when non-admin user is banned (`isBanned === true`) on login or realtime via onSnapshot
   if (isUserBanned) {
     return (
-      <div className="min-h-screen relative flex items-center justify-center p-4">
+      <div className="min-h-[100dvh] relative flex items-center justify-center p-4">
         <AmbientSkyCanvas effectsEnabled={ambientEffectsEnabled} />
         <ClickBurstOverlay />
         <div className="relative z-10 w-full max-w-lg rounded-3xl bg-[#FFFDF5]/95 backdrop-blur-md border-2 border-[#FF8B94] shadow-float overflow-hidden animate-pop-in">
@@ -1888,7 +2138,7 @@ export default function App() {
   }
 
   return (
-    <div className="min-h-screen relative flex flex-col max-w-full overflow-x-clip">
+    <div className="min-h-[100dvh] relative flex flex-col max-w-full overflow-x-clip">
       {/* Layer 1 Video/Photo or Minimal Backdrop + Layer 2 Living Sky & Nature Effects */}
       <AmbientSkyCanvas zenMode={isZenMode} effectsEnabled={ambientEffectsEnabled} />
       {/* Top-most Full-Screen Click-Burst Overlay (z-[9999] — fires everywhere on pointerdown!) */}
@@ -1956,7 +2206,7 @@ export default function App() {
               {openNavMenu === 'apps' && (
                 <div
                   role="menu"
-                  className="absolute left-0 mt-2 w-[332px] sm:w-[364px] max-w-[92vw] max-h-[82vh] overflow-y-auto rounded-2xl card-pastel p-3 z-50 animate-pop-in"
+                  className="absolute left-0 mt-2 w-[332px] sm:w-[364px] max-w-[92vw] max-h-[82dvh] overflow-y-auto rounded-2xl card-pastel p-3 z-50 animate-pop-in"
                 >
                   <div className="px-1 pb-2.5">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
@@ -2222,7 +2472,7 @@ export default function App() {
                 <span aria-hidden="true" className="text-xs leading-none">
                   {activeThemeIcon}
                 </span>
-                <span className="font-mono tracking-tight text-xs">{liveClockStr}</span>
+                <LiveClockText className="font-mono tracking-tight text-xs" />
               </button>
 
               {openNavMenu === 'theme' && (
@@ -2243,7 +2493,7 @@ export default function App() {
                           : 'text-[#7D5D4E] hover:text-[#5C4033]'
                       }`}
                     >
-                      <Image className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
+                      <ImageIcon className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
                       <span className="truncate">{t('theme.bgScenic')}</span>
                     </button>
                     <button
@@ -2563,6 +2813,34 @@ export default function App() {
                       </>
                     )}
                   </button>
+
+                  <div className="my-1 border-t border-black/[0.06]" />
+
+                  {/* Toggle 3: Show / Hide Floating Butterfly Assistant */}
+                  <button
+                    type="button"
+                    role="menuitemcheckbox"
+                    data-assistant-toggle="true"
+                    aria-checked={showFloatingAssistant}
+                    onClick={() => setFloatingAssistantVisible((v) => !v)}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+                  >
+                    <span className="inline-flex items-center gap-2 text-xs font-bold text-[#5C4033] truncate">
+                      <PinkButterflyIcon size={17} className="shrink-0" />
+                      <span className="truncate">{t('nav.showAssistant')}</span>
+                    </span>
+                    <span
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                        showFloatingAssistant ? 'bg-[#E07A8B]' : 'bg-black/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                          showFloatingAssistant ? 'translate-x-4' : 'translate-x-1'
+                        }`}
+                      />
+                    </span>
+                  </button>
                 </div>
               )}
             </div>
@@ -2697,7 +2975,7 @@ export default function App() {
                         {authUser.email}
                       </div>
                     )}
-                    <div className="flex items-center gap-2 mt-2">
+                    <div className="flex items-center gap-2 mt-2 flex-wrap">
                       <span
                         title={t('nav.streakTitle')}
                         className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#FFF0F1] text-xs font-bold text-[#C4454F]"
@@ -2712,11 +2990,58 @@ export default function App() {
                         <Star className="w-3.5 h-3.5 text-[#D9A526]" strokeWidth={1.75} />
                         {stats.xp} XP
                       </span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-extrabold ${
+                          userAccess.isPremium
+                            ? 'bg-violet-100 text-violet-800'
+                            : userAccess.isPro
+                              ? 'bg-[#FFF3CC] text-[#8F6500]'
+                              : userAccess.isTrialActive
+                                ? 'bg-sky-100 text-sky-800'
+                                : 'bg-white/80 text-[#7D5D4E]'
+                        }`}
+                      >
+                        {userAccess.isPremium
+                          ? 'PREMIUM'
+                          : userAccess.isPro
+                            ? 'PRO'
+                            : userAccess.isTrialActive
+                              ? userAccess.trialBadgeText
+                              : 'Free'}
+                      </span>
+                    </div>
+                    <div className="mt-2 pt-1.5 border-t border-black/[0.06] text-[11px] font-bold text-[#7D5D4E] flex items-center justify-between">
+                      {userAccess.isPremium ? (
+                        <span className="text-violet-700 inline-flex items-center gap-1">
+                          <Sparkles className="w-3 h-3" /> Dung lượng AI: Không giới hạn
+                        </span>
+                      ) : (
+                        <span>
+                          AI hôm nay: {userAccess.dailyAiCount}/{userAccess.dailyAiLimit} lượt
+                        </span>
+                      )}
                     </div>
                   </div>
 
                   {/* Action Links */}
                   <div className="space-y-0.5">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenNavMenu(null);
+                        openPricingModal(userAccess.isPro ? 'premium' : 'pro');
+                      }}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-bold text-[#8F6500] bg-[#FFF8E3]/80 hover:bg-[#FFF3CC] flex items-center gap-2.5 transition-colors"
+                    >
+                      {userAccess.isPremium ? (
+                        <Gem className="w-4 h-4 text-violet-600 shrink-0" strokeWidth={1.75} />
+                      ) : (
+                        <Crown className="w-4 h-4 text-[#D9A526] shrink-0" strokeWidth={1.75} />
+                      )}
+                      <span>{userAccess.isPremium ? 'Gói Premium · Không giới hạn' : 'Bảng giá & Nâng cấp'}</span>
+                    </button>
+
                     <button
                       type="button"
                       role="menuitem"
@@ -2760,6 +3085,31 @@ export default function App() {
                     >
                       <SlidersHorizontal className="w-4 h-4 text-[#7D5D4E] shrink-0" strokeWidth={1.75} />
                       <span>{t('nav.settingsMenu')}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitemcheckbox"
+                      data-assistant-toggle="true"
+                      aria-checked={showFloatingAssistant}
+                      onClick={() => setFloatingAssistantVisible((v) => !v)}
+                      className="w-full px-3 py-2 rounded-xl text-xs font-bold text-[#5C4033] hover:bg-black/[0.04] flex items-center justify-between gap-2 transition-colors"
+                    >
+                      <span className="inline-flex items-center gap-2.5 truncate">
+                        <PinkButterflyIcon size={18} className="shrink-0" />
+                        <span className="truncate">{t('nav.showAssistant')}</span>
+                      </span>
+                      <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          showFloatingAssistant ? 'bg-[#E07A8B]' : 'bg-black/15'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-sm transition-transform ${
+                            showFloatingAssistant ? 'translate-x-4' : 'translate-x-1'
+                          }`}
+                        />
+                      </span>
                     </button>
                   </div>
 
@@ -2887,171 +3237,183 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'study' && activeDocument && (
-          <InteractiveExercise
-            documentRecord={activeDocument}
-            apiKey={apiKey}
-            isAiReady={isAiReady}
-            model={model}
-            flashcards={flashcards}
-            flashcardDecks={flashcardDecks}
-            isStudentMode={isStudentMode}
-            onUpdateDocument={handleUpdateDocument}
-            onExerciseGraded={handleExerciseGraded}
-            onSaveFlashcard={handleAddFlashcard}
-            onSaveVocabBatch={handleSaveVocabBatch}
-            onGenerateRemix={handleGenerateRemix}
-            isRemixing={isRemixing}
-            onBackToUpload={() => {
-              setLastQuickView('upload');
-              setActiveTab('upload');
-            }}
-            onOpenApiKeyModal={() => setShowApiModal(true)}
-            onNotify={notify}
-          />
-        )}
-
-        {activeTab === 'roadmap' && !isStudentMode && (
-          hasProAccess ? (
-            <StudyRoadmap
-              authUserId={authUser?.uid || null}
-              syncVersion={roadmapSyncVersion}
+        <ErrorBoundary
+          resetKey={activeTab}
+          onBackHome={() => {
+            setLastQuickView('upload');
+            setActiveTab('upload');
+          }}
+        >
+        <Suspense fallback={<LazyTabFallback />}>
+          {activeTab === 'study' && activeDocument && (
+            <InteractiveExercise
+              documentRecord={activeDocument}
               apiKey={apiKey}
-              model={model}
               isAiReady={isAiReady}
+              model={model}
+              userAccess={userAccess}
               flashcards={flashcards}
               flashcardDecks={flashcardDecks}
-              mistakes={mistakes}
-              onMarkMistakeMastered={handleMarkMistakeMastered}
+              isStudentMode={isStudentMode}
+              onUpdateDocument={handleUpdateDocument}
               onExerciseGraded={handleExerciseGraded}
-              onRoadmapCompletedToday={handleRoadmapCompletedToday}
               onSaveFlashcard={handleAddFlashcard}
               onSaveVocabBatch={handleSaveVocabBatch}
-              onOpenApiKeyModal={() => setShowApiModal(true)}
-              onActiveRoadmapDocChange={setActiveRoadmapDoc}
-              onNotify={notify}
-            />
-          ) : (
-            <ProFeatureGate
-              featureName="Học theo lộ trình sách PDF"
-              isSignedIn={Boolean(authUser)}
-              userEmail={authUser?.email || ''}
-              onOpenAuth={() => setShowAuthModal(true)}
-              onGoToFreeStudy={() => {
+              onGenerateRemix={handleGenerateRemix}
+              isRemixing={isRemixing}
+              onBackToUpload={() => {
                 setLastQuickView('upload');
                 setActiveTab('upload');
               }}
+              onOpenApiKeyModal={() => setShowApiModal(true)}
+              onOpenPricing={openPricingModal}
+              onNotify={notify}
             />
-          )
-        )}
+          )}
 
-        {activeTab === 'library' && (
-          <SavedLibrary
-            documents={documents}
-            activeDocId={activeDocId}
-            onOpenDocument={handleOpenDocument}
-            onDeleteDocument={handleDeleteDocument}
-            onCreateNew={() => {
-              setLastQuickView('upload');
-              setActiveTab('upload');
-            }}
-            onLoadDemo={handleLoadDemo}
-          />
-        )}
+          {activeTab === 'roadmap' && !isStudentMode && (
+            Boolean(userAccess?.hasRoadmapAccess) ? (
+              <StudyRoadmap
+                authUserId={authUser?.uid || null}
+                syncVersion={roadmapSyncVersion}
+                apiKey={apiKey}
+                model={model}
+                isAiReady={isAiReady}
+                userAccess={userAccess}
+                flashcards={flashcards}
+                flashcardDecks={flashcardDecks}
+                mistakes={mistakes}
+                onMarkMistakeMastered={handleMarkMistakeMastered}
+                onExerciseGraded={handleExerciseGraded}
+                onRoadmapCompletedToday={handleRoadmapCompletedToday}
+                onRoadmapBookCreated={handleRoadmapBookCreated}
+                onAiUsageConsumed={handleConsumeAiUsage}
+                onSaveFlashcard={handleAddFlashcard}
+                onSaveVocabBatch={handleSaveVocabBatch}
+                onOpenApiKeyModal={() => setShowApiModal(true)}
+                onOpenPricing={openPricingModal}
+                onActiveRoadmapDocChange={setActiveRoadmapDoc}
+                onNotify={notify}
+              />
+            ) : (
+              <ProFeatureGate
+                featureName="Học theo lộ trình sách PDF"
+                isSignedIn={Boolean(authUser?.uid)}
+                userEmail={authUser?.email || ''}
+                userAccess={userAccess}
+                onOpenAuth={() => setShowAuthModal(true)}
+                onStartTrial={handleStartTrial24h}
+                onOpenPricing={openPricingModal}
+                onGoToFreeStudy={() => {
+                  setLastQuickView('upload');
+                  setActiveTab('upload');
+                }}
+              />
+            )
+          )}
 
-        {activeTab === 'mistakes' && (
-          <MistakeNotebook
-            mistakes={mistakes}
-            onMarkMastered={handleMarkMistakeMastered}
-            onResetMastered={handleResetMistakeMastered}
-            onDeleteMistake={handleDeleteMistake}
-            onClearMastered={handleClearMasteredMistakes}
-            onNotify={notify}
-          />
-        )}
+          {activeTab === 'library' && (
+            <SavedLibrary
+              documents={documents}
+              activeDocId={activeDocId}
+              onOpenDocument={handleOpenDocument}
+              onDeleteDocument={handleDeleteDocument}
+              onCreateNew={() => {
+                setLastQuickView('upload');
+                setActiveTab('upload');
+              }}
+              onLoadDemo={handleLoadDemo}
+            />
+          )}
 
-        {activeTab === 'flashcards' && (
-          <FlashcardDeck
-            apiKey={apiKey}
-            model={model}
-            flashcards={flashcards}
-            flashcardDecks={flashcardDecks}
-            dailyVocabGoal={dailyVocabGoal}
-            onChangeDailyVocabGoal={handleChangeDailyVocabGoal}
-            onAddFlashcard={handleAddFlashcard}
-            onUpdateFlashcard={handleUpdateFlashcard}
-            onDeleteFlashcard={handleDeleteFlashcard}
-            onCreateDeck={handleCreateDeck}
-            onRenameDeck={handleRenameDeck}
-            onDeleteDeck={handleDeleteDeck}
-            onAwardXp={(xp) => setStats((prev) => awardUserProgress(prev, xp, false))}
-            onNotify={notify}
-          />
-        )}
+          {activeTab === 'mistakes' && (
+            <MistakeNotebook
+              mistakes={mistakes}
+              onMarkMastered={handleMarkMistakeMastered}
+              onResetMastered={handleResetMistakeMastered}
+              onDeleteMistake={handleDeleteMistake}
+              onClearMastered={handleClearMasteredMistakes}
+              onNotify={notify}
+            />
+          )}
 
-        {activeTab === 'selfstudy' && !isStudentMode && (
-          <SelfStudyHub
-            playlists={studyPlaylists}
-            currentCategory={musicCategory}
-            currentIndex={musicIndex}
-            currentTrack={currentMusicTrack}
-            isPlaying={musicPlaying}
-            isLoadingTrack={musicLoading}
-            volume={selfStudyState.volume}
-            isMuted={musicMuted}
-            repeatMode={selfStudyState.repeatMode}
-            onSelectTrack={handleSelectMusicTrack}
-            onTogglePlayPause={handleToggleMusicPlayPause}
-            onPrevTrack={() => handleStepMusicTrack(-1)}
-            onNextTrack={() => handleStepMusicTrack(1)}
-            onChangeVolume={handleChangeMusicVolume}
-            onToggleMute={handleToggleMusicMute}
-            onChangeRepeatMode={handleChangeRepeatMode}
-            onAddCustomTrack={handleAddCustomMusicTrack}
-            onRemoveCustomTrack={handleRemoveCustomMusicTrack}
-            pomodoroPhase={pomodoroPhase}
-            pomodoroSecondsLeft={pomodoroSecondsLeft}
-            pomodoroRunning={pomodoroRunning}
-            completedPomodorosToday={selfStudyState.completedPomodorosToday}
-            onSwitchPomodoroPhase={handleSwitchPomodoroPhase}
-            onTogglePomodoro={handleTogglePomodoro}
-            onResetPomodoro={handleResetPomodoro}
-            actualStudyMinutes={selfStudyState.actualStudyMinutes}
-            actualStudySeconds={selfStudyState.actualStudySeconds}
-            isStudyTrackerPaused={isStudyTrackerPaused}
-            isCloudSynced={isProfileCloudSynced}
-            apiKey={apiKey}
-            model={model}
-            studyLogs={studyLogs}
-            roadmapSyncVersion={roadmapSyncVersion}
-            onSaveStudyLog={handleSaveDailyStudyLog}
-            onApplyRescheduledRoadmap={handleApplyRescheduledRoadmap}
-            onEnterZenMode={handleEnterZenMode}
-            onNotify={notify}
-          />
-        )}
+          {activeTab === 'flashcards' && (
+            <FlashcardDeck
+              apiKey={apiKey}
+              model={model}
+              userAccess={userAccess}
+              flashcards={flashcards}
+              flashcardDecks={flashcardDecks}
+              dailyVocabGoal={dailyVocabGoal}
+              onChangeDailyVocabGoal={handleChangeDailyVocabGoal}
+              onAddFlashcard={handleAddFlashcard}
+              onUpdateFlashcard={handleUpdateFlashcard}
+              onDeleteFlashcard={handleDeleteFlashcard}
+              onCreateDeck={handleCreateDeck}
+              onRenameDeck={handleRenameDeck}
+              onDeleteDeck={handleDeleteDeck}
+              onAwardXp={(xp) => setStats((prev) => awardUserProgress(prev, xp, false))}
+              onOpenPricing={openPricingModal}
+              onNotify={notify}
+            />
+          )}
 
-        {activeTab === 'admin' && isAdmin && (
-          <AdminDashboard currentUser={authUser} onNotify={notify} />
-        )}
+          {activeTab === 'selfstudy' && !isStudentMode && (
+            <SelfStudyHub
+              playlists={studyPlaylists}
+              currentCategory={musicCategory}
+              currentIndex={musicIndex}
+              currentTrack={currentMusicTrack}
+              isPlaying={musicPlaying}
+              isLoadingTrack={musicLoading}
+              volume={selfStudyState.volume}
+              isMuted={musicMuted}
+              repeatMode={selfStudyState.repeatMode}
+              onSelectTrack={handleSelectMusicTrack}
+              onTogglePlayPause={handleToggleMusicPlayPause}
+              onPrevTrack={() => handleStepMusicTrack(-1)}
+              onNextTrack={() => handleStepMusicTrack(1)}
+              onChangeVolume={handleChangeMusicVolume}
+              onToggleMute={handleToggleMusicMute}
+              onChangeRepeatMode={handleChangeRepeatMode}
+              onAddCustomTrack={handleAddCustomMusicTrack}
+              onRemoveCustomTrack={handleRemoveCustomMusicTrack}
+              completedPomodorosToday={selfStudyState.completedPomodorosToday}
+              actualStudyMinutes={selfStudyState.actualStudyMinutes}
+              isCloudSynced={isProfileCloudSynced}
+              apiKey={apiKey}
+              model={model}
+              studyLogs={studyLogs}
+              roadmapSyncVersion={roadmapSyncVersion}
+              onSaveStudyLog={handleSaveDailyStudyLog}
+              onApplyRescheduledRoadmap={handleApplyRescheduledRoadmap}
+              onEnterZenMode={handleEnterZenMode}
+              miniPlayerDismissed={miniPlayerDismissed}
+              onShowMiniPlayer={handleShowMiniPlayer}
+              onNotify={notify}
+            />
+          )}
+
+          {activeTab === 'admin' && isAdmin && (
+            <AdminDashboard currentUser={authUser} onNotify={notify} />
+          )}
+        </Suspense>
+        </ErrorBoundary>
       </main>
       )}
 
       {/* Compact Frosted-Glass Floating Control Dock in Fullscreen Zen Mode */}
       {isZenMode && (
-        <ZenWallpaperDock
-          currentTrack={currentMusicTrack}
-          isPlaying={musicPlaying}
-          isLoadingTrack={musicLoading}
-          pomodoroPhase={pomodoroPhase}
-          pomodoroSecondsLeft={pomodoroSecondsLeft}
-          pomodoroRunning={pomodoroRunning}
-          onTogglePlayPause={handleToggleMusicPlayPause}
-          onPrevTrack={() => handleStepMusicTrack(-1)}
-          onNextTrack={() => handleStepMusicTrack(1)}
-          onTogglePomodoro={handleTogglePomodoro}
-          onExitZenMode={handleExitZenMode}
-        />
+        <Suspense fallback={null}>
+          <ZenWallpaperDock
+            currentTrack={currentMusicTrack}
+            isPlaying={musicPlaying}
+            isLoadingTrack={musicLoading}
+            pomodoroRunning={pomodoroRunning}
+            onTogglePlayPause={handleToggleMusicPlayPause}
+            onExitZenMode={handleExitZenMode}
+          />
+        </Suspense>
       )}
 
       {/* Persistent Hidden YouTube IFrame Player Mount (never unmounts when switching tabs!) */}
@@ -3063,28 +3425,27 @@ export default function App() {
       </div>
 
       {/* Compact Floating Mini Player when switching away from Self-Study tab */}
-      <SelfStudyMiniPlayer
-        visible={
-          !isZenMode &&
-          activeTab !== 'selfstudy' &&
-          !miniPlayerDismissed &&
-          (hasStartedMusic || musicPlaying || pomodoroRunning)
-        }
-        currentTrack={currentMusicTrack}
-        isPlaying={musicPlaying}
-        isMuted={musicMuted}
-        repeatMode={selfStudyState.repeatMode}
-        pomodoroRunning={pomodoroRunning}
-        pomodoroPhase={pomodoroPhase}
-        pomodoroSecondsLeft={pomodoroSecondsLeft}
-        onTogglePlayPause={handleToggleMusicPlayPause}
-        onPrevTrack={() => handleStepMusicTrack(-1)}
-        onNextTrack={() => handleStepMusicTrack(1)}
-        onToggleMute={handleToggleMusicMute}
-        onCycleRepeatMode={handleCycleRepeatMode}
-        onOpenSelfStudy={() => setActiveTab('selfstudy')}
-        onStopAndClose={handleStopAndCloseMiniPlayer}
-      />
+      {!isZenMode &&
+        activeTab !== 'selfstudy' &&
+        !miniPlayerDismissed &&
+        (hasStartedMusic || musicPlaying || pomodoroRunning) && (
+          <Suspense fallback={null}>
+            <SelfStudyMiniPlayer
+              visible
+              currentTrack={currentMusicTrack}
+              isPlaying={musicPlaying}
+              repeatMode={selfStudyState.repeatMode}
+              isMinimized={miniPlayerMinimized}
+              onToggleMinimize={setMiniPlayerMinimized}
+              onTogglePlayPause={handleToggleMusicPlayPause}
+              onPrevTrack={() => handleStepMusicTrack(-1)}
+              onNextTrack={() => handleStepMusicTrack(1)}
+              onCycleRepeatMode={handleCycleRepeatMode}
+              onOpenSelfStudy={() => setActiveTab('selfstudy')}
+              onStopAndClose={handleStopAndCloseMiniPlayer}
+            />
+          </Suspense>
+        )}
 
       {/* Mobile Fixed Bottom Navigation Bar (< 768px — 1-thumb access to all 6 tabs + iOS Safe Area) */}
       {!isZenMode && !isUserBanned && (
@@ -3117,19 +3478,24 @@ export default function App() {
                         strokeWidth={isActive ? 2.1 : 1.75}
                       />
                     )}
-                    {item.badge !== null && item.badge !== undefined && (
+                    {(item.mobileBadge ?? item.badge) !== null &&
+                      (item.mobileBadge ?? item.badge) !== undefined && (
                       <span
                         className={`absolute -top-1.5 -right-2.5 text-[8.5px] font-black px-1 py-0.2 rounded-full min-w-[14px] text-center leading-tight ${
                           item.id === 'mistakes'
                             ? 'bg-[#FF6B78] text-white'
                             : item.id === 'roadmap'
-                              ? 'bg-[#FFE28A] text-[#5C4033]'
+                              ? userAccess.isTrialActive
+                                ? 'bg-sky-500 text-white'
+                                : userAccess.isPremium
+                                  ? 'bg-violet-600 text-white'
+                                  : 'bg-[#FFE28A] text-[#5C4033]'
                               : item.id === 'selfstudy'
                                 ? 'bg-[#5CC49E] text-white'
                                 : 'bg-[#5C4033] text-[#FFFDF5]'
                         }`}
                       >
-                        {item.badge}
+                        {item.mobileBadge ?? item.badge}
                       </span>
                     )}
                   </span>
@@ -3238,6 +3604,31 @@ export default function App() {
                 )}
               </div>
 
+              {/* Compact Plan & Quota Row inside Mobile Quick Settings */}
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-white/75 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <div className="font-extrabold text-[#5C4033] truncate">
+                    {userAccess.isPremium
+                      ? '💎 Gói Premium · Không giới hạn'
+                      : userAccess.isPro
+                        ? `👑 Gói Pro · AI ${userAccess.dailyAiCount}/${userAccess.dailyAiLimit}`
+                        : userAccess.isTrialActive
+                          ? `⏱ ${userAccess.trialBadgeText}`
+                          : `✨ Free · AI ${userAccess.dailyAiCount}/${userAccess.dailyAiLimit} hôm nay`}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMobileSheet(false);
+                    openPricingModal(userAccess.isPro ? 'premium' : 'pro');
+                  }}
+                  className="shrink-0 px-2.5 py-1 rounded-lg bg-[#5C4033] text-[#FFFDF5] text-[11px] font-bold"
+                >
+                  Bảng giá
+                </button>
+              </div>
+
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -3325,6 +3716,7 @@ export default function App() {
               <button
                 type="button"
                 role="switch"
+                data-sound-toggle="true"
                 aria-checked={soundEffectsEnabled}
                 onClick={handleToggleSoundEffects}
                 className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
@@ -3375,6 +3767,32 @@ export default function App() {
                   <span
                     className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
                       anyVisualMotionEnabled ? 'translate-x-5' : 'translate-x-1'
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {/* Show / Hide Floating Butterfly Assistant Switch (persisted in localStorage) */}
+              <button
+                type="button"
+                role="switch"
+                data-assistant-toggle="true"
+                aria-checked={showFloatingAssistant}
+                onClick={() => setFloatingAssistantVisible((v) => !v)}
+                className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
+              >
+                <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#5C4033]">
+                  <PinkButterflyIcon size={20} className="shrink-0" />
+                  <span>{t('nav.showAssistant')}</span>
+                </span>
+                <span
+                  className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${
+                    showFloatingAssistant ? 'bg-[#E07A8B]' : 'bg-black/15'
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
+                      showFloatingAssistant ? 'translate-x-5' : 'translate-x-1'
                     }`}
                   />
                 </span>
@@ -3435,7 +3853,7 @@ export default function App() {
               </div>
             </div>
 
-            {/* 4. Trợ lý Mavis AI 1-Tap Launch (replaces floating button cleanly on mobile) */}
+            {/* 4. Trợ lý Mavis AI 1-Tap Launch */}
             <button
               type="button"
               onClick={() => {
@@ -3445,7 +3863,7 @@ export default function App() {
               className="w-full min-h-[46px] px-4 rounded-2xl glass-inset hover:bg-black/[0.05] flex items-center justify-between gap-2 text-sm font-bold text-[#5C4033] transition-colors"
             >
               <span className="inline-flex items-center gap-2.5">
-                <ThamieLogo size={26} />
+                <PinkButterflyIcon size={24} className="shrink-0" />
                 <span>{t('nav.openAssistant')}</span>
               </span>
               <Sparkles className="w-4 h-4 text-[#D97A87]" strokeWidth={1.75} />
@@ -3522,76 +3940,119 @@ export default function App() {
         ))}
       </div>
 
-      {/* Draggable Floating Assistant ("Trợ lý Mavis AI" — trigger hidden on mobile < md, opened from Quick Settings) */}
-      {!isUserBanned && !isZenMode && (
-        <FloatingAssistant
-          apiKey={apiKey}
-          isAiReady={isAiReady}
-          model={model}
-          externalOpenTrigger={assistantOpenTrigger}
-          activeDocument={
-            activeTab === 'study'
-              ? activeDocument
-              : activeTab === 'roadmap'
-                ? activeRoadmapDoc
-                : null
-          }
-          onOpenApiKeyModal={() => setShowApiModal(true)}
-        />
+      {/* Draggable Floating Pink Butterfly Assistant ("Trợ lý Mavis AI" — lazy-loaded) */}
+      {!isUserBanned && !isZenMode && (showFloatingAssistant || assistantOpenTrigger > 0) && (
+        <Suspense fallback={null}>
+          <FloatingAssistant
+            apiKey={apiKey}
+            isAiReady={isAiReady}
+            model={model}
+            externalOpenTrigger={assistantOpenTrigger}
+            isHidden={!showFloatingAssistant}
+            onHideAssistant={handleHideAssistant}
+            avoidMiniPlayer={
+              activeTab !== 'selfstudy' &&
+              !miniPlayerDismissed &&
+              !miniPlayerMinimized &&
+              (hasStartedMusic || musicPlaying || pomodoroRunning)
+            }
+            motionEnabled={anyVisualMotionEnabled && ambientEffectsEnabled}
+            activeDocument={
+              activeTab === 'study'
+                ? activeDocument
+                : activeTab === 'roadmap'
+                  ? activeRoadmapDoc
+                  : null
+            }
+            onOpenApiKeyModal={() => setShowApiModal(true)}
+          />
+        </Suspense>
       )}
 
-      {/* Gemini API Key Settings Modal */}
-      <ApiKeyModal
-        isOpen={showApiModal}
-        initialApiKey={apiKey}
-        initialModel={model}
-        serverKeyConfigured={serverKeyConfigured}
-        onSave={handleSaveApiSettings}
-        onClose={() => setShowApiModal(false)}
-      />
+      {/* Lazy-Loaded Modals wrapped in ErrorBoundary (0 KB downloaded until opened!) */}
+      <ErrorBoundary
+        resetKey={`${showApiModal}_${showAuthModal}_${showProfileModal}_${showPricingModal}`}
+      >
+      {showApiModal && (
+        <Suspense fallback={null}>
+          <ApiKeyModal
+            isOpen={showApiModal}
+            initialApiKey={apiKey}
+            initialModel={model}
+            serverKeyConfigured={serverKeyConfigured}
+            onSave={handleSaveApiSettings}
+            onClose={() => setShowApiModal(false)}
+          />
+        </Suspense>
+      )}
 
-      {/* Firebase Auth Modal (Google, Email/Password, Guest Mode) */}
-      <AuthModal
-        isOpen={showAuthModal}
-        onClose={() => setShowAuthModal(false)}
-        onAuthSuccess={(signedInUser, via) => {
-          const label =
-            signedInUser?.displayName || signedInUser?.email?.split('@')[0] || 'Thamie';
-          notify(
-            via === 'register'
-              ? t('toasts.welcomeNew', { name: label })
-              : t('toasts.welcomeBack', { name: label }),
-            'success'
-          );
-        }}
-        onContinueGuest={() => {
-          notify(t('toasts.guestMode'), 'info');
-        }}
-      />
+      {showAuthModal && (
+        <Suspense fallback={null}>
+          <AuthModal
+            isOpen={showAuthModal}
+            onClose={() => setShowAuthModal(false)}
+            onAuthSuccess={(signedInUser, via) => {
+              const label =
+                signedInUser?.displayName || signedInUser?.email?.split('@')[0] || 'Thamie';
+              notify(
+                via === 'register'
+                  ? t('toasts.welcomeNew', { name: label })
+                  : t('toasts.welcomeBack', { name: label }),
+                'success'
+              );
+            }}
+            onContinueGuest={() => {
+              notify(t('toasts.guestMode'), 'info');
+            }}
+          />
+        </Suspense>
+      )}
 
-      {/* User Profile Modal (Avatar, Display Name, Study Goal, Daily Vocab Goal, Strict Focus Mode, Stats & Sign Out) */}
-      <UserProfileModal
-        isOpen={showProfileModal}
-        user={authUser}
-        profile={userProfile}
-        dailyVocabGoal={dailyVocabGoal}
-        stats={stats}
-        flashcardCount={flashcards.length}
-        completedRoadmapsCount={completedRoadmapsCount}
-        isCloudSynced={isProfileCloudSynced}
-        hasProAccess={hasProAccess}
-        focusStatus={focusStatus}
-        focusUid={focusUid}
-        onOpenAuth={() => {
-          setShowProfileModal(false);
-          setShowAuthModal(true);
-        }}
-        onToggleManualDailyGoal={handleToggleManualDailyGoal}
-        onSaveProfile={handleSaveUserProfile}
-        onSignOut={handleSignOut}
-        onClose={() => setShowProfileModal(false)}
-        onNotify={notify}
-      />
+      {showProfileModal && (
+        <Suspense fallback={null}>
+          <UserProfileModal
+            isOpen={showProfileModal}
+            user={authUser}
+            profile={userProfile}
+            dailyVocabGoal={dailyVocabGoal}
+            stats={stats}
+            flashcardCount={flashcards.length}
+            completedRoadmapsCount={completedRoadmapsCount}
+            isCloudSynced={isProfileCloudSynced}
+            hasProAccess={hasProAccess}
+            userAccess={userAccess}
+            focusStatus={focusStatus}
+            focusUid={focusUid}
+            onOpenAuth={() => {
+              setShowProfileModal(false);
+              setShowAuthModal(true);
+            }}
+            onOpenPricing={openPricingModal}
+            onStartTrial={handleStartTrial24h}
+            onToggleManualDailyGoal={handleToggleManualDailyGoal}
+            onSaveProfile={handleSaveUserProfile}
+            onSignOut={handleSignOut}
+            onClose={() => setShowProfileModal(false)}
+            onNotify={notify}
+          />
+        </Suspense>
+      )}
+
+      {showPricingModal && (
+        <Suspense fallback={null}>
+          <PricingModal
+            isOpen={showPricingModal}
+            onClose={() => setShowPricingModal(false)}
+            userAccess={userAccess}
+            authUser={authUser}
+            onStartTrial={handleStartTrial24h}
+            onRequireLogin={() => setShowAuthModal(true)}
+            initialHighlight={pricingHighlight}
+            reasonMessage={pricingReason}
+          />
+        </Suspense>
+      )}
+      </ErrorBoundary>
     </div>
   );
 }

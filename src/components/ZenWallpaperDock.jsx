@@ -2,6 +2,8 @@ import React, { useState, useEffect } from 'react';
 import { Play, Pause, Clock, Minimize2, Loader2 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { useLanguage } from '../context/LanguageContext';
+import LiveClockText from './LiveClockText';
+import { usePomodoroTimer } from '../utils/studyTimerStore';
 
 function formatCountdown(totalSeconds) {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -10,12 +12,10 @@ function formatCountdown(totalSeconds) {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-function formatClockHHMM(dateObj) {
-  const d = dateObj instanceof Date ? dateObj : new Date();
-  const h = String(d.getHours()).padStart(2, '0');
-  const m = String(d.getMinutes()).padStart(2, '0');
-  return `${h}:${m}`;
-}
+const ZenPomodoroCountdown = React.memo(function ZenPomodoroCountdown() {
+  const { secondsLeft } = usePomodoroTimer();
+  return <span>{formatCountdown(secondsLeft)}</span>;
+});
 
 /**
  * Ultra-minimal bottom-right frosted pill for Fullscreen Zen Mode:
@@ -26,12 +26,11 @@ export default function ZenWallpaperDock({
   currentTrack,
   isPlaying,
   isLoadingTrack,
-  pomodoroSecondsLeft,
   pomodoroRunning,
   onTogglePlayPause,
   onExitZenMode,
 }) {
-  const { effectiveTheme, now } = useTheme();
+  const { effectiveTheme } = useTheme();
   const { t } = useLanguage();
   const [showPomodoro, setShowPomodoro] = useState(() => Boolean(pomodoroRunning));
 
@@ -59,17 +58,17 @@ export default function ZenWallpaperDock({
       className="fixed bottom-5 right-5 z-[70] pointer-events-none"
     >
       <div
-        className={`pointer-events-auto backdrop-blur-xl border rounded-full px-3 py-1.5 inline-flex items-center gap-2 transition-colors duration-300 ${pillStyle}`}
+        className={`pointer-events-auto backdrop-blur-sm md:backdrop-blur-xl border rounded-full px-3 py-1.5 inline-flex items-center gap-2 transition-colors duration-300 ${pillStyle}`}
       >
-        {/* 1. Compact Live Clock (click to toggle Pomodoro countdown if desired) */}
+        {/* 1. Isolated Live Clock / Pomodoro Countdown (never re-renders App.jsx!) */}
         <button
           type="button"
           onClick={() => setShowPomodoro((v) => !v)}
           title={t('selfStudy.zenPomodoroToggle')}
-          className={`inline-flex items-center gap-1.5 px-1.5 py-1 rounded-full text-xs font-bold font-mono tabular-nums transition-colors ${subtleBtn}`}
+          className={`inline-flex items-center gap-1.5 px-1.5 py-1 rounded-full text-xs font-bold font-mono tabular-nums transition-colors active:scale-95 ${subtleBtn}`}
         >
           <Clock className="w-3.5 h-3.5 opacity-75" strokeWidth={1.75} />
-          <span>{showPomodoro ? formatCountdown(pomodoroSecondsLeft) : formatClockHHMM(now)}</span>
+          {showPomodoro ? <ZenPomodoroCountdown /> : <LiveClockText />}
         </button>
 
         <span className={`w-px h-4 ${dividerStyle}`} />
@@ -86,7 +85,7 @@ export default function ZenWallpaperDock({
                 : t('selfStudy.play')
           }
           aria-label={isPlaying ? t('selfStudy.pause') : t('selfStudy.play')}
-          className={`w-7 h-7 rounded-full flex items-center justify-center transition-all ${playBtnStyle}`}
+          className={`w-7 h-7 rounded-full flex items-center justify-center transition-all active:scale-95 ${playBtnStyle}`}
         >
           {isLoadingTrack ? (
             <Loader2 className="w-3.5 h-3.5 animate-spin" strokeWidth={1.75} />
@@ -105,7 +104,7 @@ export default function ZenWallpaperDock({
           onClick={onExitZenMode}
           title={t('selfStudy.zenHintEsc')}
           aria-label={t('selfStudy.zenExitBtn')}
-          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors ${subtleBtn}`}
+          className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors active:scale-95 ${subtleBtn}`}
         >
           <Minimize2 className="w-3.5 h-3.5" strokeWidth={1.75} />
         </button>
