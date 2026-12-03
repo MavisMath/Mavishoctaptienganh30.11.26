@@ -2255,7 +2255,7 @@ export default function App() {
 
       {/* Responsive Frosted-Glass Navbar (Safe Area top, ultra-clean 1-row on Mobile, 2-row balanced on Tablet, 1-row on Desktop) */}
       {!isZenMode && (
-      <header ref={navDropdownRef} className="sticky top-0 z-40 nav-glass-bar safe-pt">
+      <header ref={navDropdownRef} className="sticky top-0 z-[55] nav-glass-bar safe-pt">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 h-14 flex items-center justify-between gap-2">
           {/* LEFT: Adaptive Thamie Logo + Thamie Study + Desktop/Tablet 9-Dot Ecosystem App Switcher */}
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 relative min-w-0">
@@ -3255,18 +3255,21 @@ export default function App() {
               )}
             </div>
 
-            {/* Mobile-Only Quick Settings Button (44px touch-friendly trigger for Quick Settings Bottom Sheet) */}
+            {/* Mobile-Only Quick Settings Button (44px Apple HIG touch target for Quick Settings Bottom Sheet) */}
             <button
               type="button"
-              onClick={() => {
+              data-mobile-settings-btn="true"
+              onClick={(e) => {
+                e.stopPropagation();
                 setOpenNavMenu(null);
-                setShowMobileSheet(true);
+                setShowMobileSheet((prev) => !prev);
               }}
               aria-label={t('nav.quickSettings')}
+              aria-expanded={showMobileSheet}
               title={t('nav.quickSettings')}
-              className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl nav-control-btn transition-all active:scale-95"
+              className="md:hidden relative z-10 inline-flex items-center justify-center w-11 h-11 rounded-xl nav-control-btn transition-all active:scale-95 touch-manipulation"
             >
-              <Settings className="w-[18px] h-[18px]" strokeWidth={1.75} />
+              <Settings className="w-5 h-5 pointer-events-none" strokeWidth={1.75} />
             </button>
           </div>
         </div>
@@ -3650,7 +3653,7 @@ export default function App() {
       {!isZenMode && !isUserBanned && (
         <nav
           aria-label="Mobile navigation"
-          className="md:hidden fixed bottom-0 inset-x-0 z-40 mobile-bottom-nav safe-pb"
+          className="md:hidden fixed bottom-0 inset-x-0 z-[55] mobile-bottom-nav safe-pb"
         >
           <div className="grid grid-cols-6 gap-0.5 px-1.5 pt-1.5 pb-1">
             {navItems.map((item) => {
@@ -3708,10 +3711,11 @@ export default function App() {
         </nav>
       )}
 
-      {/* Mobile Quick Settings Frosted Bottom Sheet (translucent backdrop keeps nature sky gently visible) */}
+      {/* Mobile Quick Settings Frosted Bottom Sheet (z-[70] sits cleanly above Header, Bottom Nav & Floating Assistant!) */}
       {showMobileSheet && (
         <div
-          className="md:hidden fixed inset-0 z-50 flex items-end justify-center bg-slate-950/30 backdrop-blur-[2px]"
+          data-mobile-sheet-backdrop="true"
+          className="md:hidden fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/35"
           onClick={() => setShowMobileSheet(false)}
           role="dialog"
           aria-modal="true"
@@ -4173,7 +4177,16 @@ export default function App() {
         resetKey={`${showApiModal}_${showAuthModal}_${showProfileModal}_${showPricingModal}`}
       >
       {showApiModal && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div className="fixed inset-0 z-[80] bg-slate-950/35 flex items-center justify-center p-4">
+              <div className="card-pastel px-5 py-4 text-xs font-bold text-[#5C4033] flex items-center gap-2.5">
+                <div className="w-4 h-4 rounded-full border-2 border-[#E07A8B]/30 border-t-[#E07A8B] animate-spin" />
+                <span>Đang mở cài đặt...</span>
+              </div>
+            </div>
+          }
+        >
           <ApiKeyModal
             isOpen={showApiModal}
             initialApiKey={apiKey}

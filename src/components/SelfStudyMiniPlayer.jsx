@@ -86,7 +86,7 @@ export default function SelfStudyMiniPlayer({
       <div
         data-no-vocab-highlight="true"
         data-mini-player-orb="true"
-        className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] lg:bottom-4 left-3 md:left-4 z-40 flex items-center animate-pop-in"
+        className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] lg:bottom-4 left-3 md:left-4 z-[56] flex items-center animate-pop-in"
       >
         <div className="relative">
           <button
@@ -129,7 +129,7 @@ export default function SelfStudyMiniPlayer({
     <div
       data-no-vocab-highlight="true"
       data-mini-player-bar="true"
-      className="fixed left-3 right-3 bottom-[calc(74px+env(safe-area-inset-bottom,0px))] sm:left-auto sm:right-4 sm:w-[340px] lg:bottom-4 z-40 rounded-2xl card-pastel px-2.5 py-2 flex items-center gap-2 animate-pop-in"
+      className="fixed left-3 right-3 bottom-[calc(74px+env(safe-area-inset-bottom,0px))] sm:left-auto sm:right-4 sm:w-[340px] lg:bottom-4 z-[56] rounded-2xl card-pastel px-2.5 py-2 flex items-center gap-2 animate-pop-in"
     >
       {/* Thumbnail + Jump to Self-Study */}
       <button

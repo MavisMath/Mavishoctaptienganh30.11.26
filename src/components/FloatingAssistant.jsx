@@ -33,15 +33,18 @@ export default function FloatingAssistant({
     },
   ]);
 
-  // Draggable position (bottom-right offset)
+  // Draggable position (bottom-right offset) — reliable tap on Mobile (tolerates natural thumb wobble up to 16px)
   const [pos, setPos] = useState({ x: 0, y: 0 });
   const dragRef = useRef({
     dragging: false,
     moved: false,
+    pointerId: null,
+    pointerType: 'mouse',
     startX: 0,
     startY: 0,
     origX: 0,
     origY: 0,
+    lastDragEndMs: 0,
   });
 
   const messagesEndRef = useRef(null);
@@ -74,23 +77,45 @@ export default function FloatingAssistant({
 
   const handlePointerDown = (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
+    // Ignore taps targeting the corner ✕ hide button
+    if (e.target?.closest?.('[data-assistant-hide="true"]')) return;
     dragRef.current = {
       dragging: true,
       moved: false,
+      pointerId: e.pointerId,
+      pointerType: e.pointerType || 'mouse',
       startX: e.clientX,
       startY: e.clientY,
       origX: pos.x,
       origY: pos.y,
+      lastDragEndMs: dragRef.current.lastDragEndMs,
     };
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    // Only capture pointer on mouse/pen; on touch let browser fire reliable native click unless user intentionally drags > 16px!
+    if (e.pointerType !== 'touch') {
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore capture error
+      }
+    }
   };
 
   const handlePointerMove = (e) => {
     if (!dragRef.current.dragging) return;
+    if (dragRef.current.pointerId !== null && e.pointerId !== dragRef.current.pointerId) return;
+
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
-    if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
+    // Touch fingers naturally wobble 6-14px on tap; require intentional drag (> 16px touch, > 7px mouse) before moving!
+    const dragThreshold = dragRef.current.pointerType === 'touch' ? 16 : 7;
+    if (!dragRef.current.moved) {
+      if (Math.hypot(dx, dy) <= dragThreshold) return;
       dragRef.current.moved = true;
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // ignore
+      }
     }
 
     const minX = -(window.innerWidth - 76);
@@ -103,12 +128,34 @@ export default function FloatingAssistant({
     setPos({ x: nextX, y: nextY });
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e) => {
+    if (!dragRef.current.dragging) return;
     const wasMoved = dragRef.current.moved;
     dragRef.current.dragging = false;
-    if (!wasMoved) {
-      setIsOpen((v) => !v);
+    dragRef.current.pointerId = null;
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture?.(e.pointerId);
+      }
+    } catch {
+      // ignore
     }
+    if (wasMoved) {
+      dragRef.current.lastDragEndMs = Date.now();
+    }
+  };
+
+  const handlePointerCancel = () => {
+    dragRef.current.dragging = false;
+    dragRef.current.moved = false;
+    dragRef.current.pointerId = null;
+  };
+
+  const handleTriggerClick = (e) => {
+    if (e.target?.closest?.('[data-assistant-hide="true"]')) return;
+    // Suppress click only right after a genuine drag gesture ended
+    if (Date.now() - dragRef.current.lastDragEndMs < 240) return;
+    setIsOpen((v) => !v);
   };
 
   const sendMessage = async (textToSend) => {
@@ -157,7 +204,8 @@ export default function FloatingAssistant({
       {/* Minimalist Frosted-Glass Chat Drawer */}
       {isOpen && (
         <div
-          className={`fixed right-3 sm:right-4 lg:right-5 z-50 w-[calc(100vw-24px)] max-w-[390px] h-[min(510px,calc(100dvh-195px))] rounded-[22px] card-pastel flex flex-col overflow-hidden animate-pop-in transition-[bottom] duration-200 ${
+          data-assistant-drawer="true"
+          className={`fixed right-3 sm:right-4 lg:right-5 z-[60] w-[calc(100vw-24px)] max-w-[390px] h-[min(510px,calc(100dvh-195px))] rounded-[22px] card-pastel flex flex-col overflow-hidden animate-pop-in transition-[bottom] duration-200 ${
             avoidMiniPlayer
               ? 'bottom-[calc(146px+env(safe-area-inset-bottom,0px))] lg:bottom-[88px]'
               : 'bottom-[calc(76px+env(safe-area-inset-bottom,0px))] lg:bottom-24'
@@ -306,56 +354,57 @@ export default function FloatingAssistant({
           style={{
             transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
           }}
-          className={`fixed right-3 lg:right-5 z-50 flex items-end gap-2 touch-none select-none transition-[bottom] duration-200 ${
+          className={`fixed right-3 lg:right-5 z-[60] flex items-end gap-2 select-none transition-[bottom] duration-200 ${
             avoidMiniPlayer
               ? 'bottom-[calc(146px+env(safe-area-inset-bottom,0px))] lg:bottom-[88px]'
               : 'bottom-[calc(76px+env(safe-area-inset-bottom,0px))] lg:bottom-5'
           }`}
         >
-          <div
-            onPointerDown={handlePointerDown}
-            onPointerMove={handlePointerMove}
-            onPointerUp={handlePointerUp}
-            role="button"
-            tabIndex={0}
-            data-assistant-trigger="true"
-            data-motion-enabled={motionEnabled ? 'true' : 'false'}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                setIsOpen((v) => !v);
-              }
-            }}
-            aria-label="Trợ lý Mavis AI"
-            className="butterfly-assistant-trigger group relative w-12 h-12 rounded-2xl card-pastel hover:scale-105 active:scale-95 transition-all cursor-grab active:cursor-grabbing flex items-center justify-center text-[#4a2033]"
-          >
-            {/* Hover-only frosted tooltip (Desktop/Tablet) */}
-            {!isOpen && (
-              <span
-                role="tooltip"
-                className="pointer-events-none select-none hidden sm:block absolute right-full top-1/2 -translate-y-1/2 mr-2.5 whitespace-nowrap px-3 py-1.5 rounded-xl bg-slate-900/92 text-white border border-white/15 shadow-lg text-[11px] font-bold opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
-              >
-                {gradedResult && gradedResult.percent >= 80
-                  ? 'Hỏi Trợ lý Mavis AI phân tích thêm ✨'
-                  : activeWorksheet
-                    ? 'Hỏi Trợ lý Mavis AI về bài này'
-                    : 'Hỏi Trợ lý Mavis AI ✨'}
+          <div className="relative">
+            <button
+              type="button"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
+              onClick={handleTriggerClick}
+              data-assistant-trigger="true"
+              data-motion-enabled={motionEnabled ? 'true' : 'false'}
+              aria-label="Trợ lý Mavis AI"
+              aria-expanded={isOpen}
+              className="butterfly-assistant-trigger group relative w-12 h-12 rounded-2xl card-pastel hover:scale-105 active:scale-95 transition-all cursor-pointer md:cursor-grab md:active:cursor-grabbing flex items-center justify-center text-[#4a2033] touch-manipulation"
+            >
+              {/* Hover-only frosted tooltip (Desktop/Tablet) */}
+              {!isOpen && (
+                <span
+                  role="tooltip"
+                  className="pointer-events-none select-none hidden sm:block absolute right-full top-1/2 -translate-y-1/2 mr-2.5 whitespace-nowrap px-3 py-1.5 rounded-xl bg-slate-900/92 text-white border border-white/15 shadow-lg text-[11px] font-bold opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
+                >
+                  {gradedResult && gradedResult.percent >= 80
+                    ? 'Hỏi Trợ lý Mavis AI phân tích thêm ✨'
+                    : activeWorksheet
+                      ? 'Hỏi Trợ lý Mavis AI về bài này'
+                      : 'Hỏi Trợ lý Mavis AI ✨'}
+                </span>
+              )}
+
+              <PinkButterflyIcon size={36} className="pointer-events-none drop-shadow-[0_2px_4px_rgba(244,114,182,0.35)]" />
+
+              {/* Subtle Drag Indicator (Desktop hover) */}
+              <span className="hidden md:flex absolute -top-1 -left-1 w-4 h-4 rounded-full bg-white/95 border border-black/10 items-center justify-center text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+                <GripHorizontal className="w-2.5 h-2.5" strokeWidth={1.75} />
               </span>
-            )}
 
-            <PinkButterflyIcon size={36} className="drop-shadow-[0_2px_4px_rgba(244,114,182,0.35)]" />
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white/90 pointer-events-none" />
+            </button>
 
-            {/* Subtle Drag Indicator (Desktop hover) */}
-            <span className="hidden md:flex absolute -top-1 -left-1 w-4 h-4 rounded-full bg-white/95 border border-black/10 items-center justify-center text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-              <GripHorizontal className="w-2.5 h-2.5" strokeWidth={1.75} />
-            </span>
-
-            {/* Corner ✕ Hide Button (hides assistant completely; re-enable anytime in Settings) */}
+            {/* Corner ✕ Hide Button (sibling outside trigger button — zero nested-button conflict or accidental thumb swallow) */}
             {onHideAssistant && (
               <button
                 type="button"
                 data-assistant-hide="true"
                 onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
                 onClick={(e) => {
                   e.stopPropagation();
                   setIsOpen(false);
@@ -363,13 +412,11 @@ export default function FloatingAssistant({
                 }}
                 aria-label={t('nav.hideAssistantHint')}
                 title={t('nav.hideAssistantHint')}
-                className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-white/95 border border-[#f472b6]/45 text-[#4a2033] hover:bg-[#fce7f3] hover:text-[#be185d] shadow-sm flex items-center justify-center transition-all active:scale-90"
+                className="absolute -top-2 -right-2 z-10 w-5 h-5 rounded-full bg-white/95 border border-[#f472b6]/45 text-[#4a2033] hover:bg-[#fce7f3] hover:text-[#be185d] shadow-sm flex items-center justify-center transition-all active:scale-90"
               >
                 <X className="w-3 h-3" strokeWidth={2.25} />
               </button>
             )}
-
-            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white/90 pointer-events-none" />
           </div>
         </div>
       )}

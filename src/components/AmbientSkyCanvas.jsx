@@ -706,6 +706,15 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
   const videoRef = useRef(null);
   const meadowCanvasRef = useRef(null);
   const [failedVideos, setFailedVideos] = useState({});
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  );
+
+  useEffect(() => {
+    const onResize = () => setIsMobileViewport(window.innerWidth < 768);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   // Layer 2 canvas refs (optical celestials/stars/fireflies + foreground smart butterflies/petals)
   const lightCanvasRef = useRef(null);
@@ -848,14 +857,14 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
     let width = window.innerWidth;
     let height = window.innerHeight;
     let isMobile = width < 768;
-    // Cap canvas DPR <= 1.5 across all devices (iOS, Android, Tablet, Windows) for crisp, low-GPU rendering
-    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    // Cap canvas DPR: 1.0 on Mobile (<768px) for 2.25x lower GPU fill-rate & zero touch freeze; <= 1.5 on Tablet/Desktop
+    let dpr = isMobile ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
 
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
       isMobile = width < 768;
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      dpr = isMobile ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       for (const [cvs, ctx] of [
         [meadowCanvas, meadowCtx],
         [lightCanvas, lightCtx],
@@ -1033,10 +1042,16 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         return;
       }
 
-      const dt = Math.min(0.05, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
+      // On Mobile (< 768px), throttle ambient canvas loop to ~24fps so touch & scroll stay locked at silky 60fps
+      if (isMobile && nowMs - lastFrameMs < 38) {
+        rafId = window.requestAnimationFrame(renderFrame);
+        return;
+      }
+
+      const dt = Math.min(0.06, Math.max(0.001, (nowMs - lastFrameMs) / 1000));
       lastFrameMs = nowMs;
       const timeSec = nowMs / 1000;
-      const mobileScale = isMobile ? 0.5 : 1;
+      const mobileScale = isMobile ? 0.45 : 1;
 
       const {
         themeMode: curThemeMode,
@@ -1064,10 +1079,11 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
 
       // ===================================================================
       // LAYER 1 (INDEPENDENT):
-      // - Scenic mode + curBgMotionOn: Multi-Layer Meadow grass/flowers/stream motion
+      // - Scenic mode + curBgMotionOn: Multi-Layer Meadow grass/flowers/stream motion (Desktop/Tablet only —
+      //   skip 340-blade grass path redraw on Mobile <768px so phones never stutter or drop touch events!)
       // - Minimal mode + curMinimalWavesOn: Flowing silk-water ribbons (Mavis Portfolio style)
       // ===================================================================
-      const meadowActive = !reducedMotion && curBgMotionOn && Boolean(failedMap[dominantSlot]);
+      const meadowActive = !isMobile && !reducedMotion && curBgMotionOn && Boolean(failedMap[dominantSlot]);
       const minimalWavesActive = !reducedMotion && curMinimalWavesOn;
       if (minimalWavesActive) {
         meadowCtx.clearRect(0, 0, width, height);
@@ -1104,10 +1120,11 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
       const warmRatio = ((ops.dawn || 0) + (ops.sunset || 0)) / totalDay;
       const warmSunTint = warmRatio > 0.5;
 
-      if (!isZen && nowMs - lastPerchScanMs > 1200) {
+      // Skip DOM layout reflow perch-scanning on Mobile to keep scroll/tap zero-jank
+      if (!isMobile && !isZen && nowMs - lastPerchScanMs > 1200) {
         perchTargets = scanPerchTargets(width, height);
         lastPerchScanMs = nowMs;
-      } else if (isZen && perchTargets.length > 0) {
+      } else if ((isMobile || isZen) && perchTargets.length > 0) {
         perchTargets = [];
       }
 
@@ -1428,7 +1445,8 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
         {!isMinimalBg &&
           BACKGROUND_LAYERS.map((layer) => {
             const opacity = layerOpacities[layer.id] ?? 0;
-            const useStaticImage = Boolean(failedVideos[layer.id]);
+            // On Mobile (<768px), render crisp static `.jpg` directly (never spawn 5 video decoders on phones!)
+            const useStaticImage = isMobileViewport || Boolean(failedVideos[layer.id]);
 
             if (useStaticImage) {
               return (
@@ -1437,13 +1455,12 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
                   src={layer.fallbackSrc}
                   alt=""
                   decoding="async"
-                  loading="eager"
+                  loading={opacity > 0.01 ? 'eager' : 'lazy'}
                   draggable={false}
                   style={{
                     opacity,
                     transform: 'translate3d(0, 0, 0)',
                     transition: 'opacity 1200ms ease-in-out',
-                    willChange: 'opacity',
                   }}
                   className="fixed inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
                 />
@@ -1462,7 +1479,7 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
                 loop
                 muted
                 playsInline
-                preload="auto"
+                preload={opacity > 0.01 ? 'metadata' : 'none'}
                 onError={() => handleVideoError(layer.id)}
                 onLoadedData={(e) =>
                   syncSingleVideoPlayback(e.currentTarget, opacity, isBgMotionOn)
@@ -1474,7 +1491,6 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
                   opacity,
                   transform: 'translate3d(0, 0, 0)',
                   transition: 'opacity 1200ms ease-in-out',
-                  willChange: 'opacity',
                 }}
                 className="fixed inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
               />
@@ -1490,21 +1506,21 @@ export default function AmbientSkyCanvas({ zenMode = false, effectsEnabled: effe
           }`}
         />
 
-        {/* LAYER 2A: Sun, Moon, Shooting Stars, 4-Point Stars ✦, Rays, Shimmer, Pollen & Fireflies */}
+        {/* LAYER 2A: Sun, Moon, Shooting Stars, 4-Point Stars ✦, Rays, Shimmer, Pollen & Fireflies (skip expensive mix-blend-screen on Mobile!) */}
         <canvas
           ref={lightCanvasRef}
           style={{ transform: 'translate3d(0, 0, 0)' }}
-          className={`fixed inset-0 z-[2] block w-full h-full pointer-events-none mix-blend-screen transition-opacity duration-500 ${
+          className={`fixed inset-0 z-[2] block w-full h-full pointer-events-none md:mix-blend-screen transition-opacity duration-500 ${
             effectsEnabled ? 'opacity-100' : 'opacity-0'
           }`}
         />
       </div>
 
-      {/* LAYER 2B: 3D Falling Sakura Petals & Smart Perching Butterflies */}
+      {/* LAYER 2B: 3D Falling Sakura Petals & Smart Perching Butterflies (z-[5] on Mobile so NEVER layered over Header/Bottom Nav!) */}
       <canvas
         ref={livingCanvasRef}
         style={{ transform: 'translate3d(0, 0, 0)' }}
-        className={`fixed inset-0 z-[45] block w-full h-full pointer-events-none select-none transition-opacity duration-500 ${
+        className={`fixed inset-0 z-[5] md:z-[35] block w-full h-full pointer-events-none select-none transition-opacity duration-500 ${
           effectsEnabled ? 'opacity-100' : 'opacity-0'
         }`}
         aria-hidden="true"

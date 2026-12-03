@@ -8,9 +8,8 @@
     color: #3D2B24;
     background-color: #FBF9F5;
     scroll-behavior: smooth;
-    overflow-x: hidden;
     overflow-x: clip;
-    overscroll-behavior: none;
+    overscroll-behavior-y: none;
     max-width: 100%;
     -webkit-tap-highlight-color: transparent;
   }
@@ -19,9 +18,7 @@
   #root {
     background-color: #FBF9F5;
     min-height: 100dvh;
-    overflow-x: hidden;
     overflow-x: clip;
-    overscroll-behavior: none;
     max-width: 100%;
   }
 

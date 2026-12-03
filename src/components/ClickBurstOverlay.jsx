@@ -153,19 +153,20 @@ export default function ClickBurstOverlay() {
     let width = window.innerWidth;
     let height = window.innerHeight;
     let isMobile = width < 768;
-    // Cap canvas DPR <= 1.5 across all devices (iOS, Android, Tablet, Windows)
-    let dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    // Cap canvas DPR: 1.0 on Mobile (<768px) for ultra-fast touch compositing; <= 1.5 on Tablet/Desktop
+    let dpr = isMobile ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
 
     const resize = () => {
       width = window.innerWidth;
       height = window.innerHeight;
       isMobile = width < 768;
-      dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      dpr = isMobile ? 1 : Math.min(window.devicePixelRatio || 1, 1.5);
       canvas.width = Math.floor(width * dpr);
       canvas.height = Math.floor(height * dpr);
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
     resize();
+    canvas.style.visibility = 'hidden';
 
     const sprites = getNatureSprites();
     const particles = [];
@@ -175,6 +176,7 @@ export default function ClickBurstOverlay() {
 
     const ensureLoopRunning = () => {
       if (rafId || document.hidden || reducedMotion || particles.length === 0) return;
+      canvas.style.visibility = 'visible';
       lastFrameMs = performance.now();
       rafId = window.requestAnimationFrame(tick);
     };
@@ -525,6 +527,7 @@ export default function ClickBurstOverlay() {
         rafId = window.requestAnimationFrame(tick);
       } else {
         rafId = 0;
+        canvas.style.visibility = 'hidden';
       }
     }
 
