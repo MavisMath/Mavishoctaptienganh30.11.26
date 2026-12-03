@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import confetti from 'canvas-confetti';
 import {
   Layers,
@@ -237,11 +238,39 @@ function saveBestMatchTime(ms) {
   }
 }
 
-const MODE_TABS = [
-  { id: 'srs', label: 'Lật thẻ + SRS', icon: Layers, desc: 'Lặp lại ngắt quãng & phát âm' },
-  { id: 'quiz', label: 'Trắc nghiệm phản xạ', icon: Zap, desc: '4 đáp án có đếm ngược' },
-  { id: 'dictation', label: 'Nghe & Chính tả', icon: Headphones, desc: 'Luyện nghe gõ Anh / Pinyin / Pháp' },
-  { id: 'match', label: 'Nối từ tốc độ', icon: Grid2X2, desc: 'Lưới 12 ô đua kỷ lục' },
+const GAME_MODE_CARDS = [
+  {
+    id: 'flip',
+    label: 'Lật thẻ',
+    desc: 'Ôn nhanh bằng Flashcard',
+    icon: Layers,
+    badgeClass: 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-200',
+    hoverClass: 'hover:border-rose-300 dark:hover:border-rose-400/50',
+  },
+  {
+    id: 'quiz',
+    label: 'Trắc nghiệm',
+    desc: 'Chọn nghĩa phản xạ nhanh',
+    icon: Zap,
+    badgeClass: 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200',
+    hoverClass: 'hover:border-amber-300 dark:hover:border-amber-400/50',
+  },
+  {
+    id: 'listen_type',
+    label: 'Nghe & Gõ',
+    desc: 'Luyện nghe & chính tả',
+    icon: Headphones,
+    badgeClass: 'bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-200',
+    hoverClass: 'hover:border-sky-300 dark:hover:border-sky-400/50',
+  },
+  {
+    id: 'match',
+    label: 'Nối từ',
+    desc: 'Ghép cặp từ & nghĩa',
+    icon: Grid2X2,
+    badgeClass: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-200',
+    hoverClass: 'hover:border-emerald-300 dark:hover:border-emerald-400/50',
+  },
 ];
 
 export default function FlashcardDeck({
@@ -264,12 +293,6 @@ export default function FlashcardDeck({
   onNotify,
 }) {
   const { t } = useLanguage();
-  const modeTabs = [
-    { id: 'srs', label: t('flashcards.modeSrs'), icon: Layers, desc: t('flashcards.modeSrsDesc') },
-    { id: 'quiz', label: t('flashcards.modeQuiz'), icon: Zap, desc: t('flashcards.modeQuizDesc') },
-    { id: 'dictation', label: t('flashcards.modeDict'), icon: Headphones, desc: t('flashcards.modeDictDesc') },
-    { id: 'match', label: t('flashcards.modeMatch'), icon: Grid2X2, desc: t('flashcards.modeMatchDesc') },
-  ];
   const getLocalizedLangLabel = (code) => {
     if (code === 'zh') return t('flashcards.langFullZh');
     if (code === 'fr') return t('flashcards.langFullFr');
@@ -299,7 +322,8 @@ export default function FlashcardDeck({
   const [renamingDeckId, setRenamingDeckId] = useState(null);
   const [renameDeckDraft, setRenameDeckDraft] = useState('');
 
-  const [studyMode, setStudyMode] = useState('srs'); // 'srs' | 'quiz' | 'dictation' | 'match'
+  // Dedicated Focus Game View state: null (Overview Dashboard) | 'flip' | 'quiz' | 'listen_type' | 'match'
+  const [activeGameMode, setActiveGameMode] = useState(null);
   const [soundMuted, setSoundMuted] = useState(false);
 
   // Normalize all incoming flashcards so word/term, meaning_vi/meaning, phonetic, example, deck_name, created_at are ALWAYS safe
@@ -345,15 +369,22 @@ export default function FlashcardDeck({
 
   // Reset ALL mode states cleanly whenever switching between Daily, Project Deck, or Language Filter
   useEffect(() => {
-    setSrsIndex(0);
+    setActiveGameMode(null);
+    setFlipDeck([]);
+    setFlipIdx(0);
     setIsFlipped(false);
     setShowContextHint(false);
-    setRequeueIds([]);
+    setFlipCorrectCount(0);
+    setFlipForgotCount(0);
+    setFlipXpEarned(0);
+    setFlipCombo(0);
+    setFlipFinished(false);
     setQuizQuestions([]);
     setQuizIdx(0);
     setQuizSelected(null);
     setQuizScore(0);
     setQuizCombo(0);
+    setQuizLastXp(0);
     setQuizFinished(false);
     setDictDeck([]);
     setDictIdx(0);
@@ -361,6 +392,8 @@ export default function FlashcardDeck({
     setDictRevealChars(0);
     setDictResult(null);
     setDictScore(0);
+    setDictCombo(0);
+    setDictLastXp(0);
     setDictFinished(false);
     setMatchTiles([]);
     setSelectedTileId(null);
@@ -491,38 +524,49 @@ export default function FlashcardDeck({
   const [editDraft, setEditDraft] = useState({});
 
   // =========================================================
-  // MODE 1: LẬT THẺ THÔNG MINH (FLASHCARD + SRS)
+  // MODE 1: LẬT THẺ THÔNG MINH (FLASHCARD + SRS FOCUS ROUND)
   // =========================================================
-  const [srsIndex, setSrsIndex] = useState(0);
+  const [flipDeck, setFlipDeck] = useState([]);
+  const [flipIdx, setFlipIdx] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [showContextHint, setShowContextHint] = useState(false);
-  const [requeueIds, setRequeueIds] = useState([]);
+  const [flipCorrectCount, setFlipCorrectCount] = useState(0);
+  const [flipForgotCount, setFlipForgotCount] = useState(0);
+  const [flipXpEarned, setFlipXpEarned] = useState(0);
+  const [flipCombo, setFlipCombo] = useState(0);
+  const [flipFinished, setFlipFinished] = useState(false);
 
   const dueCards = useMemo(() => {
     const now = Date.now();
     return scopedCards.filter((c) => !c.nextReviewAt || new Date(c.nextReviewAt).getTime() <= now);
   }, [scopedCards]);
 
-  const srsDeck = useMemo(() => {
-    const base = dueCards.length > 0 ? dueCards : scopedCards;
-    if (requeueIds.length === 0) return base;
-    const extras = requeueIds
-      .map((id) => scopedCards.find((c) => c.id === id))
-      .filter(Boolean);
-    const seen = new Set();
-    return [...base, ...extras].filter((c) => {
-      if (seen.has(c.id)) return false;
-      seen.add(c.id);
-      return true;
-    });
-  }, [dueCards, scopedCards, requeueIds]);
+  const startFlipSession = () => {
+    if (scopedCards.length === 0) return;
+    const sourcePool = dueCards.length > 0 ? dueCards : scopedCards;
+    const roundCards = shuffleArray(sourcePool).slice(0, 10);
+    setFlipDeck(roundCards);
+    setFlipIdx(0);
+    setIsFlipped(false);
+    setShowContextHint(false);
+    setFlipCorrectCount(0);
+    setFlipForgotCount(0);
+    setFlipXpEarned(0);
+    setFlipCombo(0);
+    setFlipFinished(false);
+  };
 
-  const safeSrsIdx = srsDeck.length > 0 ? srsIndex % srsDeck.length : 0;
-  const currentSrsCard = srsDeck[safeSrsIdx] || null;
+  // Resolve latest card metadata (e.g. if AI finished enriching a card) while keeping stable round order
+  const currentSrsCard = useMemo(() => {
+    const rawCard = flipDeck[flipIdx];
+    if (!rawCard) return null;
+    return safeFlashcards.find((c) => c.id === rawCard.id) || rawCard;
+  }, [flipDeck, flipIdx, safeFlashcards]);
 
   const handleSrsRate = (rating) => {
-    if (!currentSrsCard) return;
+    if (!currentSrsCard || flipFinished) return;
     const now = Date.now();
+    let nextCorrect = flipCorrectCount;
 
     if (rating === 'forgot') {
       playGameSound('wrong', soundMuted);
@@ -532,8 +576,8 @@ export default function FlashcardDeck({
         nextReviewAt: new Date(now).toISOString(),
         lastReviewedAt: new Date(now).toISOString(),
       });
-      setRequeueIds((prev) => [...prev, currentSrsCard.id]);
-      onNotify?.(`Đã giữ "${currentSrsCard.term}" lại trong vòng ôn hôm nay!`, 'info');
+      setFlipForgotCount((c) => c + 1);
+      setFlipCombo(0);
     } else if (rating === 'hard') {
       playGameSound('correct', soundMuted);
       onUpdateFlashcard?.(currentSrsCard.id, {
@@ -543,7 +587,10 @@ export default function FlashcardDeck({
         lastReviewedAt: new Date(now).toISOString(),
       });
       onAwardXp?.(5);
-      onNotify?.(`Đã hẹn ôn lại "${currentSrsCard.term}" sau 1 ngày (+5 XP)!`, 'success');
+      nextCorrect += 1;
+      setFlipCorrectCount(nextCorrect);
+      setFlipXpEarned((xp) => xp + 5);
+      setFlipCombo((c) => c + 1);
     } else if (rating === 'easy') {
       playGameSound('match', soundMuted);
       onUpdateFlashcard?.(currentSrsCard.id, {
@@ -553,12 +600,30 @@ export default function FlashcardDeck({
         lastReviewedAt: new Date(now).toISOString(),
       });
       onAwardXp?.(10);
-      onNotify?.(`Xuất sắc! "${currentSrsCard.term}" sẽ ôn lại sau 3 ngày (+10 XP) ⭐`, 'success');
+      nextCorrect += 1;
+      setFlipCorrectCount(nextCorrect);
+      setFlipXpEarned((xp) => xp + 10);
+      setFlipCombo((c) => c + 1);
     }
 
     setIsFlipped(false);
     setShowContextHint(false);
-    setSrsIndex((prev) => (prev + 1) % Math.max(1, srsDeck.length));
+
+    if (flipIdx + 1 >= flipDeck.length) {
+      setFlipFinished(true);
+      const pct = Math.round((nextCorrect / Math.max(1, flipDeck.length)) * 100);
+      if (pct >= 80) {
+        playGameSound('win', soundMuted);
+        confetti({
+          particleCount: 65,
+          spread: 70,
+          origin: { y: 0.65 },
+          colors: ['#FADADD', '#FFE28A', '#A8E6CF', '#FF8B94'],
+        });
+      }
+    } else {
+      setFlipIdx((prev) => prev + 1);
+    }
   };
 
   // =========================================================
@@ -571,6 +636,7 @@ export default function FlashcardDeck({
   const [quizTimeLeft, setQuizTimeLeft] = useState(QUIZ_SECONDS);
   const [quizScore, setQuizScore] = useState(0);
   const [quizCombo, setQuizCombo] = useState(0);
+  const [quizLastXp, setQuizLastXp] = useState(0);
   const [quizFinished, setQuizFinished] = useState(false);
 
   const buildQuizRound = () => {
@@ -624,20 +690,21 @@ export default function FlashcardDeck({
     setQuizTimeLeft(QUIZ_SECONDS);
     setQuizScore(0);
     setQuizCombo(0);
+    setQuizLastXp(0);
     setQuizFinished(false);
   };
 
   useEffect(() => {
-    if (studyMode === 'quiz' && scopedCards.length > 0 && quizQuestions.length === 0) {
+    if (activeGameMode === 'quiz' && scopedCards.length > 0 && quizQuestions.length === 0) {
       buildQuizRound();
     }
-  }, [studyMode, scopedCards.length, quizQuestions.length]);
+  }, [activeGameMode, scopedCards.length, quizQuestions.length]);
 
   // Countdown timer for active quiz question (automatically pauses while Keep-Alive tab is hidden!)
   useEffect(() => {
     if (
       !isTabActive ||
-      studyMode !== 'quiz' ||
+      activeGameMode !== 'quiz' ||
       quizFinished ||
       quizSelected !== null ||
       quizQuestions.length === 0
@@ -656,7 +723,7 @@ export default function FlashcardDeck({
     return () => window.clearTimeout(timer);
   }, [
     isTabActive,
-    studyMode,
+    activeGameMode,
     quizFinished,
     quizSelected,
     quizTimeLeft,
@@ -686,6 +753,7 @@ export default function FlashcardDeck({
       setQuizFinished(true);
       const pct = Math.round((quizScore / Math.max(1, quizQuestions.length)) * 100);
       const xp = quizScore * 8 + (pct >= 80 ? 20 : 0);
+      setQuizLastXp(xp);
       if (xp > 0) onAwardXp?.(xp);
       if (pct >= 80) {
         playGameSound('win', soundMuted);
@@ -703,9 +771,9 @@ export default function FlashcardDeck({
     }
   };
 
-  // Keyboard 1-4 shortcuts for Quiz mode (ONLY active when Từ vựng tab is currently visible!)
+  // Keyboard 1-4 shortcuts for Quiz mode (ONLY active inside Focus Quiz view!)
   useEffect(() => {
-    if (!isTabActive || studyMode !== 'quiz' || quizFinished || !currentQuizQ) return;
+    if (!isTabActive || activeGameMode !== 'quiz' || quizFinished || !currentQuizQ) return;
     const onKey = (e) => {
       if (!isTabActive) return;
       const tag = document.activeElement?.tagName?.toLowerCase();
@@ -723,7 +791,7 @@ export default function FlashcardDeck({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isTabActive, studyMode, quizFinished, currentQuizQ, quizSelected]);
+  }, [isTabActive, activeGameMode, quizFinished, currentQuizQ, quizSelected]);
 
   // =========================================================
   // MODE 3: NGHE & GÕ CHÍNH TẢ (DICTATION & SPELLING)
@@ -734,6 +802,8 @@ export default function FlashcardDeck({
   const [dictRevealChars, setDictRevealChars] = useState(0);
   const [dictResult, setDictResult] = useState(null); // null | 'correct' | 'wrong'
   const [dictScore, setDictScore] = useState(0);
+  const [dictCombo, setDictCombo] = useState(0);
+  const [dictLastXp, setDictLastXp] = useState(0);
   const [dictShowMeaning, setDictShowMeaning] = useState(true);
   const [dictFinished, setDictFinished] = useState(false);
   const dictInputRef = useRef(null);
@@ -747,6 +817,8 @@ export default function FlashcardDeck({
     setDictRevealChars(0);
     setDictResult(null);
     setDictScore(0);
+    setDictCombo(0);
+    setDictLastXp(0);
     setDictFinished(false);
     if (deck[0]) {
       window.setTimeout(
@@ -757,10 +829,10 @@ export default function FlashcardDeck({
   };
 
   useEffect(() => {
-    if (studyMode === 'dictation' && scopedCards.length > 0 && dictDeck.length === 0) {
+    if (activeGameMode === 'listen_type' && scopedCards.length > 0 && dictDeck.length === 0) {
       startDictationRound();
     }
-  }, [studyMode, scopedCards.length, dictDeck.length]);
+  }, [activeGameMode, scopedCards.length, dictDeck.length]);
 
   const currentDictCard = dictDeck[dictIdx] || null;
 
@@ -774,6 +846,7 @@ export default function FlashcardDeck({
         setDictFinished(true);
         const pct = Math.round((dictScore / Math.max(1, dictDeck.length)) * 100);
         const xp = dictScore * 10 + (pct >= 80 ? 20 : 0);
+        setDictLastXp(xp);
         if (xp > 0) onAwardXp?.(xp);
         if (pct >= 80) {
           playGameSound('win', soundMuted);
@@ -830,9 +903,11 @@ export default function FlashcardDeck({
     if (isCorrect) {
       setDictResult('correct');
       setDictScore((s) => s + 1);
+      setDictCombo((c) => c + 1);
       playGameSound('correct', soundMuted);
     } else {
       setDictResult('wrong');
+      setDictCombo(0);
       playGameSound('wrong', soundMuted);
     }
   };
@@ -903,18 +978,61 @@ export default function FlashcardDeck({
   };
 
   useEffect(() => {
-    if (studyMode === 'match' && scopedCards.length >= 2 && matchTiles.length === 0) {
+    if (activeGameMode === 'match' && scopedCards.length >= 2 && matchTiles.length === 0) {
       startMatchGame();
     }
-  }, [studyMode, scopedCards.length, matchTiles.length]);
+  }, [activeGameMode, scopedCards.length, matchTiles.length]);
 
   useEffect(() => {
-    if (studyMode !== 'match' || !matchStartMs || matchCompletedMs !== null) return;
+    if (!isTabActive || activeGameMode !== 'match' || !matchStartMs || matchCompletedMs !== null) {
+      return;
+    }
     const timer = window.setInterval(() => {
       setMatchElapsedMs(Date.now() - matchStartMs);
     }, 100);
     return () => window.clearInterval(timer);
-  }, [studyMode, matchStartMs, matchCompletedMs]);
+  }, [isTabActive, activeGameMode, matchStartMs, matchCompletedMs]);
+
+  const exitGameMode = useCallback(() => {
+    try {
+      if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+      }
+    } catch {
+      // ignore
+    }
+    setActiveGameMode(null);
+  }, []);
+
+  const launchGameMode = (mode) => {
+    if (scopedCards.length === 0) {
+      onNotify?.('Chưa có từ vựng nào trong mục này — hãy thêm từ hoặc nạp 9 từ mẫu trước nhé!', 'info');
+      return;
+    }
+    if (mode === 'flip') startFlipSession();
+    if (mode === 'quiz') buildQuizRound();
+    if (mode === 'listen_type') startDictationRound();
+    if (mode === 'match') startMatchGame();
+    setActiveGameMode(mode);
+  };
+
+  // Lock background page scroll + Escape to exit while Dedicated Focus Game View is open
+  useEffect(() => {
+    if (!activeGameMode || !isTabActive || typeof document === 'undefined') return undefined;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        exitGameMode();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [activeGameMode, isTabActive, exitGameMode]);
 
   const handleTileClick = (tile) => {
     if (matchedPairIds.has(tile.pairId) || wrongPairTileIds.length > 0) return;
@@ -1419,37 +1537,39 @@ export default function FlashcardDeck({
           </div>
         )}
 
-        {/* 4 Concise Study Mode Sub-tabs (1-col stacked on mobile, 2-col on tablet, 4-col on desktop; 44px touch height) */}
+        {/* 2×2 Card Grid of 4 Study Game Launchers (zero hover tooltip overlap, clean centered vertical stack!) */}
         {!isShowingProjectsList && (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2 mt-3.5">
-            {modeTabs.map((tab) => {
-              const Icon = tab.icon;
-              const active = studyMode === tab.id;
+          <div
+            data-vocab-mode-grid="true"
+            className="grid grid-cols-2 gap-2.5 sm:gap-3 mt-3.5"
+          >
+            {GAME_MODE_CARDS.map((card) => {
+              const Icon = card.icon;
+              const disabled = scopedCards.length === 0;
               return (
-                <Tooltip key={tab.id} content={tab.desc} position="top" className="w-full">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStudyMode(tab.id);
-                      if (tab.id === 'quiz') buildQuizRound();
-                      if (tab.id === 'dictation') startDictationRound();
-                      if (tab.id === 'match') startMatchGame();
-                    }}
-                    className={`w-full min-h-[44px] px-3.5 py-2.5 rounded-2xl transition-all flex items-center justify-center gap-2 font-bold text-xs sm:text-sm ${
-                      active
-                        ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40 shadow-sm'
-                        : 'glass-inset text-[#5C4033] hover:bg-black/[0.06]'
-                    }`}
+                <button
+                  key={card.id}
+                  type="button"
+                  data-vocab-mode-card={card.id}
+                  onClick={() => launchGameMode(card.id)}
+                  className={`group w-full min-h-[86px] sm:min-h-[96px] px-3 py-3 sm:px-4 sm:py-3.5 rounded-2xl bg-white/85 dark:bg-slate-900/75 border border-slate-200/90 dark:border-white/15 shadow-sm transition-all active:scale-[0.98] flex flex-col items-center justify-center text-center gap-1 ${
+                    disabled
+                      ? 'opacity-65 cursor-pointer'
+                      : `${card.hoverClass} hover:bg-white dark:hover:bg-slate-800/90 hover:shadow-md`
+                  }`}
+                >
+                  <span
+                    className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:scale-105 ${card.badgeClass}`}
                   >
-                    <Icon
-                      className={`w-4 h-4 shrink-0 ${
-                        active ? 'text-[#C96477]' : 'text-[#8C6D5D]'
-                      }`}
-                      strokeWidth={1.75}
-                    />
-                    <span className="truncate">{tab.label}</span>
-                  </button>
-                </Tooltip>
+                    <Icon className="w-4 h-4 sm:w-[18px] sm:h-[18px]" strokeWidth={2} />
+                  </span>
+                  <span className="font-display font-bold text-xs sm:text-sm text-slate-900 dark:text-white leading-tight">
+                    {card.label}
+                  </span>
+                  <span className="text-[11px] font-medium text-slate-600 dark:text-slate-300 leading-snug">
+                    {card.desc}
+                  </span>
+                </button>
               );
             })}
           </div>
@@ -1878,7 +1998,7 @@ export default function FlashcardDeck({
       )}
 
       {/* EMPTY DECK / EMPTY LANGUAGE PROMPT */}
-      {scopedCards.length === 0 ? (
+      {scopedCards.length === 0 && (
         <div className="card-pastel px-5 py-8 sm:p-10 text-center mb-8 max-w-2xl mx-auto">
           <div className="flex justify-center mb-3.5">
             <MavisMascot size={64} mood="happy" />
@@ -1918,831 +2038,6 @@ export default function FlashcardDeck({
               </button>
             )}
           </div>
-        </div>
-      ) : (
-        /* ACTIVE STUDY MODE ARENA */
-        <div className="mb-10">
-          {/* ===================================================== */}
-          {/* MODE 1: LẬT THẺ THÔNG MINH (FLASHCARD + SRS)          */}
-          {/* ===================================================== */}
-          {studyMode === 'srs' && currentSrsCard && (
-            <div className="max-w-2xl mx-auto">
-              <div className="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs font-extrabold">
-                <span className="px-3 py-1 rounded-full bg-[#FFF3CC] text-[#8F6500] border border-[#F2D57E]">
-                  {dueCards.length > 0
-                    ? t('flashcards.dueBanner', { count: dueCards.length })
-                    : t('flashcards.freeReviewBanner')}
-                </span>
-                <span className="text-[#8C6D5D]">
-                  {t('flashcards.cardCounter', { current: safeSrsIdx + 1, total: srsDeck.length })}
-                </span>
-              </div>
-
-              {/* 3D Flip Card */}
-              <div
-                role="button"
-                tabIndex={0}
-                data-self-click-sound="true"
-                onClick={() => {
-                  playGameSound('tap', soundMuted);
-                  setIsFlipped((f) => !f);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    playGameSound('tap', soundMuted);
-                    setIsFlipped((f) => !f);
-                  }
-                }}
-                className="perspective-1000 cursor-pointer select-none"
-              >
-                <div
-                  className={`relative w-full min-h-[340px] sm:min-h-[370px] transition-transform duration-500 transform-style-3d ${
-                    isFlipped ? 'rotate-y-180' : ''
-                  }`}
-                >
-                  {/* FRONT */}
-                  <div className="absolute inset-0 backface-hidden rounded-3xl bg-gradient-to-br from-[#FFFDF5] via-white to-[#FFF8E3] border-2 border-[#EFE2D2] shadow-soft p-6 sm:p-9 flex flex-col items-center justify-between text-center">
-                    <div className="w-full flex items-center justify-between gap-2 text-xs font-bold text-[#9B7B6B]">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${
-                            (LANG_META[currentSrsCard.lang] || LANG_META.en).pillTone
-                          }`}
-                        >
-                          {(LANG_META[currentSrsCard.lang] || LANG_META.en).badgeLabel}
-                        </span>
-                        <span className="inline-flex items-center gap-1 truncate">
-                          <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                          <span className="truncate">{currentSrsCard.sourceTitle || 'Thamie Study'}</span>
-                        </span>
-                      </div>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full font-extrabold text-[11px] shrink-0 ${
-                          formatSrsBadge(currentSrsCard).tone
-                        }`}
-                      >
-                        {formatSrsBadge(currentSrsCard).label}
-                      </span>
-                    </div>
-
-                    <div className="my-auto py-3 space-y-3 w-full">
-                      <div className="font-display text-3xl sm:text-5xl font-bold text-[#5C4033] break-words">
-                        {currentSrsCard.term}
-                      </div>
-
-                      {/* Pronunciation Speaker Buttons (Native 3-Language Web Speech API) */}
-                      <div className="flex items-center justify-center gap-2">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speakVocabulary(currentSrsCard.term, {
-                              lang: currentSrsCard.lang,
-                              rate: 0.95,
-                            });
-                          }}
-                          className="btn-pink px-4 py-2 text-xs"
-                          title={`Nghe phát âm chuẩn ${(LANG_META[currentSrsCard.lang] || LANG_META.en).label}`}
-                        >
-                          <Volume2 className="w-4 h-4" />
-                          {t('flashcards.pronounceNormal')}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speakVocabulary(currentSrsCard.term, {
-                              lang: currentSrsCard.lang,
-                              rate: 0.65,
-                            });
-                          }}
-                          className="btn-cream px-3 py-2 text-xs"
-                          title="0.65x"
-                        >
-                          <Turtle className="w-4 h-4" />
-                          {t('flashcards.pronounceSlow')}
-                        </button>
-                      </div>
-
-                      {/* Context Hint Toggle */}
-                      {currentSrsCard.example && (
-                        <div className="pt-1">
-                          {!showContextHint ? (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setShowContextHint(true);
-                              }}
-                              className="text-xs font-extrabold text-[#8F6500] bg-[#FFF8E3] hover:bg-[#FFE28A]/60 px-3 py-1.5 rounded-xl border border-[#EFE0B9] inline-flex items-center gap-1"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              Hiện gợi ý ngữ cảnh câu
-                            </button>
-                          ) : (
-                            <div
-                              onClick={(e) => e.stopPropagation()}
-                              className="max-w-lg mx-auto p-3 rounded-2xl bg-[#FFF8E3]/90 border border-[#EFE0B9] text-xs sm:text-sm text-[#5C4033] font-semibold animate-pop-in"
-                            >
-                              💡 Ngữ cảnh:{' '}
-                              <span className="italic">
-                                &ldquo;{getMaskedContext(currentSrsCard.example, currentSrsCard.term)}&rdquo;
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#8C6D5D] bg-[#FFF8E3] px-3.5 py-1.5 rounded-full border border-[#EFE0B9]">
-                      <RotateCw className="w-3.5 h-3.5" />
-                      {t('flashcards.flipHint')}
-                    </div>
-                  </div>
-
-                  {/* BACK */}
-                  <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl bg-gradient-to-br from-[#FCE8EA] via-[#FFFDF5] to-[#EEFAF5] border-2 border-[#E8B4BA] shadow-soft p-6 sm:p-8 flex flex-col justify-between text-left overflow-y-auto">
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                              (LANG_META[currentSrsCard.lang] || LANG_META.en).pillTone
-                            }`}
-                          >
-                            {(LANG_META[currentSrsCard.lang] || LANG_META.en).badgeLabel}
-                          </span>
-                          <span className="font-display font-bold text-xl text-[#5C4033]">
-                            {currentSrsCard.term}
-                          </span>
-                          {currentSrsCard.phonetic && (
-                            <span className="text-xs sm:text-sm font-mono font-bold text-[#7D5D4E] bg-white px-2.5 py-0.5 rounded-full border border-[#EFE2D2]">
-                              {currentSrsCard.phonetic}
-                            </span>
-                          )}
-                          {currentSrsCard.sinoVietnamese && (
-                            <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF0F1] text-[#B93440] border border-[#FFD4D8]">
-                              Hán Việt: {currentSrsCard.sinoVietnamese}
-                            </span>
-                          )}
-                          {currentSrsCard.partOfSpeech && (
-                            <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
-                              {currentSrsCard.partOfSpeech}
-                            </span>
-                          )}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            speakVocabulary(currentSrsCard.term, { lang: currentSrsCard.lang });
-                          }}
-                          className="p-2 rounded-xl bg-white border border-[#E8B4BA] text-[#5C4033] hover:bg-[#FFF8E3]"
-                          title="Nghe lại từ"
-                        >
-                          <Volume2 className="w-4 h-4" />
-                        </button>
-                      </div>
-
-                      <div className="font-display text-xl sm:text-2xl font-bold text-[#265C46]">
-                        {currentSrsCard.isEnriching ? (
-                          <span className="inline-flex items-center gap-2 text-base text-[#8F6500]">
-                            <Loader2 className="w-4 h-4 animate-spin" /> Đang tải nghĩa từ AI...
-                          </span>
-                        ) : (
-                          currentSrsCard.meaning
-                        )}
-                      </div>
-
-                      {currentSrsCard.explanation && (
-                        <div className="p-3 rounded-2xl bg-white/90 border border-[#EFE2D2] text-xs sm:text-sm text-[#5C4033] leading-relaxed">
-                          <div className="text-[11px] font-extrabold uppercase text-[#9E424E] mb-0.5">
-                            🔎 Phân tích từ gốc &amp; sắc thái
-                          </div>
-                          {currentSrsCard.explanation}
-                        </div>
-                      )}
-
-                      {currentSrsCard.example && (
-                        <div className="p-3 rounded-2xl bg-[#FFF8E3] border border-[#F2DFB0] text-xs sm:text-sm">
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <span className="text-[11px] font-extrabold uppercase text-[#8F6500]">
-                              💬 Câu ví dụ gốc
-                            </span>
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                speakVocabulary(currentSrsCard.example, {
-                                  lang: currentSrsCard.lang,
-                                  rate: 0.92,
-                                });
-                              }}
-                              className="text-[11px] font-extrabold text-[#5C4033] bg-white px-2 py-0.5 rounded-lg border border-[#EFE0B9] inline-flex items-center gap-1"
-                            >
-                              <Volume2 className="w-3 h-3" /> Nghe câu
-                            </button>
-                          </div>
-                          <div className="font-bold text-[#5C4033]">{currentSrsCard.example}</div>
-                          {currentSrsCard.exampleVi && (
-                            <div className="text-[#7D5D4E] mt-1">→ {currentSrsCard.exampleVi}</div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="text-center text-[11px] font-bold text-[#9B7B6B] pt-2">
-                      Chọn mức độ nhớ bên dưới để Trợ lý Mavis AI tự xếp lịch ôn SRS nhé!
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              {/* 3 SRS Rating Buttons */}
-              <div className="mt-5 grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleSrsRate('forgot')}
-                  className="btn-tactile bg-[#FFF0F1] hover:bg-[#FFD9DC] text-[#B93440] border-[#FF8B94] shadow-tactile-coral py-3 px-4 flex-col gap-0.5"
-                >
-                  <span className="text-sm font-black">{t('flashcards.rateForgot')}</span>
-                  <span className="text-[11px] font-bold opacity-85">{t('flashcards.rateForgotSub')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSrsRate('hard')}
-                  className="btn-butter py-3 px-4 flex-col gap-0.5"
-                >
-                  <span className="text-sm font-black">{t('flashcards.rateHard')}</span>
-                  <span className="text-[11px] font-bold opacity-85">{t('flashcards.rateHardSub')}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleSrsRate('easy')}
-                  className="btn-sage py-3 px-4 flex-col gap-0.5"
-                >
-                  <span className="text-sm font-black">{t('flashcards.rateEasy')}</span>
-                  <span className="text-[11px] font-bold opacity-85">{t('flashcards.rateEasySub')}</span>
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* ===================================================== */}
-          {/* MODE 2: TRẮC NGHIỆM PHẢN XẠ (QUIZ 4 ĐÁP ÁN)           */}
-          {/* ===================================================== */}
-          {studyMode === 'quiz' && (
-            <div className="max-w-2xl mx-auto">
-              {quizFinished ? (
-                <div className="card-pastel p-8 text-center animate-pop-in">
-                  <div className="flex justify-center mb-3">
-                    <MavisMascot
-                      size={84}
-                      mood={
-                        quizScore / Math.max(1, quizQuestions.length) >= 0.8
-                          ? 'celebrate'
-                          : 'happy'
-                      }
-                    />
-                  </div>
-                  <h3 className="font-display text-2xl font-bold text-[#5C4033]">
-                    Hoàn thành vòng Trắc nghiệm phản xạ! ⚡
-                  </h3>
-                  <p className="text-base font-bold text-[#7D5D4E] mt-2">
-                    Bạn trả lời đúng{' '}
-                    <strong className="text-[#265C46]">
-                      {quizScore}/{quizQuestions.length} câu (
-                      {Math.round((quizScore / Math.max(1, quizQuestions.length)) * 100)}%)
-                    </strong>
-                  </p>
-                  <button
-                    type="button"
-                    onClick={buildQuizRound}
-                    className="btn-pink px-6 py-3 text-sm mt-5"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                    Chơi vòng phản xạ mới
-                  </button>
-                </div>
-              ) : currentQuizQ ? (
-                <div className="card-pastel p-5 sm:p-7 animate-pop-in">
-                  {/* Top Bar: Question index, Combo & Countdown */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                    <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-[#FFF3CC] text-[#8F6500]">
-                      Câu {quizIdx + 1} / {quizQuestions.length} · Điểm: {quizScore}
-                    </span>
-
-                    <div className="flex items-center gap-2">
-                      {quizCombo >= 2 && (
-                        <span className="inline-flex items-center gap-1 text-xs font-black px-2.5 py-1 rounded-full bg-[#FFF0F1] text-[#C4454F] border border-[#FF8B94]">
-                          <Flame className="w-3.5 h-3.5 fill-[#FF8B94]" /> Combo x{quizCombo}
-                        </span>
-                      )}
-                      <span
-                        className={`inline-flex items-center gap-1 text-xs font-black px-3 py-1 rounded-full border ${
-                          quizTimeLeft <= 4
-                            ? 'bg-[#FFD9DC] text-[#B93440] border-[#FF8B94] animate-pulse'
-                            : 'bg-[#EEFAF5] text-[#265C46] border-[#A8E6CF]'
-                        }`}
-                      >
-                        <Clock className="w-3.5 h-3.5" /> {quizTimeLeft}s
-                      </span>
-                    </div>
-                  </div>
-
-                  {/* Countdown Bar */}
-                  <div className="w-full h-2.5 rounded-full bg-[#FFF3CC]/70 overflow-hidden mb-5">
-                    <div
-                      className="h-full transition-all duration-1000 linear rounded-full"
-                      style={{
-                        width: `${(quizTimeLeft / QUIZ_SECONDS) * 100}%`,
-                        backgroundColor: quizTimeLeft <= 4 ? '#FF8B94' : '#5CC49E',
-                      }}
-                    />
-                  </div>
-
-                  {/* Question Prompt */}
-                  <div className="text-center py-4 px-3 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2] mb-5">
-                    <div className="flex items-center justify-center gap-2 mb-1">
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
-                          (LANG_META[currentQuizQ.card.lang] || LANG_META.en).pillTone
-                        }`}
-                      >
-                        {getLocalizedLangBadge(currentQuizQ.card.lang)}
-                      </span>
-                      <span className="text-xs font-extrabold uppercase tracking-wider text-[#9B7B6B]">
-                        {currentQuizQ.askForMeaning
-                          ? t('flashcards.quizChooseMeaning')
-                          : t('flashcards.quizChooseTerm')}
-                      </span>
-                    </div>
-                    <div className="font-display text-2xl sm:text-3xl font-bold text-[#5C4033] mt-1">
-                      {currentQuizQ.prompt}
-                    </div>
-                    {currentQuizQ.subPrompt && (
-                      <div className="text-xs font-mono font-semibold text-[#8C6D5D] mt-1">
-                        {currentQuizQ.subPrompt}
-                      </div>
-                    )}
-                    {currentQuizQ.askForMeaning && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          speakVocabulary(currentQuizQ.card.term, { lang: currentQuizQ.card.lang })
-                        }
-                        className="mt-2.5 inline-flex items-center gap-1 text-xs font-extrabold text-[#5C4033] bg-[#FADADD]/70 hover:bg-[#FADADD] px-3 py-1 rounded-full"
-                      >
-                        <Volume2 className="w-3.5 h-3.5" /> Nghe phát âm
-                      </button>
-                    )}
-                  </div>
-
-                  {/* 4 Options */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    {currentQuizQ.options.map((opt, idx) => {
-                      const isCorrectOpt = opt === currentQuizQ.correctText;
-                      const isPicked = quizSelected === opt;
-                      let style =
-                        'bg-white border-[#E5D4C0] hover:border-[#E8B4BA] hover:bg-[#FFF5F6] text-[#5C4033] shadow-[0_3px_0_0_#E5D4C0]';
-
-                      if (quizSelected !== null) {
-                        if (isCorrectOpt) {
-                          style =
-                            'bg-[#A8E6CF]/75 border-[#5CC49E] text-[#1D5B42] shadow-[0_3px_0_0_#6CC4A3]';
-                        } else if (isPicked) {
-                          style =
-                            'bg-[#FF8B94]/40 border-[#FF8B94] text-[#9E2632] shadow-[0_3px_0_0_#E0636E]';
-                        } else {
-                          style = 'bg-white/60 border-[#EFE2D2] text-[#9B7B6B] opacity-65';
-                        }
-                      }
-
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          disabled={quizSelected !== null}
-                          onClick={() => handleQuizPick(opt)}
-                          className={`p-4 rounded-2xl border-2 text-left font-extrabold text-sm sm:text-base transition-all active:translate-y-[2px] active:shadow-none flex items-center justify-between gap-2 ${style}`}
-                        >
-                          <div className="flex items-center gap-2.5 min-w-0">
-                            <span className="w-7 h-7 rounded-xl bg-[#FFF8E3] border border-[#EFE0B9] text-xs font-black flex items-center justify-center shrink-0 text-[#5C4033]">
-                              {idx + 1}
-                            </span>
-                            <span className="break-words">{opt}</span>
-                          </div>
-                          {quizSelected !== null && isCorrectOpt && (
-                            <CheckCircle2 className="w-5 h-5 text-[#265C46] shrink-0" />
-                          )}
-                          {quizSelected !== null && isPicked && !isCorrectOpt && (
-                            <XCircle className="w-5 h-5 text-[#B93440] shrink-0" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* Feedback & Next Button */}
-                  {quizSelected !== null && (
-                    <div className="mt-5 flex flex-col sm:flex-row items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#FFF8E3] border border-[#EFE0B9] animate-pop-in">
-                      <div className="text-xs sm:text-sm font-extrabold text-[#5C4033]">
-                        {quizSelected === '__TIMEOUT__'
-                          ? `⏰ Hết giờ rồi! Đáp án chuẩn là "${currentQuizQ.correctText}".`
-                          : quizSelected === currentQuizQ.correctText
-                            ? '🎉 Chính xác tuyệt đối! Phản xạ cực nhanh!'
-                            : `💡 Gần đúng rồi! Đáp án chuẩn là "${currentQuizQ.correctText}".`}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleQuizNext}
-                        className="btn-sage px-5 py-2 text-xs sm:text-sm shrink-0"
-                      >
-                        {quizIdx + 1 >= quizQuestions.length ? 'Xem tổng kết' : 'Câu tiếp theo →'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ) : null}
-            </div>
-          )}
-
-          {/* ===================================================== */}
-          {/* MODE 3: NGHE & GÕ CHÍNH TẢ (DICTATION & SPELLING)     */}
-          {/* ===================================================== */}
-          {studyMode === 'dictation' && (
-            <div className="max-w-2xl mx-auto">
-              {dictFinished ? (
-                <div className="card-pastel p-8 text-center animate-pop-in">
-                  <div className="flex justify-center mb-3">
-                    <MavisMascot
-                      size={84}
-                      mood={
-                        dictScore / Math.max(1, dictDeck.length) >= 0.8 ? 'celebrate' : 'happy'
-                      }
-                    />
-                  </div>
-                  <h3 className="font-display text-2xl font-bold text-[#5C4033]">
-                    Hoàn thành bài Nghe &amp; Gõ chính tả! 🎧
-                  </h3>
-                  <p className="text-base font-bold text-[#7D5D4E] mt-2">
-                    Bạn gõ chuẩn xác{' '}
-                    <strong className="text-[#265C46]">
-                      {dictScore}/{dictDeck.length} từ
-                    </strong>
-                    ! Kỹ năng nghe gõ Anh / Pinyin / Pháp lên trình vù vù!
-                  </p>
-                  <button
-                    type="button"
-                    onClick={startDictationRound}
-                    className="btn-pink px-6 py-3 text-sm mt-5"
-                  >
-                    <RefreshCw className="w-4 h-4" />
-                    Luyện vòng nghe mới
-                  </button>
-                </div>
-              ) : currentDictCard ? (
-                <form onSubmit={checkDictationAnswer} className="card-pastel p-6 sm:p-7 animate-pop-in">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-5">
-                    <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-[#FFF3CC] text-[#8F6500]">
-                      Từ {dictIdx + 1} / {dictDeck.length} · Đúng: {dictScore}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setDictShowMeaning((v) => !v)}
-                      className="text-xs font-extrabold text-[#7D5D4E] hover:text-[#5C4033] bg-[#FFF8E3] px-3 py-1 rounded-xl border border-[#EFE0B9]"
-                    >
-                      {dictShowMeaning ? 'Ẩn nghĩa (Thử thách)' : 'Hiện nghĩa hỗ trợ'}
-                    </button>
-                  </div>
-
-                  {/* Audio Play Center */}
-                  <div className="text-center p-6 rounded-3xl bg-gradient-to-br from-[#FFFDF5] to-[#FCE8EA]/60 border-2 border-[#EFE2D2] mb-5">
-                    <div className="flex justify-center mb-3">
-                      <span
-                        className={`px-3 py-0.5 rounded-full text-xs font-extrabold border ${
-                          (LANG_META[currentDictCard.lang] || LANG_META.en).pillTone
-                        }`}
-                      >
-                        {(LANG_META[currentDictCard.lang] || LANG_META.en).flag}{' '}
-                        {(LANG_META[currentDictCard.lang] || LANG_META.en).label}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-center gap-3 mb-3">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          speakVocabulary(currentDictCard.term, {
-                            lang: currentDictCard.lang,
-                            rate: 0.95,
-                          })
-                        }
-                        className="w-16 h-16 rounded-full bg-[#FADADD] hover:bg-[#F5C7CE] border-2 border-[#E08A95] shadow-tactile-pink flex items-center justify-center text-[#5C4033] transition-transform active:scale-95"
-                        title="Nghe phát âm chuẩn bản xứ"
-                      >
-                        <Volume2 className="w-8 h-8" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          speakVocabulary(currentDictCard.term, {
-                            lang: currentDictCard.lang,
-                            rate: 0.65,
-                          })
-                        }
-                        className="btn-cream px-3.5 py-2.5 text-xs"
-                        title="Nghe chậm 0.65x"
-                      >
-                        <Turtle className="w-4 h-4" />
-                        Nghe chậm
-                      </button>
-                    </div>
-
-                    {dictShowMeaning && (
-                      <div className="space-y-1">
-                        <div className="text-base sm:text-lg font-extrabold text-[#265C46]">
-                          {currentDictCard.meaning}
-                        </div>
-                        <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-bold text-[#8C6D5D]">
-                          {currentDictCard.partOfSpeech && <span>{currentDictCard.partOfSpeech}</span>}
-                          {currentDictCard.sinoVietnamese && (
-                            <span className="px-2 py-0.5 rounded-full bg-[#FFF0F1] text-[#B93440] border border-[#FFD4D8]">
-                              Hán Việt: {currentDictCard.sinoVietnamese}
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* First-Letter Hint Display */}
-                    {dictRevealChars > 0 && (
-                      <div className="mt-3 inline-block px-4 py-1.5 rounded-xl bg-[#FFF3CC] border border-[#F2D57E] font-mono text-base font-black text-[#5C4033] tracking-widest animate-pop-in">
-                        {getDictationMaskHint()}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Spelling Input */}
-                  <div className="flex flex-col sm:flex-row gap-2.5">
-                    <input
-                      ref={dictInputRef}
-                      type="text"
-                      value={dictInput}
-                      disabled={dictResult !== null}
-                      onChange={(e) => setDictInput(e.target.value)}
-                      placeholder={
-                        (currentDictCard.lang || detectCardLang(currentDictCard.term)) === 'zh'
-                          ? 'Gõ chữ Hán hoặc Pinyin (VD: 努力 hoặc nuli)...'
-                          : (currentDictCard.lang || detectCardLang(currentDictCard.term)) === 'fr'
-                            ? 'Gõ từ Tiếng Pháp (bấm thanh dấu nhanh bên dưới nếu cần)...'
-                            : 'Nghe kỹ và gõ chính xác từ Tiếng Anh...'
-                      }
-                      className={`flex-1 px-4 py-3.5 rounded-2xl border-2 text-base font-bold transition-all focus:outline-none ${
-                        dictResult === 'correct'
-                          ? 'bg-[#EEFAF5] border-[#5CC49E] text-[#1D5B42]'
-                          : dictResult === 'wrong'
-                            ? 'bg-[#FFF0F1] border-[#FF8B94] text-[#9E2632]'
-                            : 'bg-[#FFFDF5] border-[#E5D4C0] focus:border-[#E8B4BA] text-[#5C4033]'
-                      }`}
-                      autoFocus
-                    />
-
-                    {dictResult === null ? (
-                      <button type="submit" className="btn-sage px-6 py-3.5 text-sm shrink-0">
-                        {t('flashcards.dictCheck')}
-                      </button>
-                    ) : (
-                      <button type="submit" className="btn-pink px-6 py-3.5 text-sm shrink-0">
-                        {dictIdx + 1 >= dictDeck.length ? t('flashcards.dictSummary') : t('flashcards.dictNext')}
-                      </button>
-                    )}
-                  </div>
-
-                  {/* French Quick-Accent Character Bar (auto-shown when practicing French cards) */}
-                  {(currentDictCard.lang || detectCardLang(currentDictCard.term)) === 'fr' &&
-                    dictResult === null && (
-                      <div className="mt-3 p-2.5 rounded-2xl bg-[#F7F3FF] border-2 border-[#DDD0FA] animate-pop-in">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[11px] font-extrabold text-[#5E3A8C] mr-1">
-                            {t('flashcards.dictFrenchBar')}
-                          </span>
-                          {FRENCH_QUICK_CHARS.map((ch) => (
-                            <button
-                              key={ch}
-                              type="button"
-                              onClick={() =>
-                                insertCharIntoInput(dictInputRef, dictInput, setDictInput, ch)
-                              }
-                              className="min-w-[30px] h-8 px-2 rounded-xl bg-white hover:bg-[#EDE4FF] active:translate-y-[1px] border-2 border-[#D9C7FA] text-sm font-black text-[#5C4033] shadow-sm transition-all"
-                              title={`Chèn ký tự "${ch}"`}
-                            >
-                              {ch}
-                            </button>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                  {/* Hint Button Row */}
-                  {dictResult === null && (
-                    <div className="mt-3 flex items-center justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setDictRevealChars((c) => Math.min(currentDictCard.term.length, c + 1))
-                        }
-                        className="btn-butter px-3.5 py-2 text-xs"
-                      >
-                        <Lightbulb className="w-3.5 h-3.5" />
-                        {dictRevealChars === 0
-                          ? 'Gợi ý chữ cái đầu'
-                          : `Mở thêm chữ thứ ${dictRevealChars + 1}`}
-                      </button>
-                      <span className="text-[11px] font-bold text-[#9B7B6B]">
-                        Nhấn Enter để kiểm tra nhanh
-                      </span>
-                    </div>
-                  )}
-
-                  {/* Feedback */}
-                  {dictResult !== null && (
-                    <div
-                      className={`mt-4 p-4 rounded-2xl border-2 animate-pop-in ${
-                        dictResult === 'correct'
-                          ? 'bg-[#EEFAF5] border-[#A8E6CF] text-[#265C46]'
-                          : 'bg-[#FFF0F1] border-[#FF8B94] text-[#B93440]'
-                      }`}
-                    >
-                      <div className="font-extrabold text-sm flex items-center gap-1.5">
-                        {dictResult === 'correct' ? (
-                          <>
-                            <CheckCircle2 className="w-5 h-5" /> Chính xác tuyệt đối!
-                          </>
-                        ) : (
-                          <>
-                            <XCircle className="w-5 h-5" /> Chưa chính xác! Mặt chữ đúng là:
-                          </>
-                        )}
-                      </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                        <span className="font-display text-lg font-black text-[#5C4033] bg-white px-3 py-0.5 rounded-xl border border-[#EFE2D2]">
-                          {currentDictCard.term}
-                        </span>
-                        {currentDictCard.phonetic && (
-                          <span className="text-xs font-mono font-bold text-[#7D5D4E]">
-                            {currentDictCard.phonetic}
-                          </span>
-                        )}
-                      </div>
-                      {currentDictCard.example && (
-                        <p className="text-xs text-[#5C4033] mt-2">
-                          💬 {currentDictCard.example}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </form>
-              ) : null}
-            </div>
-          )}
-
-          {/* ===================================================== */}
-          {/* MODE 4: NỐI TỪ TỐC ĐỘ (MATCH GAME — LƯỚI 12 Ô)        */}
-          {/* ===================================================== */}
-          {studyMode === 'match' && (
-            <div className="max-w-4xl mx-auto">
-              {scopedCards.length < 2 ? (
-                <div className="card-pastel p-8 text-center">
-                  <p className="font-bold text-[#5C4033]">
-                    Cần ít nhất 2 từ vựng để chơi Nối từ tốc độ (tối ưu nhất là 6 từ để đủ lưới 12 ô)!
-                  </p>
-                  <button
-                    type="button"
-                    onClick={handleLoadSamplePack}
-                    className="btn-butter px-5 py-2.5 text-sm mt-4"
-                  >
-                    <Sparkles className="w-4 h-4" />
-                    ✨ Nạp 9 từ mẫu (Anh + Trung + Pháp) chơi thử ngay
-                  </button>
-                </div>
-              ) : (
-                <div className="card-pastel p-5 sm:p-6">
-                  {/* Match Top Stats Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-2xl bg-[#FFF3CC] border border-[#F2D57E] text-sm font-black text-[#5C4033]">
-                        <Clock className="w-4 h-4 text-[#D9A526]" />
-                        {(matchElapsedMs / 1000).toFixed(1)}s
-                      </span>
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-2xl bg-[#EEFAF5] border border-[#A8E6CF] text-xs font-extrabold text-[#265C46]">
-                        Đã nối: {matchedPairIds.size}/{matchTiles.length / 2} cặp
-                      </span>
-                      {bestMatchMs && (
-                        <span className="inline-flex items-center gap-1 text-xs font-extrabold px-3 py-1.5 rounded-2xl bg-[#FCE8EA] border border-[#F3C8CE] text-[#9E424E]">
-                          <Trophy className="w-3.5 h-3.5 text-[#D97A87]" />
-                          Kỷ lục: {(bestMatchMs / 1000).toFixed(1)}s
-                        </span>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={startMatchGame}
-                      className="btn-cream px-3.5 py-2 text-xs"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      {t('flashcards.matchShuffle')}
-                    </button>
-                  </div>
-
-                  {/* Win Banner */}
-                  {matchCompletedMs !== null ? (
-                    <div className="p-8 rounded-3xl bg-gradient-to-br from-[#EEFAF5] via-[#FFFDF5] to-[#FFF3CC] border-2 border-[#A8E6CF] text-center animate-pop-in">
-                      <div className="flex justify-center mb-3">
-                        <MavisMascot size={86} mood="celebrate" />
-                      </div>
-                      {matchIsNewRecord && (
-                        <span className="inline-flex items-center gap-1 px-3.5 py-1 rounded-full bg-[#FFE28A] text-[#5C4033] text-xs font-black mb-2">
-                          <Trophy className="w-3.5 h-3.5" /> KỶ LỤC TỐC ĐỘ MỚI!
-                        </span>
-                      )}
-                      <h3 className="font-display text-2xl sm:text-3xl font-bold text-[#5C4033]">
-                        Quét sạch lưới trong {(matchCompletedMs / 1000).toFixed(1)} giây! 🚀
-                      </h3>
-                      <p className="text-sm font-bold text-[#7D5D4E] mt-1.5">
-                        Số lần nối nhầm: {matchMisses} · Thưởng +25 ⭐ XP
-                      </p>
-                      <button
-                        type="button"
-                        onClick={startMatchGame}
-                        className="btn-pink px-6 py-3 text-sm mt-5"
-                      >
-                        <RefreshCw className="w-4 h-4" />
-                        Phá kỷ lục vòng mới!
-                      </button>
-                    </div>
-                  ) : (
-                    /* 12-Tile Pastel Match Grid */
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                      {matchTiles.map((tile) => {
-                        const isMatched = matchedPairIds.has(tile.pairId);
-                        const isSelected = selectedTileId === tile.tileId;
-                        const isWrong = wrongPairTileIds.includes(tile.tileId);
-
-                        let tileStyle =
-                          tile.side === 'term'
-                            ? 'bg-[#FFFDF5] border-[#E5D4C0] hover:border-[#E8B4BA] hover:bg-[#FFF5F6] text-[#5C4033] shadow-[0_4px_0_0_#E5D4C0]'
-                            : 'bg-[#FFF8E3]/80 border-[#EFE0B9] hover:border-[#E8B4BA] hover:bg-[#FCE8EA]/50 text-[#5C4033] shadow-[0_4px_0_0_#E8D5A7]';
-
-                        if (isSelected) {
-                          tileStyle =
-                            'bg-[#FADADD] border-[#E08A95] text-[#5C4033] scale-[0.98] shadow-[0_2px_0_0_#E08A95]';
-                        } else if (isWrong) {
-                          tileStyle =
-                            'bg-[#FF8B94]/40 border-[#FF8B94] text-[#9E2632] animate-wiggle';
-                        }
-
-                        return (
-                          <button
-                            key={tile.tileId}
-                            type="button"
-                            disabled={isMatched}
-                            onClick={() => handleTileClick(tile)}
-                            className={`min-h-[96px] p-3.5 rounded-2xl border-2 text-center flex flex-col items-center justify-center transition-all duration-300 ${
-                              isMatched
-                                ? 'opacity-0 scale-75 pointer-events-none border-transparent'
-                                : tileStyle
-                            }`}
-                          >
-                            <span
-                              className={`text-[10px] font-extrabold uppercase tracking-wider mb-1 px-2 py-0.5 rounded-full ${
-                                tile.side === 'term'
-                                  ? 'bg-[#FCE8EA] text-[#9E424E]'
-                                  : 'bg-[#EEFAF5] text-[#265C46]'
-                              }`}
-                            >
-                              {tile.side === 'term'
-                                ? `${(LANG_META[tile.lang] || LANG_META.en).flag} Từ vựng`
-                                : 'Nghĩa'}
-                            </span>
-                            <span className="font-bold text-sm sm:text-base leading-snug break-words">
-                              {tile.text}
-                            </span>
-                            {tile.sub && (
-                              <span className="text-[11px] text-[#8C6D5D] font-mono mt-0.5 truncate max-w-full">
-                                {tile.sub}
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </div>
       )}
 
@@ -3017,6 +2312,970 @@ export default function FlashcardDeck({
       </div>
         </>
       )}
+
+      {/* ========================================================= */}
+      {/* DEDICATED FULL-SCREEN FOCUS GAME VIEW (createPortal)      */}
+      {/* Covers Navbar, Mobile Bottom Nav & Overview at z-[9990]!  */}
+      {/* ========================================================= */}
+      {activeGameMode !== null &&
+        isTabActive &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          (() => {
+            const activeCardMeta =
+              GAME_MODE_CARDS.find((m) => m.id === activeGameMode) || GAME_MODE_CARDS[0];
+
+            // Compute unified Top Bar progress & live stats
+            let progressLabel = '';
+            let progressPct = 0;
+            let liveCombo = 0;
+            let liveRightBadge = null;
+
+            if (activeGameMode === 'flip') {
+              const total = Math.max(1, flipDeck.length);
+              const step = flipFinished ? total : Math.min(total, flipIdx + 1);
+              progressLabel = `Thẻ ${step}/${total}`;
+              progressPct = flipFinished ? 100 : Math.round((flipIdx / total) * 100);
+              liveCombo = flipCombo;
+              liveRightBadge = (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-400/35 text-xs font-extrabold">
+                  +{flipXpEarned} XP
+                </span>
+              );
+            } else if (activeGameMode === 'quiz') {
+              const total = Math.max(1, quizQuestions.length);
+              const step = quizFinished ? total : Math.min(total, quizIdx + 1);
+              progressLabel = `Câu ${step}/${total}`;
+              progressPct = quizFinished ? 100 : Math.round((quizIdx / total) * 100);
+              liveCombo = quizCombo;
+              liveRightBadge = !quizFinished ? (
+                <span
+                  className={`inline-flex items-center gap-1 text-xs font-black px-2.5 py-1 rounded-full border ${
+                    quizTimeLeft <= 4
+                      ? 'bg-rose-100 text-rose-700 border-rose-300 dark:bg-rose-500/25 dark:text-rose-200 dark:border-rose-400/40 animate-pulse'
+                      : 'bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-500/20 dark:text-emerald-200 dark:border-emerald-400/35'
+                  }`}
+                >
+                  <Clock className="w-3.5 h-3.5" />
+                  {quizTimeLeft}s
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 text-xs font-extrabold">
+                  {quizScore}/{total}
+                </span>
+              );
+            } else if (activeGameMode === 'listen_type') {
+              const total = Math.max(1, dictDeck.length);
+              const step = dictFinished ? total : Math.min(total, dictIdx + 1);
+              progressLabel = `Câu ${step}/${total}`;
+              progressPct = dictFinished ? 100 : Math.round((dictIdx / total) * 100);
+              liveCombo = dictCombo;
+              liveRightBadge = (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 border border-sky-300/70 dark:border-sky-400/35 text-xs font-extrabold">
+                  Đúng {dictScore}/{total}
+                </span>
+              );
+            } else if (activeGameMode === 'match') {
+              const totalPairs = Math.max(1, Math.floor(matchTiles.length / 2));
+              progressLabel = `${matchedPairIds.size}/${totalPairs} cặp`;
+              progressPct = Math.round((matchedPairIds.size / totalPairs) * 100);
+              liveRightBadge = (
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-400/35 text-xs font-black font-mono">
+                  <Clock className="w-3.5 h-3.5" />
+                  {((matchCompletedMs ?? matchElapsedMs) / 1000).toFixed(1)}s
+                </span>
+              );
+            }
+
+            const renderSessionSummary = ({
+              title,
+              correctCount,
+              totalCount,
+              unitLabel = 'câu',
+              accuracyPct,
+              xpEarned,
+              extraPill = null,
+              onReplay,
+            }) => (
+              <div
+                data-focus-session-summary="true"
+                className="w-full max-w-md mx-auto rounded-3xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/90 dark:border-white/15 shadow-2xl p-6 sm:p-7 text-center animate-pop-in space-y-4"
+              >
+                <div className="flex justify-center">
+                  <MavisMascot size={78} mood={accuracyPct >= 80 ? 'celebrate' : 'happy'} />
+                </div>
+
+                <div>
+                  {extraPill && <div className="mb-2">{extraPill}</div>}
+                  <h2 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-white leading-tight">
+                    {title}
+                  </h2>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="rounded-2xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-400/30 p-3">
+                    <div className="text-[11px] font-bold text-emerald-800 dark:text-emerald-200">
+                      Số {unitLabel} đúng
+                    </div>
+                    <div className="text-lg sm:text-xl font-black text-emerald-900 dark:text-white mt-0.5">
+                      {correctCount}/{totalCount}
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-sky-50 dark:bg-sky-500/15 border border-sky-200 dark:border-sky-400/30 p-3">
+                    <div className="text-[11px] font-bold text-sky-800 dark:text-sky-200">
+                      Chính xác
+                    </div>
+                    <div className="text-lg sm:text-xl font-black text-sky-900 dark:text-white mt-0.5">
+                      {accuracyPct}%
+                    </div>
+                  </div>
+                  <div className="rounded-2xl bg-amber-50 dark:bg-amber-500/15 border border-amber-200 dark:border-amber-400/30 p-3">
+                    <div className="text-[11px] font-bold text-amber-800 dark:text-amber-200">
+                      Nhận thưởng
+                    </div>
+                    <div className="text-lg sm:text-xl font-black text-amber-900 dark:text-white mt-0.5">
+                      +{xpEarned} XP
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 pt-1">
+                  <button
+                    type="button"
+                    data-focus-replay-btn="true"
+                    onClick={onReplay}
+                    className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#2D1E2F] via-[#6B2D46] to-[#9E3552] dark:from-rose-600 dark:to-pink-600 text-white text-sm font-extrabold shadow-md hover:brightness-110 active:scale-[0.98] inline-flex items-center justify-center gap-1.5 transition-all"
+                  >
+                    <RefreshCw className="w-4 h-4 shrink-0" />
+                    <span>Chơi lại</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-focus-exit-summary-btn="true"
+                    onClick={exitGameMode}
+                    className="min-h-[46px] px-4 py-2.5 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-300/80 dark:border-white/15 text-slate-900 dark:text-slate-100 text-sm font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <ArrowLeft className="w-4 h-4 shrink-0" />
+                    <span>Về kho từ vựng</span>
+                  </button>
+                </div>
+              </div>
+            );
+
+            return (
+              <div
+                data-focus-game-view="true"
+                data-focus-mode={activeGameMode}
+                data-no-vocab-highlight="true"
+                role="dialog"
+                aria-modal="true"
+                aria-label={`Chế độ tập trung: ${activeCardMeta.label}`}
+                className="fixed inset-0 z-[9990] h-[100dvh] w-screen bg-white/92 dark:bg-slate-950/92 backdrop-blur-xl text-slate-900 dark:text-slate-100 flex flex-col overflow-hidden"
+              >
+                {/* TOP GAME BAR (Minimalist: ← Thoát | Progress Bar | Combo / Score / Timer) */}
+                <header
+                  data-focus-top-bar="true"
+                  className="shrink-0 px-3 sm:px-6 pt-[max(0.6rem,env(safe-area-inset-top,0px))] pb-2.5 bg-white/85 dark:bg-slate-900/85 border-b border-slate-200/80 dark:border-white/10"
+                >
+                  <div className="max-w-3xl mx-auto flex items-center gap-2.5 sm:gap-4">
+                    <button
+                      type="button"
+                      data-focus-exit-btn="true"
+                      onClick={exitGameMode}
+                      className="min-h-[38px] px-2.5 sm:px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/90 dark:border-white/15 text-slate-800 dark:text-slate-100 text-xs sm:text-sm font-extrabold inline-flex items-center gap-1 shrink-0 transition-colors"
+                      aria-label="Thoát về kho từ vựng"
+                    >
+                      <ArrowLeft className="w-4 h-4 shrink-0" />
+                      <span>Thoát</span>
+                    </button>
+
+                    {/* Center Progress Bar */}
+                    <div className="flex-1 min-w-0 flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs font-extrabold">
+                        <span className="text-slate-700 dark:text-slate-200 truncate">
+                          {activeCardMeta.label}
+                        </span>
+                        <span
+                          data-focus-progress-label="true"
+                          className="text-slate-900 dark:text-white whitespace-nowrap"
+                        >
+                          {progressLabel}
+                        </span>
+                      </div>
+                      <div className="w-full h-2.5 rounded-full bg-slate-200/90 dark:bg-slate-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-500 transition-all duration-300"
+                          style={{ width: `${Math.max(4, Math.min(100, progressPct))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* Right Stats: Combo + Score/Timer + Sound Toggle */}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {liveCombo >= 2 && (
+                        <span className="hidden xs:inline-flex sm:inline-flex items-center gap-0.5 text-xs font-black px-2 py-1 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-200 border border-rose-300/80 dark:border-rose-400/35">
+                          <Flame className="w-3.5 h-3.5 fill-current" />x{liveCombo}
+                        </span>
+                      )}
+                      {liveRightBadge}
+                      <button
+                        type="button"
+                        onClick={() => setSoundMuted((m) => !m)}
+                        aria-label={soundMuted ? 'Bật âm thanh trò chơi' : 'Tắt âm thanh trò chơi'}
+                        className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200/80 dark:border-white/10 text-slate-700 dark:text-slate-200 flex items-center justify-center shrink-0 transition-colors"
+                      >
+                        {soundMuted ? (
+                          <VolumeX className="w-4 h-4" />
+                        ) : (
+                          <Volume2 className="w-4 h-4" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                </header>
+
+                {/* CENTRAL GAME ARENA (flex-1 overflow-y-auto, fits comfortably inside 1 mobile 100dvh screen!) */}
+                <main className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 sm:px-6 py-3 sm:py-5 pb-[calc(1.25rem+env(safe-area-inset-bottom,0px))] flex flex-col">
+                  <div className="my-auto w-full">
+                    {/* ================================================= */}
+                    {/* FOCUS MODE 1: LẬT THẺ (FLIP + SRS)                */}
+                    {/* ================================================= */}
+                    {activeGameMode === 'flip' && (
+                      <div className="max-w-xl mx-auto">
+                        {flipFinished ? (
+                          renderSessionSummary({
+                            title: 'Hoàn thành phiên Lật thẻ! ✨',
+                            correctCount: flipCorrectCount,
+                            totalCount: flipDeck.length,
+                            unitLabel: 'thẻ',
+                            accuracyPct: Math.round(
+                              (flipCorrectCount / Math.max(1, flipDeck.length)) * 100
+                            ),
+                            xpEarned: flipXpEarned,
+                            extraPill:
+                              flipForgotCount > 0 ? (
+                                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-200 text-xs font-extrabold">
+                                  {flipForgotCount} thẻ sẽ được ưu tiên ôn lại sớm
+                                </span>
+                              ) : null,
+                            onReplay: startFlipSession,
+                          })
+                        ) : currentSrsCard ? (
+                          <div className="space-y-3 sm:space-y-4">
+                            {/* 3D Flip Card */}
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              data-self-click-sound="true"
+                              onClick={() => {
+                                playGameSound('tap', soundMuted);
+                                setIsFlipped((f) => !f);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  playGameSound('tap', soundMuted);
+                                  setIsFlipped((f) => !f);
+                                }
+                              }}
+                              className="perspective-1000 cursor-pointer select-none"
+                            >
+                              <div
+                                className={`relative w-full min-h-[340px] sm:min-h-[380px] transition-transform duration-500 transform-style-3d ${
+                                  isFlipped ? 'rotate-y-180' : ''
+                                }`}
+                              >
+                                {/* FRONT */}
+                                <div className="absolute inset-0 backface-hidden rounded-3xl bg-white dark:bg-slate-900 border-2 border-slate-200/90 dark:border-white/15 shadow-lg p-5 sm:p-8 flex flex-col items-center justify-between text-center">
+                                  <div className="w-full flex items-center justify-between gap-2 text-xs font-bold text-slate-600 dark:text-slate-300">
+                                    <span
+                                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border shrink-0 ${
+                                        (LANG_META[currentSrsCard.lang] || LANG_META.en).pillTone
+                                      }`}
+                                    >
+                                      {(LANG_META[currentSrsCard.lang] || LANG_META.en).badgeLabel}
+                                    </span>
+                                    <span
+                                      className={`px-2.5 py-0.5 rounded-full font-extrabold text-[11px] shrink-0 ${
+                                        formatSrsBadge(currentSrsCard).tone
+                                      }`}
+                                    >
+                                      {formatSrsBadge(currentSrsCard).label}
+                                    </span>
+                                  </div>
+
+                                  <div className="my-auto py-2 space-y-3 w-full">
+                                    <div className="font-display text-3xl sm:text-5xl font-bold text-slate-900 dark:text-white break-words">
+                                      {currentSrsCard.term}
+                                    </div>
+
+                                    <div className="flex items-center justify-center gap-2">
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          speakVocabulary(currentSrsCard.term, {
+                                            lang: currentSrsCard.lang,
+                                            rate: 0.95,
+                                          });
+                                        }}
+                                        className="btn-pink px-3.5 py-2 text-xs"
+                                      >
+                                        <Volume2 className="w-4 h-4" />
+                                        {t('flashcards.pronounceNormal')}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          speakVocabulary(currentSrsCard.term, {
+                                            lang: currentSrsCard.lang,
+                                            rate: 0.65,
+                                          });
+                                        }}
+                                        className="btn-cream px-3 py-2 text-xs"
+                                      >
+                                        <Turtle className="w-4 h-4" />
+                                        {t('flashcards.pronounceSlow')}
+                                      </button>
+                                    </div>
+
+                                    {currentSrsCard.example && (
+                                      <div className="pt-0.5">
+                                        {!showContextHint ? (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setShowContextHint(true);
+                                            }}
+                                            className="text-xs font-extrabold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-500/15 px-3 py-1 rounded-xl border border-amber-200 dark:border-amber-400/30 inline-flex items-center gap-1"
+                                          >
+                                            <Eye className="w-3.5 h-3.5" />
+                                            Gợi ý câu ngữ cảnh
+                                          </button>
+                                        ) : (
+                                          <div
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="max-w-md mx-auto p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-400/30 text-xs text-slate-800 dark:text-slate-100 font-semibold italic"
+                                          >
+                                            &ldquo;{getMaskedContext(currentSrsCard.example, currentSrsCard.term)}&rdquo;
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+
+                                  <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full">
+                                    <RotateCw className="w-3.5 h-3.5" />
+                                    {t('flashcards.flipHint')}
+                                  </div>
+                                </div>
+
+                                {/* BACK */}
+                                <div className="absolute inset-0 backface-hidden rotate-y-180 rounded-3xl bg-white dark:bg-slate-900 border-2 border-rose-300/90 dark:border-rose-400/40 shadow-lg p-5 sm:p-7 flex flex-col justify-between text-left overflow-y-auto">
+                                  <div className="space-y-2.5">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="font-display font-bold text-lg sm:text-xl text-slate-900 dark:text-white">
+                                          {currentSrsCard.term}
+                                        </span>
+                                        {currentSrsCard.phonetic && (
+                                          <span className="text-xs font-mono font-bold text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-500/15 px-2 py-0.5 rounded-full">
+                                            {currentSrsCard.phonetic}
+                                          </span>
+                                        )}
+                                        {currentSrsCard.sinoVietnamese && (
+                                          <span className="text-xs font-extrabold px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-200">
+                                            Hán Việt: {currentSrsCard.sinoVietnamese}
+                                          </span>
+                                        )}
+                                        {currentSrsCard.partOfSpeech && (
+                                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200">
+                                            {currentSrsCard.partOfSpeech}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          speakVocabulary(currentSrsCard.term, {
+                                            lang: currentSrsCard.lang,
+                                          });
+                                        }}
+                                        className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-100"
+                                        title="Nghe lại từ"
+                                      >
+                                        <Volume2 className="w-4 h-4" />
+                                      </button>
+                                    </div>
+
+                                    <div className="font-display text-lg sm:text-2xl font-bold text-emerald-700 dark:text-emerald-300">
+                                      {currentSrsCard.isEnriching ? (
+                                        <span className="inline-flex items-center gap-2 text-sm text-amber-700 dark:text-amber-300">
+                                          <Loader2 className="w-4 h-4 animate-spin" /> Đang tải nghĩa từ AI...
+                                        </span>
+                                      ) : (
+                                        currentSrsCard.meaning
+                                      )}
+                                    </div>
+
+                                    {currentSrsCard.explanation && (
+                                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-white/10 text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed">
+                                        {currentSrsCard.explanation}
+                                      </div>
+                                    )}
+
+                                    {currentSrsCard.example && (
+                                      <div className="p-2.5 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-400/25 text-xs sm:text-sm">
+                                        <div className="font-bold text-slate-900 dark:text-white">
+                                          💬 {currentSrsCard.example}
+                                        </div>
+                                        {currentSrsCard.exampleVi && (
+                                          <div className="text-slate-600 dark:text-slate-300 mt-0.5">
+                                            → {currentSrsCard.exampleVi}
+                                          </div>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* 3 Compact Horizontal SRS Rating Buttons (fits in 1 mobile screen with zero scroll!) */}
+                            <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                              <button
+                                type="button"
+                                onClick={() => handleSrsRate('forgot')}
+                                className="min-h-[56px] rounded-2xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 border-2 border-rose-300 dark:border-rose-400/40 text-rose-700 dark:text-rose-200 px-2 py-2 flex flex-col items-center justify-center gap-0.5 active:scale-[0.98] transition-all"
+                              >
+                                <span className="text-xs sm:text-sm font-black leading-tight">
+                                  {t('flashcards.rateForgot')}
+                                </span>
+                                <span className="text-[10px] sm:text-[11px] font-bold opacity-85">
+                                  {t('flashcards.rateForgotSub')}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSrsRate('hard')}
+                                className="min-h-[56px] rounded-2xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 border-2 border-amber-300 dark:border-amber-400/40 text-amber-900 dark:text-amber-200 px-2 py-2 flex flex-col items-center justify-center gap-0.5 active:scale-[0.98] transition-all"
+                              >
+                                <span className="text-xs sm:text-sm font-black leading-tight">
+                                  {t('flashcards.rateHard')}
+                                </span>
+                                <span className="text-[10px] sm:text-[11px] font-bold opacity-85">
+                                  {t('flashcards.rateHardSub')}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleSrsRate('easy')}
+                                className="min-h-[56px] rounded-2xl bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-500/20 dark:hover:bg-emerald-500/30 border-2 border-emerald-300 dark:border-emerald-400/40 text-emerald-800 dark:text-emerald-200 px-2 py-2 flex flex-col items-center justify-center gap-0.5 active:scale-[0.98] transition-all"
+                              >
+                                <span className="text-xs sm:text-sm font-black leading-tight">
+                                  {t('flashcards.rateEasy')}
+                                </span>
+                                <span className="text-[10px] sm:text-[11px] font-bold opacity-85">
+                                  {t('flashcards.rateEasySub')}
+                                </span>
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {/* ================================================= */}
+                    {/* FOCUS MODE 2: TRẮC NGHIỆM (QUIZ 4 ĐÁP ÁN)         */}
+                    {/* ================================================= */}
+                    {activeGameMode === 'quiz' && (
+                      <div className="max-w-xl mx-auto">
+                        {quizFinished ? (
+                          renderSessionSummary({
+                            title: 'Hoàn thành Trắc nghiệm! ⚡',
+                            correctCount: quizScore,
+                            totalCount: quizQuestions.length,
+                            unitLabel: 'câu',
+                            accuracyPct: Math.round(
+                              (quizScore / Math.max(1, quizQuestions.length)) * 100
+                            ),
+                            xpEarned: quizLastXp,
+                            onReplay: buildQuizRound,
+                          })
+                        ) : currentQuizQ ? (
+                          <div className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-white/15 shadow-lg p-4 sm:p-6 space-y-3 sm:space-y-4 animate-pop-in">
+                            {/* Slim Countdown Strip */}
+                            <div className="w-full h-1.5 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                              <div
+                                className="h-full transition-all duration-1000 linear rounded-full"
+                                style={{
+                                  width: `${(quizTimeLeft / QUIZ_SECONDS) * 100}%`,
+                                  backgroundColor: quizTimeLeft <= 4 ? '#F43F5E' : '#10B981',
+                                }}
+                              />
+                            </div>
+
+                            {/* Compact Question Prompt */}
+                            <div className="text-center py-3 sm:py-4 px-3 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-white/10">
+                              <div className="flex items-center justify-center gap-1.5 mb-1">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold border ${
+                                    (LANG_META[currentQuizQ.card.lang] || LANG_META.en).pillTone
+                                  }`}
+                                >
+                                  {getLocalizedLangBadge(currentQuizQ.card.lang)}
+                                </span>
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 dark:text-slate-300">
+                                  {currentQuizQ.askForMeaning
+                                    ? t('flashcards.quizChooseMeaning')
+                                    : t('flashcards.quizChooseTerm')}
+                                </span>
+                              </div>
+                              <div className="font-display text-xl sm:text-3xl font-bold text-slate-900 dark:text-white leading-snug break-words">
+                                {currentQuizQ.prompt}
+                              </div>
+                              {currentQuizQ.subPrompt && (
+                                <div className="text-xs font-mono font-semibold text-amber-800 dark:text-amber-300 mt-0.5">
+                                  {currentQuizQ.subPrompt}
+                                </div>
+                              )}
+                              {currentQuizQ.askForMeaning && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    speakVocabulary(currentQuizQ.card.term, {
+                                      lang: currentQuizQ.card.lang,
+                                    })
+                                  }
+                                  className="mt-2 inline-flex items-center gap-1 text-xs font-extrabold text-rose-700 dark:text-rose-200 bg-rose-100/90 hover:bg-rose-200/80 dark:bg-rose-500/20 px-3 py-1 rounded-full transition-colors"
+                                >
+                                  <Volume2 className="w-3.5 h-3.5" /> Nghe phát âm
+                                </button>
+                              )}
+                            </div>
+
+                            {/* 4 Compact Touch-Friendly Options (fits cleanly in 1 mobile screen!) */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-2.5">
+                              {currentQuizQ.options.map((opt, idx) => {
+                                const isCorrectOpt = opt === currentQuizQ.correctText;
+                                const isPicked = quizSelected === opt;
+                                let style =
+                                  'bg-white dark:bg-slate-800/90 border-slate-200 dark:border-white/15 hover:border-rose-300 dark:hover:border-rose-400/50 text-slate-900 dark:text-slate-100';
+
+                                if (quizSelected !== null) {
+                                  if (isCorrectOpt) {
+                                    style =
+                                      'bg-emerald-50 dark:bg-emerald-500/25 border-emerald-500 text-emerald-900 dark:text-emerald-100';
+                                  } else if (isPicked) {
+                                    style =
+                                      'bg-rose-50 dark:bg-rose-500/25 border-rose-500 text-rose-800 dark:text-rose-100';
+                                  } else {
+                                    style =
+                                      'bg-slate-50/70 dark:bg-slate-800/40 border-slate-200/60 dark:border-white/5 text-slate-500 dark:text-slate-400 opacity-65';
+                                  }
+                                }
+
+                                return (
+                                  <button
+                                    key={idx}
+                                    type="button"
+                                    data-focus-quiz-option={idx}
+                                    disabled={quizSelected !== null}
+                                    onClick={() => handleQuizPick(opt)}
+                                    className={`min-h-[48px] px-3 py-2.5 sm:p-3.5 rounded-2xl border-2 text-left font-bold text-sm transition-all active:scale-[0.99] flex items-center justify-between gap-2 ${style}`}
+                                  >
+                                    <div className="flex items-center gap-2.5 min-w-0">
+                                      <span className="w-6 h-6 rounded-lg bg-slate-100 dark:bg-slate-700 text-xs font-black flex items-center justify-center shrink-0 text-slate-700 dark:text-slate-200">
+                                        {idx + 1}
+                                      </span>
+                                      <span className="break-words leading-snug">{opt}</span>
+                                    </div>
+                                    {quizSelected !== null && isCorrectOpt && (
+                                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-300 shrink-0" />
+                                    )}
+                                    {quizSelected !== null && isPicked && !isCorrectOpt && (
+                                      <XCircle className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0" />
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            {/* Compact Feedback & Next Button (visible without scrolling!) */}
+                            {quizSelected !== null && (
+                              <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/45 border border-amber-300/80 dark:border-amber-400/30 animate-pop-in">
+                                <div className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-snug">
+                                  {quizSelected === '__TIMEOUT__'
+                                    ? `⏰ Hết giờ! Đáp án: "${currentQuizQ.correctText}"`
+                                    : quizSelected === currentQuizQ.correctText
+                                      ? '🎉 Chính xác! Phản xạ cực nhanh!'
+                                      : `💡 Đáp án đúng: "${currentQuizQ.correctText}"`}
+                                </div>
+                                <button
+                                  type="button"
+                                  data-focus-quiz-next="true"
+                                  onClick={handleQuizNext}
+                                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold shrink-0 transition-colors"
+                                >
+                                  {quizIdx + 1 >= quizQuestions.length
+                                    ? 'Xem tổng kết'
+                                    : 'Câu tiếp theo →'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {/* ================================================= */}
+                    {/* FOCUS MODE 3: NGHE & GÕ (DICTATION & SPELLING)    */}
+                    {/* ================================================= */}
+                    {activeGameMode === 'listen_type' && (
+                      <div className="max-w-xl mx-auto">
+                        {dictFinished ? (
+                          renderSessionSummary({
+                            title: 'Hoàn thành Nghe & Gõ! 🎧',
+                            correctCount: dictScore,
+                            totalCount: dictDeck.length,
+                            unitLabel: 'từ',
+                            accuracyPct: Math.round(
+                              (dictScore / Math.max(1, dictDeck.length)) * 100
+                            ),
+                            xpEarned: dictLastXp,
+                            onReplay: startDictationRound,
+                          })
+                        ) : currentDictCard ? (
+                          <form
+                            onSubmit={checkDictationAnswer}
+                            className="rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-white/15 shadow-lg p-4 sm:p-6 space-y-3.5 animate-pop-in"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-extrabold border ${
+                                  (LANG_META[currentDictCard.lang] || LANG_META.en).pillTone
+                                }`}
+                              >
+                                {(LANG_META[currentDictCard.lang] || LANG_META.en).flag}{' '}
+                                {(LANG_META[currentDictCard.lang] || LANG_META.en).label}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDictShowMeaning((v) => !v)}
+                                className="text-xs font-bold text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-xl border border-slate-200 dark:border-white/10"
+                              >
+                                {dictShowMeaning ? 'Ẩn nghĩa' : 'Hiện nghĩa'}
+                              </button>
+                            </div>
+
+                            {/* Audio Center */}
+                            <div className="text-center p-4 sm:p-5 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/80 dark:border-white/10 space-y-2.5">
+                              <div className="flex items-center justify-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    speakVocabulary(currentDictCard.term, {
+                                      lang: currentDictCard.lang,
+                                      rate: 0.95,
+                                    })
+                                  }
+                                  className="w-14 h-14 rounded-full bg-rose-100 hover:bg-rose-200 dark:bg-rose-500/25 dark:hover:bg-rose-500/35 border-2 border-rose-300 dark:border-rose-400/50 flex items-center justify-center text-rose-700 dark:text-rose-200 transition-transform active:scale-95"
+                                  title="Nghe phát âm chuẩn"
+                                >
+                                  <Volume2 className="w-7 h-7" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    speakVocabulary(currentDictCard.term, {
+                                      lang: currentDictCard.lang,
+                                      rate: 0.65,
+                                    })
+                                  }
+                                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/15 text-xs font-extrabold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5"
+                                >
+                                  <Turtle className="w-4 h-4" />
+                                  Nghe chậm
+                                </button>
+                              </div>
+
+                              {dictShowMeaning && (
+                                <div className="space-y-0.5">
+                                  <div className="text-base sm:text-lg font-extrabold text-emerald-700 dark:text-emerald-300">
+                                    {currentDictCard.meaning}
+                                  </div>
+                                  <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                                    {currentDictCard.partOfSpeech && (
+                                      <span>{currentDictCard.partOfSpeech}</span>
+                                    )}
+                                    {currentDictCard.sinoVietnamese && (
+                                      <span className="px-2 py-0.5 rounded-full bg-rose-50 dark:bg-rose-500/20 text-rose-700 dark:text-rose-200">
+                                        Hán Việt: {currentDictCard.sinoVietnamese}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+
+                              {dictRevealChars > 0 && (
+                                <div className="inline-block px-3.5 py-1 rounded-xl bg-amber-100 dark:bg-amber-500/20 border border-amber-300 dark:border-amber-400/35 font-mono text-sm sm:text-base font-black text-amber-900 dark:text-amber-200 tracking-widest">
+                                  {getDictationMaskHint()}
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Input + Submit */}
+                            <div className="flex flex-col sm:flex-row gap-2">
+                              <input
+                                ref={dictInputRef}
+                                type="text"
+                                value={dictInput}
+                                disabled={dictResult !== null}
+                                onChange={(e) => setDictInput(e.target.value)}
+                                placeholder={
+                                  (currentDictCard.lang || detectCardLang(currentDictCard.term)) === 'zh'
+                                    ? 'Gõ chữ Hán hoặc Pinyin...'
+                                    : (currentDictCard.lang || detectCardLang(currentDictCard.term)) === 'fr'
+                                      ? 'Gõ từ Tiếng Pháp...'
+                                      : 'Nghe kỹ và gõ từ bạn nghe được...'
+                                }
+                                className={`flex-1 min-h-[46px] px-4 py-2.5 rounded-2xl border-2 text-sm sm:text-base font-bold transition-all focus:outline-none ${
+                                  dictResult === 'correct'
+                                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-500 text-emerald-900 dark:text-emerald-100'
+                                    : dictResult === 'wrong'
+                                      ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-500 text-rose-800 dark:text-rose-100'
+                                      : 'bg-white dark:bg-slate-800 border-slate-300 dark:border-white/15 focus:border-rose-400 text-slate-900 dark:text-white'
+                                }`}
+                                autoFocus
+                              />
+
+                              {dictResult === null ? (
+                                <button
+                                  type="submit"
+                                  className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold shrink-0 transition-colors"
+                                >
+                                  {t('flashcards.dictCheck')}
+                                </button>
+                              ) : (
+                                <button
+                                  type="submit"
+                                  className="min-h-[46px] px-5 py-2.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-extrabold shrink-0 transition-colors"
+                                >
+                                  {dictIdx + 1 >= dictDeck.length
+                                    ? 'Xem tổng kết'
+                                    : 'Câu tiếp theo →'}
+                                </button>
+                              )}
+                            </div>
+
+                            {/* French Quick-Accent Bar */}
+                            {(currentDictCard.lang || detectCardLang(currentDictCard.term)) === 'fr' &&
+                              dictResult === null && (
+                                <div className="p-2 rounded-2xl bg-violet-50 dark:bg-violet-500/15 border border-violet-200 dark:border-violet-400/30 flex flex-wrap items-center gap-1">
+                                  {FRENCH_QUICK_CHARS.map((ch) => (
+                                    <button
+                                      key={ch}
+                                      type="button"
+                                      onClick={() =>
+                                        insertCharIntoInput(dictInputRef, dictInput, setDictInput, ch)
+                                      }
+                                      className="min-w-[28px] h-7 px-1.5 rounded-lg bg-white dark:bg-slate-800 border border-violet-200 dark:border-white/15 text-xs font-black text-slate-900 dark:text-white"
+                                    >
+                                      {ch}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+
+                            {dictResult === null ? (
+                              <div className="flex items-center justify-between gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setDictRevealChars((c) =>
+                                      Math.min(currentDictCard.term.length, c + 1)
+                                    )
+                                  }
+                                  className="px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-300/80 dark:border-amber-400/35 text-xs font-extrabold inline-flex items-center gap-1"
+                                >
+                                  <Lightbulb className="w-3.5 h-3.5" />
+                                  {dictRevealChars === 0
+                                    ? 'Gợi ý chữ cái đầu'
+                                    : `Mở chữ thứ ${dictRevealChars + 1}`}
+                                </button>
+                                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                  Enter để kiểm tra
+                                </span>
+                              </div>
+                            ) : (
+                              <div
+                                className={`p-3 rounded-2xl border animate-pop-in ${
+                                  dictResult === 'correct'
+                                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-300 dark:border-emerald-400/35 text-emerald-900 dark:text-emerald-100'
+                                    : 'bg-rose-50 dark:bg-rose-500/20 border-rose-300 dark:border-rose-400/35 text-rose-800 dark:text-rose-100'
+                                }`}
+                              >
+                                <div className="font-extrabold text-xs sm:text-sm flex items-center gap-1.5">
+                                  {dictResult === 'correct' ? (
+                                    <>
+                                      <CheckCircle2 className="w-4 h-4 shrink-0" /> Chính xác tuyệt đối!
+                                    </>
+                                  ) : (
+                                    <>
+                                      <XCircle className="w-4 h-4 shrink-0" /> Đáp án đúng:{' '}
+                                      <span className="underline">{currentDictCard.term}</span>
+                                    </>
+                                  )}
+                                  {currentDictCard.phonetic && (
+                                    <span className="font-mono text-xs opacity-80 ml-1">
+                                      {currentDictCard.phonetic}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </form>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {/* ================================================= */}
+                    {/* FOCUS MODE 4: NỐI TỪ (12-TILE SPEED MATCH)        */}
+                    {/* ================================================= */}
+                    {activeGameMode === 'match' && (
+                      <div className="max-w-3xl mx-auto">
+                        {scopedCards.length < 2 ? (
+                          <div className="max-w-md mx-auto rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/15 p-6 text-center space-y-4">
+                            <p className="font-bold text-sm text-slate-800 dark:text-slate-100">
+                              Cần ít nhất 2 từ vựng để chơi Nối từ (tối ưu nhất là 6 từ để đủ lưới 12 ô)!
+                            </p>
+                            <div className="flex flex-col sm:flex-row justify-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  handleLoadSamplePack();
+                                  exitGameMode();
+                                }}
+                                className="btn-butter px-4 py-2.5 text-xs sm:text-sm"
+                              >
+                                <Sparkles className="w-4 h-4" />
+                                Nạp 9 từ mẫu ngay
+                              </button>
+                              <button
+                                type="button"
+                                onClick={exitGameMode}
+                                className="btn-cream px-4 py-2.5 text-xs sm:text-sm"
+                              >
+                                Về kho từ vựng
+                              </button>
+                            </div>
+                          </div>
+                        ) : matchCompletedMs !== null ? (
+                          (() => {
+                            const totalPairs = Math.max(1, Math.floor(matchTiles.length / 2));
+                            const accuracyPct = Math.round(
+                              (totalPairs / Math.max(1, totalPairs + matchMisses)) * 100
+                            );
+                            return renderSessionSummary({
+                              title: `Quét sạch lưới trong ${(matchCompletedMs / 1000).toFixed(1)}s! 🚀`,
+                              correctCount: totalPairs,
+                              totalCount: totalPairs,
+                              unitLabel: 'cặp',
+                              accuracyPct,
+                              xpEarned: 25,
+                              extraPill: matchIsNewRecord ? (
+                                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 text-xs font-black">
+                                  <Trophy className="w-3.5 h-3.5" /> KỶ LỤC TỐC ĐỘ MỚI!
+                                </span>
+                              ) : bestMatchMs ? (
+                                <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold">
+                                  <Trophy className="w-3.5 h-3.5 text-amber-600" /> Kỷ lục:{' '}
+                                  {(bestMatchMs / 1000).toFixed(1)}s
+                                </span>
+                              ) : null,
+                              onReplay: startMatchGame,
+                            });
+                          })()
+                        ) : (
+                          <div className="space-y-3">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-bold text-slate-600 dark:text-slate-300">
+                                {bestMatchMs
+                                  ? `🏆 Kỷ lục: ${(bestMatchMs / 1000).toFixed(1)}s`
+                                  : 'Chạm 1 từ và 1 nghĩa tương ứng để ghép cặp'}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={startMatchGame}
+                                className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/15 text-slate-800 dark:text-slate-100 font-bold inline-flex items-center gap-1"
+                              >
+                                <RefreshCw className="w-3.5 h-3.5" />
+                                Xáo lại
+                              </button>
+                            </div>
+
+                            {/* 12-Tile Grid (3×4 on mobile, 4×3 on tablet/desktop — ALL 12 tiles visible at once!) */}
+                            <div className="grid grid-cols-3 sm:grid-cols-4 gap-2 sm:gap-3">
+                              {matchTiles.map((tile) => {
+                                const isMatched = matchedPairIds.has(tile.pairId);
+                                const isSelected = selectedTileId === tile.tileId;
+                                const isWrong = wrongPairTileIds.includes(tile.tileId);
+
+                                let tileStyle =
+                                  tile.side === 'term'
+                                    ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-white/15 hover:border-rose-300 text-slate-900 dark:text-white'
+                                    : 'bg-amber-50/85 dark:bg-slate-800/90 border-amber-200/90 dark:border-amber-400/25 hover:border-rose-300 text-slate-900 dark:text-slate-100';
+
+                                if (isSelected) {
+                                  tileStyle =
+                                    'bg-rose-100 dark:bg-rose-500/30 border-rose-500 text-rose-950 dark:text-white scale-[0.97] ring-2 ring-rose-400/40';
+                                } else if (isWrong) {
+                                  tileStyle =
+                                    'bg-rose-200/80 dark:bg-rose-600/40 border-rose-500 text-rose-900 dark:text-white animate-wiggle';
+                                }
+
+                                return (
+                                  <button
+                                    key={tile.tileId}
+                                    type="button"
+                                    disabled={isMatched}
+                                    onClick={() => handleTileClick(tile)}
+                                    className={`min-h-[78px] sm:min-h-[96px] p-2 sm:p-3 rounded-2xl border-2 text-center flex flex-col items-center justify-center transition-all duration-200 ${
+                                      isMatched
+                                        ? 'opacity-0 scale-75 pointer-events-none border-transparent'
+                                        : tileStyle
+                                    }`}
+                                  >
+                                    <span
+                                      className={`text-[9px] sm:text-[10px] font-extrabold uppercase tracking-wider mb-0.5 px-1.5 py-0.5 rounded-full ${
+                                        tile.side === 'term'
+                                          ? 'bg-rose-100 dark:bg-rose-500/20 text-rose-700 dark:text-rose-200'
+                                          : 'bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200'
+                                      }`}
+                                    >
+                                      {tile.side === 'term' ? 'Từ vựng' : 'Nghĩa'}
+                                    </span>
+                                    <span className="font-bold text-xs sm:text-sm leading-tight break-words line-clamp-3">
+                                      {tile.text}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </main>
+              </div>
+            );
+          })(),
+          document.body
+        )}
     </div>
   );
 }

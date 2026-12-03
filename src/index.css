@@ -1023,6 +1023,11 @@ html[data-bg-style='minimal'][data-theme='night'] .mobile-bottom-nav {
   will-change: transform;
 }
 
+/* Hide Floating Butterfly Assistant automatically while Vocabulary Focus Game View is open */
+body:has([data-focus-game-view='true']) [data-floating-assistant-portal='true'] {
+  display: none !important;
+}
+
 html[data-bg-style='minimal'][data-theme='night'] .nav-glass-bar,
 html[data-bg-style='minimal'][data-theme='night'] header {
   background-color: rgba(28, 21, 19, 0.92) !important;
