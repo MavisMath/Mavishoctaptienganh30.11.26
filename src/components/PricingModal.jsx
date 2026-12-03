@@ -86,7 +86,7 @@ export default function PricingModal({
 
   return (
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/45 dark:bg-black/70 backdrop-blur-md p-2.5 sm:p-5 overflow-y-auto"
+      className="fixed inset-0 z-[10010] flex items-center justify-center bg-slate-900/45 dark:bg-black/70 backdrop-blur-md p-2.5 sm:p-5 overflow-y-auto"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose?.();
       }}

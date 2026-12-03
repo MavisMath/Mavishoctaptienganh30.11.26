@@ -75,7 +75,8 @@ export default function ApiKeyModal({
 
   return (
     <div
-      className="fixed inset-0 z-[80] bg-[#5C4033]/40 backdrop-blur-sm flex items-center justify-center p-4"
+      data-api-key-modal="true"
+      className="fixed inset-0 z-[10010] bg-[#5C4033]/40 backdrop-blur-sm flex items-center justify-center p-4"
       onClick={onClose}
     >
       <div

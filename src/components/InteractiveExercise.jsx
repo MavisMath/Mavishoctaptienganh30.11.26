@@ -9,6 +9,7 @@ import {
   ChevronDown,
   ChevronUp,
   RotateCcw,
+  RefreshCw,
   Sparkles,
   Award,
   ZoomIn,
@@ -38,7 +39,12 @@ import SavedKeywordHighlighter from './SavedKeywordHighlighter';
 import { playTap, playSuccess, playError, playCelebration } from '../utils/soundEffects';
 import ListeningAudioPlayer from './ListeningAudioPlayer';
 import SaveVocabModal from './SaveVocabModal';
-import { gradeTranslationWithAI, verifyAndExplainWithRag } from '../services/geminiService';
+import {
+  gradeTranslationWithAI,
+  verifyAndExplainWithRag,
+  generateDeepDiveExercises,
+} from '../services/geminiService';
+import { checkAiQuota } from '../utils/planEntitlements';
 import { buildSharedQuizUrl, copyTextToClipboard } from '../utils/shareLink';
 import { speakVocabulary } from '../utils/vocabAudio';
 import { LANG_META } from '../utils/speechHelper';
@@ -214,15 +220,23 @@ export default function InteractiveExercise({
   flashcards = [],
   flashcardDecks = [],
   isStudentMode = false,
+  isListeningLesson = true,
   onUpdateDocument,
   onExerciseGraded,
   onSaveFlashcard,
   onSaveVocabBatch,
   onGenerateRemix,
   isRemixing,
+  onRegenerateExercise = null,
+  isRegeneratingExercise = false,
   onBackToUpload,
   onOpenApiKeyModal,
   onOpenPricing,
+  onAiUsageConsumed,
+  roadmapSessions = [],
+  currentSessionIndex = null,
+  onMoveAudioToSession = null,
+  onDetachAudio = null,
   onNotify,
 }) {
   const worksheet = documentRecord?.worksheet;
@@ -253,6 +267,7 @@ export default function InteractiveExercise({
   const [assistedItems, setAssistedItems] = useState(() => initialDraft.assistedItems);
   const [gradedResult, setGradedResult] = useState(documentRecord?.gradedResult || null);
   const [studentName, setStudentName] = useState(documentRecord?.studentName || '');
+  const [isGeneratingDeepDive, setIsGeneratingDeepDive] = useState(false);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   const [openHintItemId, setOpenHintItemId] = useState(null);
@@ -301,7 +316,7 @@ export default function InteractiveExercise({
     );
     setShowSourcePanel(nextHasReading || nextHasImages);
     setLeftPanelTab(nextHasReading ? 'reading' : 'original');
-  }, [documentRecord?.id]);
+  }, [documentRecord?.id, documentRecord?.regeneratedAt]);
 
   // All flattened items for progress & keyboard shortcut lookup
   const allItems = useMemo(() => {
@@ -779,12 +794,17 @@ export default function InteractiveExercise({
   const progressPercent =
     allItems.length > 0 ? Math.round((answeredCount / allItems.length) * 100) : 0;
 
+  const isSharedRoadmapAudioId = (audioId) =>
+    Boolean(documentRecord?.isRoadmapDay) ||
+    /^rm_(?:.*_track_|book_audio_)/i.test(String(audioId || ''));
+
   const handleAttachAudioToDoc = (audioObj) => {
     const oldAudio = documentRecord?.audioAttachment;
     if (
       oldAudio?.kind === 'idb' &&
       oldAudio.audioId &&
-      oldAudio.audioId !== audioObj?.audioId
+      oldAudio.audioId !== audioObj?.audioId &&
+      !isSharedRoadmapAudioId(oldAudio.audioId)
     ) {
       deleteAudioFileFromDB(oldAudio.audioId).catch(() => {});
     }
@@ -795,8 +815,12 @@ export default function InteractiveExercise({
   };
 
   const handleRemoveAudioFromDoc = () => {
+    if (onDetachAudio) {
+      onDetachAudio({ scope: 'all', track: null });
+      return;
+    }
     const oldAudio = documentRecord?.audioAttachment;
-    if (oldAudio?.kind === 'idb' && oldAudio.audioId) {
+    if (oldAudio?.kind === 'idb' && oldAudio.audioId && !isSharedRoadmapAudioId(oldAudio.audioId)) {
       deleteAudioFileFromDB(oldAudio.audioId).catch(() => {});
     }
     onUpdateDocument?.(documentRecord.id, {
@@ -804,6 +828,117 @@ export default function InteractiveExercise({
       updatedAt: new Date().toISOString(),
     });
     onNotify?.('Đã gỡ file nghe khỏi bài tập.', 'info');
+  };
+
+  // "Tạo thêm bài tập đào sâu (+8 câu)" — sends full source text + existing questions to cover untapped middle/end details
+  const deepDiveSourceText = useMemo(() => {
+    const parts = [
+      (sourcePreview?.text || '').trim(),
+      readingPassageText,
+      (documentRecord?.ragContext?.passageContext || '').trim(),
+    ].filter(Boolean);
+    if (parts.length > 0) {
+      // Pick the richest/longest text, combining distinct reading passage if materially different
+      const unique = [];
+      for (const p of parts) {
+        if (!unique.some((u) => u.includes(p.slice(0, 120)))) unique.push(p);
+      }
+      return unique.join('\n\n');
+    }
+    return (worksheet?.sections || [])
+      .map((s) => (s.passage_or_content || '').trim())
+      .filter(Boolean)
+      .join('\n\n');
+  }, [sourcePreview?.text, readingPassageText, documentRecord?.ragContext?.passageContext, worksheet?.sections]);
+
+  const handleGenerateDeepDive = async () => {
+    if (isGeneratingDeepDive || !worksheet) return;
+    if (!isAiReady) {
+      onNotify?.('Vui lòng kết nối hoặc nhập Gemini API Key để sinh thêm câu hỏi đào sâu nhé!', 'info');
+      onOpenApiKeyModal?.();
+      return;
+    }
+    if (userAccess) {
+      const quota = checkAiQuota(userAccess);
+      if (!quota.allowed) {
+        const msg = `Bạn đã dùng hết ${quota.limit} lượt AI hôm nay. Nâng cấp gói để tạo thêm bài tập đào sâu nhé!`;
+        onNotify?.(msg, 'info');
+        onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro', msg);
+        return;
+      }
+    }
+    if (!deepDiveSourceText) {
+      onNotify?.('Bài này chưa có nội dung văn bản gốc để đào sâu thêm câu hỏi.', 'info');
+      return;
+    }
+
+    setIsGeneratingDeepDive(true);
+    try {
+      const existingDeepBatches = (worksheet.sections || []).filter((s) =>
+        /^deep\d+_/i.test(String(s.section_id || ''))
+      ).length;
+      const batchIndex = existingDeepBatches + 1;
+
+      const { sections: newSections, key_vocabulary: extraVocab, addedCount } =
+        await generateDeepDiveExercises({
+          apiKey,
+          model,
+          lessonText: deepDiveSourceText,
+          worksheet,
+          batchIndex,
+          targetCount: 8,
+        });
+
+      onAiUsageConsumed?.();
+
+      // Merge any genuinely new vocabulary suggestions cleanly
+      const prevVocab = Array.isArray(worksheet.key_vocabulary) ? worksheet.key_vocabulary : [];
+      const seenTerms = new Set(prevVocab.map((v) => String(v?.term || '').trim().toLowerCase()));
+      const mergedVocab = [
+        ...prevVocab,
+        ...(extraVocab || []).filter((v) => {
+          const k = String(v?.term || '').trim().toLowerCase();
+          if (!k || seenTerms.has(k)) return false;
+          seenTerms.add(k);
+          return true;
+        }),
+      ].slice(0, 18);
+
+      const nextSections = [...(worksheet.sections || []), ...newSections];
+      const nextWorksheet = {
+        ...worksheet,
+        sections: nextSections,
+        key_vocabulary: mergedVocab,
+      };
+      const totalQuestionsNow = nextSections.reduce(
+        (sum, s) => sum + (Array.isArray(s.items) ? s.items.length : 0),
+        0
+      );
+
+      // Clear previous graded banner so learner can answer & grade including the brand-new questions
+      setGradedResult(null);
+      onUpdateDocument?.(documentRecord.id, {
+        worksheet: nextWorksheet,
+        userAnswers,
+        hintLevels,
+        assistedItems,
+        gradedResult: null,
+        updatedAt: new Date().toISOString(),
+      });
+
+      playSuccess();
+      onNotify?.(
+        `✨ Đã bổ sung thêm ${addedCount} câu hỏi đào sâu mới (tổng ${totalQuestionsNow} câu)!`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(
+        err?.message || 'Trợ lý Mavis AI chưa thể tạo thêm câu hỏi đào sâu lúc này. Thử lại sau nhé!',
+        'error'
+      );
+    } finally {
+      setIsGeneratingDeepDive(false);
+    }
   };
 
   const hasLocalAudio = Boolean(
@@ -1793,7 +1928,7 @@ export default function InteractiveExercise({
       onDragOver={handleWorkspaceDragOver}
       onDragLeave={handleWorkspaceDragLeave}
       onDrop={handleWorkspaceDrop}
-      className="max-w-7xl mx-auto px-4 pb-24 pt-3 relative"
+      className="max-w-7xl mx-auto px-3 sm:px-4 pb-24 pt-2 relative"
     >
       {/* Hidden quick-pick MP3/M4A/WAV file input */}
       <input
@@ -1825,66 +1960,66 @@ export default function InteractiveExercise({
         </div>
       )}
 
-      {/* Top Frosted Glass Workspace Header */}
-      <div className="page-header-glass p-4 sm:p-5 mb-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
+      {/* Compact Unified Top Frosted Glass Header (~20–26% max viewport height so Reading & Questions appear immediately!) */}
+      <div
+        data-exercise-compact-header="true"
+        className="page-header-glass px-3.5 py-2.5 mb-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             {!isStudentMode && (
               <button
                 type="button"
                 onClick={onBackToUpload}
-                className="p-2.5 rounded-xl bg-[#FFF8E3] hover:bg-[#FADADD]/60 border border-[#EFE2D2] text-[#5C4033] shrink-0 transition-colors"
-                title="Quay lại trang tải tài liệu"
+                className="p-1.5 rounded-xl bg-[#FFF8E3] hover:bg-[#FADADD]/60 border border-[#EFE2D2] text-[#5C4033] shrink-0 transition-colors"
+                title="Quay lại"
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
             )}
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2 mb-1">
-                <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033] shrink-0">
                   {worksheet.subject || 'Tổng hợp'}
                 </span>
                 {isStudentMode && (
-                  <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
-                    Bài tập giáo viên giao
+                  <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] shrink-0">
+                    Bài giáo viên giao
                   </span>
                 )}
                 {documentRecord.isDemo && !isStudentMode && (
-                  <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
-                    Đề Mẫu Tương Tác
+                  <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500] shrink-0">
+                    Đề mẫu
                   </span>
                 )}
                 {documentRecord.isRemix && !isStudentMode && (
-                  <span className="text-xs font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46]">
-                    Biến hóa vô tận ✨
+                  <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] shrink-0">
+                    Biến hóa ✨
                   </span>
                 )}
-                <span className="page-header-desc text-xs">
-                  {answeredCount}/{allItems.length} câu đã điền
-                </span>
+                <h1 className="page-header-title font-display text-sm sm:text-base font-bold leading-tight truncate">
+                  {worksheet.title}
+                </h1>
               </div>
-              <h1 className="page-header-title font-display text-lg sm:text-2xl leading-snug truncate">
-                {worksheet.title}
-              </h1>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Compact Audio Controls on Top Toolbar (hidden player by default until MP3 added or AI Read triggered) */}
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            {/* Compact Audio Controls */}
             {!hasLocalAudio && (
               <button
                 type="button"
                 disabled={savingQuickAudio}
                 onClick={() => quickAudioInputRef.current?.click()}
-                className="btn-butter px-3 py-2 text-xs sm:text-sm"
+                className="btn-butter px-2.5 py-1.5 text-xs"
                 title="Chọn hoặc kéo thả file MP3/M4A/WAV trực tiếp vào màn hình bài làm"
               >
                 {savingQuickAudio ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
                 ) : (
                   <span>🎧</span>
                 )}
-                <span>Thêm Audio (MP3)</span>
+                <span>Thêm Audio</span>
               </button>
             )}
 
@@ -1892,12 +2027,10 @@ export default function InteractiveExercise({
               <button
                 type="button"
                 onClick={() => setIsAiReadOpen((v) => !v)}
-                className={`px-3 py-2 text-xs sm:text-sm ${
-                  isAiReadOpen ? 'btn-sage' : 'btn-cream'
-                }`}
-                title="Dùng giọng AI tiếng Anh chuẩn (en-US / en-GB) đọc trực tiếp bài học để luyện nghe"
+                className={`px-2.5 py-1.5 text-xs ${isAiReadOpen ? 'btn-sage' : 'btn-cream'}`}
+                title="Dùng giọng AI đọc trực tiếp bài học để luyện nghe"
               >
-                <span>{isAiReadOpen ? '🔊 Đang đọc bài' : '🎙️ AI Đọc bài'}</span>
+                <span>{isAiReadOpen ? '🔊 Đang đọc' : '🎙️ AI Đọc'}</span>
               </button>
             )}
 
@@ -1918,17 +2051,17 @@ export default function InteractiveExercise({
                     onNotify?.('Đang mở khung Xuất / Lưu PDF bài tập...', 'success');
                   }
                 }}
-                className="btn-cream px-3 py-2 text-xs sm:text-sm inline-flex items-center gap-1.5"
+                className="btn-cream px-2.5 py-1.5 text-xs inline-flex items-center gap-1"
                 title={
                   userAccess?.canExportPdf
                     ? 'Xuất đề bài & giải thích ra file PDF trình bày đẹp'
                     : 'Gói Premium — Xuất đề bài ra PDF'
                 }
               >
-                <FileDown className="w-4 h-4 text-violet-600" />
-                <span>Xuất PDF</span>
+                <FileDown className="w-3.5 h-3.5 text-violet-600" />
+                <span>PDF</span>
                 {userAccess && !userAccess.canExportPdf && (
-                  <span className="text-[9px] font-black px-1.5 py-0.5 rounded-full bg-violet-100 text-violet-700">
+                  <span className="text-[9px] font-black px-1 py-0.2 rounded-full bg-violet-100 text-violet-700">
                     VIP
                   </span>
                 )}
@@ -1939,53 +2072,74 @@ export default function InteractiveExercise({
               <button
                 type="button"
                 onClick={handleShareQuiz}
-                className={`px-3.5 py-2 text-xs sm:text-sm ${
-                  copiedShareLink ? 'btn-sage' : 'btn-pink'
-                }`}
+                className={`px-2.5 py-1.5 text-xs ${copiedShareLink ? 'btn-sage' : 'btn-pink'}`}
                 title="Tạo đường link nén bài tập để gửi trực tiếp cho học sinh làm ngay"
               >
                 {copiedShareLink ? (
                   <>
-                    <Check className="w-4 h-4" />
-                    Đã copy link bài tập!
+                    <Check className="w-3.5 h-3.5" />
+                    Đã copy!
                   </>
                 ) : (
-                  <span>🔗 Chia sẻ cho học sinh</span>
+                  <span>🔗 Chia sẻ</span>
                 )}
               </button>
             )}
+
             {hasSourcePreview && (
               <button
                 type="button"
                 onClick={() => setShowSourcePanel((v) => !v)}
-                className="btn-cream px-3.5 py-2 text-xs sm:text-sm"
+                className="btn-cream px-2.5 py-1.5 text-xs"
               >
-                {showSourcePanel ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                {showSourcePanel ? 'Ẩn tài liệu gốc' : 'Xem tài liệu gốc'}
+                {showSourcePanel ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{showSourcePanel ? 'Ẩn gốc' : 'Xem gốc'}</span>
               </button>
             )}
+
             <button
               type="button"
               onClick={handleResetExercise}
-              className="btn-cream px-3.5 py-2 text-xs sm:text-sm"
+              className="btn-cream px-2.5 py-1.5 text-xs"
               title="Xóa hết câu trả lời để làm lại từ đầu"
             >
-              <RotateCcw className="w-4 h-4" />
+              <RotateCcw className="w-3.5 h-3.5" />
               Làm lại
             </button>
+
+            {!isStudentMode && onRegenerateExercise && (
+              <button
+                type="button"
+                data-regenerate-exercise-btn="true"
+                disabled={isRegeneratingExercise}
+                onClick={onRegenerateExercise}
+                className="px-2.5 py-1.5 rounded-xl bg-amber-100/90 hover:bg-amber-200/80 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 border border-amber-300/90 dark:border-amber-400/35 text-amber-900 dark:text-amber-200 text-xs font-extrabold inline-flex items-center gap-1 transition-colors disabled:opacity-60"
+                title="Xóa cache JSON cũ của riêng buổi học này và gọi Mavis AI sinh bộ 15–20 câu mới phủ kín toàn trang"
+              >
+                {isRegeneratingExercise ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span>Đang tạo đề...</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                    <span>Tạo đề mới</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
         </div>
 
         {/* Student Name Input Box when opened via shared ?quiz= link */}
         {isStudentMode && (
-          <div className="mt-4 p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-[#FFF8E3] to-[#FCE8EA]/70 border-2 border-[#EFE0B9] flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="mt-2 p-2.5 rounded-xl bg-gradient-to-r from-[#FFF8E3] to-[#FCE8EA]/70 border border-[#EFE0B9] flex flex-col sm:flex-row sm:items-center gap-2">
             <label
               htmlFor="mavis-student-name"
-              className="inline-flex items-center gap-2 text-sm font-extrabold text-[#5C4033] shrink-0"
+              className="inline-flex items-center gap-1.5 text-xs font-extrabold text-[#5C4033] shrink-0"
             >
-              <span className="w-8 h-8 rounded-xl bg-white border border-[#E8B4BA] flex items-center justify-center">
-                <UserRound className="w-4 h-4 text-[#D97A87]" />
-              </span>
+              <UserRound className="w-3.5 h-3.5 text-[#D97A87]" />
               Tên học sinh:
             </label>
             <input
@@ -1993,155 +2147,150 @@ export default function InteractiveExercise({
               type="text"
               value={studentName}
               onChange={(e) => handleStudentNameChange(e.target.value)}
-              placeholder="Nhập họ và tên của bạn (VD: Nguyễn Minh Anh)..."
-              className="flex-1 px-4 py-2.5 rounded-xl border-2 border-[#E5D4C0] bg-white text-sm sm:text-base font-bold text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:border-[#E88D99]"
+              placeholder="Nhập họ và tên của bạn..."
+              className="flex-1 px-3 py-1.5 rounded-lg border border-[#E5D4C0] bg-white text-xs sm:text-sm font-bold text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:border-[#E88D99]"
             />
           </div>
         )}
 
-        {/* Gamified Progress Bar */}
-        <div className="mt-4 flex items-center gap-3">
-          <div className="flex-1 h-3 rounded-full bg-[#FFF3CC]/80 border border-[#F0DFB7] overflow-hidden">
-            <div
-              className="h-full rounded-full transition-all duration-300"
-              style={{
-                width: `${progressPercent}%`,
-                background:
-                  gradedResult && gradedResult.percent >= 80
-                    ? 'linear-gradient(90deg, #A8E6CF, #5CC49E)'
-                    : 'linear-gradient(90deg, #FADADD, #FFE28A)',
-              }}
-            />
-          </div>
-          <span className="text-xs font-extrabold text-[#5C4033] min-w-[42px] text-right">
-            {progressPercent}%
-          </span>
-        </div>
-
-        {/* Tip strip */}
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-[#8C6D5D]">
-          <span className="inline-flex items-center gap-1.5">
-            <Sparkles className="w-3.5 h-3.5 text-[#D97A87]" />
-            Mẹo: <strong>Quét chọn bất kỳ từ hoặc cụm từ nào</strong> trên bài đọc/giải thích để bấm{' '}
-            <span className="font-extrabold text-[#5C4033]">✨ Thêm vào Thẻ ghi nhớ</span>!
-          </span>
-          {mcItems.length > 0 && !gradedResult && (
-            <span className="hidden sm:inline-flex items-center gap-1.5">
-              <Keyboard className="w-3.5 h-3.5 text-[#9B7B6B]" />
-              Trắc nghiệm: dùng phím <kbd className="px-1.5 py-0.5 rounded bg-[#FFF8E3] border border-[#E5D4C0] font-bold text-[#5C4033]">1–4</kbd> để chọn nhanh
+        {/* Slim Combined Progress Bar + Quick Tip Row */}
+        <div className="mt-2 flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 flex-1 min-w-[160px]">
+            <div className="flex-1 h-2 rounded-full bg-[#FFF3CC]/80 border border-[#F0DFB7] overflow-hidden">
+              <div
+                className="h-full rounded-full transition-all duration-300"
+                style={{
+                  width: `${progressPercent}%`,
+                  background:
+                    gradedResult && gradedResult.percent >= 80
+                      ? 'linear-gradient(90deg, #A8E6CF, #5CC49E)'
+                      : 'linear-gradient(90deg, #FADADD, #FFE28A)',
+                }}
+              />
+            </div>
+            <span className="text-[11px] font-extrabold text-[#5C4033] whitespace-nowrap">
+              {answeredCount}/{allItems.length} ({progressPercent}%)
             </span>
+          </div>
+
+          {!gradedResult && (
+            <div className="hidden md:flex items-center gap-3 text-[11px] text-[#8C6D5D] shrink-0">
+              <span className="inline-flex items-center gap-1">
+                <Sparkles className="w-3 h-3 text-[#D97A87]" />
+                Quét từ để lưu Flashcard
+              </span>
+              {mcItems.length > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <Keyboard className="w-3 h-3 text-[#9B7B6B]" />
+                  Phím <kbd className="px-1 rounded bg-[#FFF8E3] border border-[#E5D4C0] font-bold text-[#5C4033]">1–4</kbd>
+                </span>
+              )}
+            </div>
           )}
         </div>
+
+        {/* Integrated Compact Score & +XP Ribbon when Graded (replaces bulky standalone score banner!) */}
+        {gradedResult && (
+          <div
+            data-graded-score-ribbon="true"
+            className={`mt-2 px-3 py-1.5 rounded-xl border flex flex-wrap items-center justify-between gap-2 animate-pop-in ${
+              gradedResult.percent >= 80
+                ? 'bg-gradient-to-r from-[#EEFAF5] via-[#FFFDF5] to-[#FFF3CC] border-[#A8E6CF]'
+                : 'bg-gradient-to-r from-[#FFF0F1] via-[#FFFDF5] to-[#FFF8E3] border-[#FADADD]'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <MavisMascot
+                size={28}
+                mood={gradedResult.percent >= 80 ? 'celebrate' : 'happy'}
+                className="shrink-0"
+              />
+              {isStudentMode && studentName.trim() && (
+                <span className="text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-white border border-[#E8B4BA] text-[#5C4033]">
+                  {studentName.trim()}
+                </span>
+              )}
+              <span className="font-display text-xs sm:text-sm font-bold text-[#5C4033]">
+                {gradedResult.percent >= 80
+                  ? 'Xuất sắc! 🎉'
+                  : gradedResult.percent >= 50
+                    ? 'Rất tốt! 💪'
+                    : 'Ôn lại câu sai nhé! 🌱'}
+              </span>
+              <span className="text-xs font-extrabold text-[#5C4033]">
+                Đúng {gradedResult.correctCount}/{gradedResult.totalCount} ({gradedResult.percent}%)
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-[#FFE28A] text-[#5C4033] text-[11px] font-black inline-flex items-center gap-1">
+                <Award className="w-3 h-3" /> +{gradedResult.xpEarned} XP
+              </span>
+              {gradedResult.correctCount < gradedResult.totalCount && (
+                <span className="hidden lg:inline text-[11px] font-semibold text-[#7D5D4E]">
+                  · Đã lưu câu sai vào Sổ lỗi sai
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={handleResetExercise}
+              className="btn-cream px-2.5 py-1 text-[11px] shrink-0"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Làm lại
+            </button>
+          </div>
+        )}
       </div>
 
-      {/* Score Banner when Graded */}
-      {gradedResult && (
-        <div
-          className={`mb-5 p-5 rounded-3xl border-2 flex flex-col sm:flex-row items-center justify-between gap-4 animate-pop-in ${
-            gradedResult.percent >= 80
-              ? 'bg-gradient-to-r from-[#EEFAF5] via-[#FFFDF5] to-[#FFF3CC] border-[#A8E6CF]'
-              : 'bg-gradient-to-r from-[#FFF0F1] via-[#FFFDF5] to-[#FFF8E3] border-[#FADADD]'
-          }`}
-        >
-          <div className="flex items-center gap-4">
-            <MavisMascot
-              size={66}
-              mood={gradedResult.percent >= 80 ? 'celebrate' : 'happy'}
-              className="shrink-0"
-            />
-            <div>
-              {isStudentMode && studentName.trim() && (
-                <div className="inline-flex items-center gap-1.5 text-xs font-extrabold px-3 py-1 rounded-full bg-white border border-[#E8B4BA] text-[#5C4033] mb-1.5">
-                  <UserRound className="w-3.5 h-3.5 text-[#D97A87]" />
-                  Học sinh: {studentName.trim()}
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="font-display text-xl sm:text-2xl font-bold text-[#5C4033]">
-                  {gradedResult.percent >= 80
-                    ? 'Xuất sắc quá đi mất! 🎉'
-                    : gradedResult.percent >= 50
-                      ? 'Cố gắng rất tốt, sắp cán đích rồi! 💪'
-                      : 'Đừng nản nhé, sai đâu Trợ lý Mavis AI ghi sổ ôn ngay! 🌱'}
-                </h2>
-                <span className="px-3 py-1 rounded-full bg-[#FFE28A] text-[#5C4033] text-xs font-black inline-flex items-center gap-1">
-                  <Award className="w-3.5 h-3.5" /> +{gradedResult.xpEarned} XP
-                </span>
-              </div>
-              <p className="text-sm text-[#7D5D4E] mt-1 font-semibold">
-                Bạn làm đúng{' '}
-                <strong className="text-[#5C4033]">
-                  {gradedResult.correctCount}/{gradedResult.totalCount} câu ({gradedResult.percent}%)
-                </strong>
-                {gradedResult.assistedCount > 0 && (
-                  <span> · {gradedResult.assistedCount} câu có trợ giúp nấc 3</span>
-                )}
-                {gradedResult.correctCount < gradedResult.totalCount && (
-                  <span> · Các câu sai đã tự động lưu vào Sổ tay lỗi sai!</span>
-                )}
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleResetExercise}
-            className="btn-cream px-4 py-2.5 text-sm shrink-0"
-          >
-            <RotateCcw className="w-4 h-4" />
-            Thử chinh phục lại
-          </button>
-        </div>
-      )}
-
-      {/* Sticky Pastel Audio Player (hidden by default; expands when MP3 added/dropped OR "AI Đọc bài" clicked) */}
+      {/* Sticky Pastel Audio Player (hidden completely on non-Listening lessons with no attached MP3!) */}
       <ListeningAudioPlayer
         documentId={documentRecord?.id}
         audioAttachment={documentRecord?.audioAttachment || null}
+        isListeningLesson={
+          isListeningLesson || Boolean(documentRecord?.audioAttachment?.updatedAt)
+        }
         aiReadText={aiReadText}
         isAiReadOpen={isAiReadOpen}
         onCloseAiRead={() => setIsAiReadOpen(false)}
         onAttachAudio={handleAttachAudioToDoc}
         onRemoveAudio={hasLocalAudio ? handleRemoveAudioFromDoc : null}
+        roadmapSessions={roadmapSessions}
+        currentSessionIndex={currentSessionIndex}
+        onMoveAudioToSession={onMoveAudioToSession}
+        onDetachAudio={onDetachAudio}
         onNotify={onNotify}
       />
 
-      {/* Smart Detected Vocabulary Banner ("Phát hiện [N] từ vựng trong tài liệu! Lưu để học ngay?") */}
+      {/* Slim Single-Row Detected Vocabulary Strip */}
       {!isStudentMode && detectedVocabCandidates.length > 0 && !dismissVocabBanner && (
         <div
           data-no-vocab-highlight="true"
-          className="mb-5 rounded-2xl bg-gradient-to-r from-[#FFF3CC] via-[#FFFDF5] to-[#FADADD]/85 border-2 border-[#E8B4BA] px-4 py-3.5 shadow-soft flex flex-col sm:flex-row sm:items-center justify-between gap-3 animate-pop-in"
+          className="mb-2.5 rounded-xl bg-gradient-to-r from-[#FFF3CC] via-[#FFFDF5] to-[#FADADD]/85 border border-[#E8B4BA] px-3 py-1.5 shadow-sm flex flex-wrap items-center justify-between gap-2 animate-pop-in"
         >
-          <div className="flex items-center gap-3 min-w-0">
-            <span className="w-10 h-10 rounded-2xl bg-white border-2 border-[#E8B4BA] flex items-center justify-center shrink-0 text-lg">
-              ✨
+          <div className="flex items-center gap-2 min-w-0 text-xs font-bold text-[#5C4033]">
+            <span className="shrink-0">✨</span>
+            <span className="truncate">
+              Phát hiện <strong>{detectedVocabCandidates.length} từ vựng</strong> nổi bật trong bài — lưu nhanh vào Flashcard?
             </span>
-            <div className="min-w-0">
-              <div className="font-display font-bold text-sm sm:text-base text-[#5C4033] leading-snug">
-                Phát hiện {detectedVocabCandidates.length} từ vựng trong tài liệu! Lưu để học ngay?
-              </div>
-              <p className="text-xs text-[#7D5D4E] font-semibold mt-0.5">
-                Chọn lọc từ muốn học, tự dịch nghĩa + phiên âm và xếp vào Từ vựng hàng ngày hoặc Bộ thẻ riêng.
-              </p>
-            </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0 justify-end">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={() => setShowSaveVocabModal(true)}
-              className="btn-pink px-4 py-2 text-xs sm:text-sm"
+              className="btn-pink px-3 py-1 text-xs"
             >
-              <BookmarkPlus className="w-4 h-4" />
+              <BookmarkPlus className="w-3.5 h-3.5" />
               Lưu từ vựng
             </button>
             <button
               type="button"
               onClick={() => setDismissVocabBanner(true)}
-              className="p-2 rounded-xl hover:bg-white/70 text-[#8C6D5D]"
+              className="p-1 rounded-lg hover:bg-white/70 text-[#8C6D5D]"
               title="Ẩn thông báo này"
+              aria-label="Ẩn thông báo từ vựng"
             >
-              <XCircle className="w-4 h-4" />
+              <XCircle className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -2554,6 +2703,47 @@ export default function InteractiveExercise({
               )}
             </button>
           </div>
+
+          {/* Deep-Dive Full-Coverage Booster ("Tạo thêm bài tập đào sâu (+8 câu)") */}
+          {!isStudentMode && Boolean(deepDiveSourceText) && (
+            <div
+              data-no-vocab-highlight="true"
+              className="rounded-3xl bg-white/90 dark:bg-slate-900/80 border-2 border-amber-300/80 dark:border-amber-400/30 p-4 sm:p-5 shadow-soft flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3.5"
+            >
+              <div className="min-w-0">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-amber-100/90 dark:bg-amber-500/20 text-amber-900 dark:text-amber-200 border border-amber-300/70 dark:border-amber-400/30 mb-1.5">
+                  <Sparkles className="w-3 h-3 shrink-0" />
+                  <span>ĐÀO SÂU TOÀN BÀI · HIỆN CÓ {allItems.length} CÂU</span>
+                </div>
+                <h4 className="font-display font-bold text-sm sm:text-base text-slate-900 dark:text-white leading-snug">
+                  Muốn luyện kỹ hơn các đoạn giữa &amp; cuối trang?
+                </h4>
+                <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5 leading-relaxed">
+                  Mavis AI sẽ đối chiếu {allItems.length} câu đã có và sinh thêm 8–10 câu hỏi mới xoáy vào chi tiết chưa được khai thác.
+                </p>
+              </div>
+
+              <button
+                type="button"
+                data-deep-dive-btn="true"
+                onClick={handleGenerateDeepDive}
+                disabled={isGeneratingDeepDive}
+                className="w-full sm:w-auto shrink-0 min-h-[44px] px-4 py-2.5 rounded-2xl bg-gradient-to-r from-[#5C4033] to-[#7D4E3D] hover:brightness-110 dark:from-amber-500 dark:to-rose-500 text-white dark:text-slate-950 text-xs sm:text-sm font-extrabold shadow-sm inline-flex items-center justify-center gap-2 transition-all active:scale-[0.98] disabled:opacity-60"
+              >
+                {isGeneratingDeepDive ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    <span>Đang tạo thêm +8 câu...</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-4 h-4 shrink-0" strokeWidth={2.5} />
+                    <span>Tạo thêm bài tập đào sâu (+8 câu)</span>
+                  </>
+                )}
+              </button>
+            </div>
+          )}
 
           {/* Infinite Practice Mode ("Biến hóa đề tương tự") — hidden in focused shared student or roadmap view */}
           {!isStudentMode && onGenerateRemix && (

@@ -172,10 +172,39 @@ export async function getRoadmapDayExerciseFromDB(roadmapId, sessionIndex) {
   });
 }
 
+export async function deleteRoadmapDayExerciseFromDB(roadmapId, sessionIndex) {
+  if (!roadmapId || sessionIndex == null) return true;
+  const db = await openRoadmapDB();
+  const cacheKey = makeDayCacheKey(roadmapId, sessionIndex);
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_DAY_EXERCISES, 'readwrite');
+    const req = tx.objectStore(STORE_DAY_EXERCISES).delete(cacheKey);
+    req.onsuccess = () => resolve(true);
+    req.onerror = () =>
+      reject(req.error || new Error('Không thể xóa bộ nhớ đệm bài tập ngày học.'));
+    tx.oncomplete = () => db.close();
+  });
+}
+
 // --- Heavy Audio File Storage (MP3 / M4A / WAV) in IndexedDB ---
+// Stores BOTH raw ArrayBuffer (`audioBytes`) and Blob so audio survives F5/restarts across Chrome, Edge & Safari/iOS.
+
+function resolveAudioBlobFromRecord(record) {
+  if (!record) return null;
+  const mimeType = record.mimeType || record.audioBlob?.type || 'audio/mpeg';
+  if (record.audioBytes instanceof ArrayBuffer && record.audioBytes.byteLength > 0) {
+    return new Blob([record.audioBytes], { type: mimeType });
+  }
+  if (ArrayBuffer.isView(record.audioBytes) && record.audioBytes.byteLength > 0) {
+    return new Blob([record.audioBytes], { type: mimeType });
+  }
+  if (record.audioBlob instanceof Blob && record.audioBlob.size > 0) {
+    return record.audioBlob;
+  }
+  return null;
+}
 
 export async function saveAudioFileToDB(audioId, fileOrBlob, fileName = 'audio.mp3') {
-  const db = await openRoadmapDB();
   const arrayBuffer = await fileOrBlob.arrayBuffer();
   const mimeType = fileOrBlob.type || 'audio/mpeg';
   const audioBlob = new Blob([arrayBuffer], { type: mimeType });
@@ -183,12 +212,14 @@ export async function saveAudioFileToDB(audioId, fileOrBlob, fileName = 'audio.m
   const record = {
     audioId,
     fileName: fileOrBlob.name || fileName,
-    fileSize: audioBlob.size,
+    fileSize: arrayBuffer.byteLength || audioBlob.size,
     mimeType,
+    audioBytes: arrayBuffer,
     audioBlob,
     createdAt: new Date().toISOString(),
   };
 
+  const db = await openRoadmapDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_AUDIO_FILES, 'readwrite');
     const req = tx.objectStore(STORE_AUDIO_FILES).put(record);
@@ -205,7 +236,15 @@ export async function getAudioFileFromDB(audioId) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(STORE_AUDIO_FILES, 'readonly');
     const req = tx.objectStore(STORE_AUDIO_FILES).get(audioId);
-    req.onsuccess = () => resolve(req.result || null);
+    req.onsuccess = () => {
+      const rec = req.result || null;
+      if (!rec) {
+        resolve(null);
+        return;
+      }
+      const reconstructedBlob = resolveAudioBlobFromRecord(rec);
+      resolve(reconstructedBlob ? { ...rec, audioBlob: reconstructedBlob } : null);
+    };
     req.onerror = () =>
       reject(req.error || new Error('Không thể đọc file âm thanh từ IndexedDB.'));
     tx.oncomplete = () => db.close();
@@ -237,8 +276,9 @@ export async function saveAudioFilesBatchToDB(entries = []) {
       return {
         audioId,
         fileName: fileName || file.name || 'audio.mp3',
-        fileSize: audioBlob.size,
+        fileSize: arrayBuffer.byteLength || audioBlob.size,
         mimeType,
+        audioBytes: arrayBuffer,
         audioBlob,
         createdAt: new Date().toISOString(),
       };

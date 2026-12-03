@@ -48,6 +48,7 @@ import UploadZone from './components/UploadZone';
 import LiveClockText from './components/LiveClockText';
 import AmbientSkyCanvas from './components/AmbientSkyCanvas';
 import ClickBurstOverlay from './components/ClickBurstOverlay';
+import MobileSettingsSheet from './components/MobileSettingsSheet';
 import { UserAvatar } from './components/UserAvatar';
 import {
   configureStudyTimerCallbacks,
@@ -202,6 +203,7 @@ import { playGameSound } from './utils/vocabAudio';
 import {
   checkServerApiStatus,
   parseDocumentToWorksheet,
+  buildSequentialCoverageSegments,
   generateSimilarPractice,
   setAiRuntimeContext,
 } from './services/geminiService';
@@ -406,6 +408,7 @@ export default function App() {
 
   const [isProcessing, setIsProcessing] = useState(false);
   const [isRemixing, setIsRemixing] = useState(false);
+  const [isRegeneratingDoc, setIsRegeneratingDoc] = useState(false);
   const [isZenMode, setIsZenMode] = useState(false);
   const [soundEffectsEnabled, setSoundEffectsEnabled] = useState(() => isSoundEnabled());
   const enteredNativeFsRef = useRef(false);
@@ -1691,6 +1694,17 @@ export default function App() {
         return;
       }
 
+      const rawCoverageSource =
+        (textContent && textContent.trim()) ||
+        (ragContext?.passageContext && ragContext.passageContext.trim()) ||
+        '';
+      const coverageSegments = buildSequentialCoverageSegments(rawCoverageSource, {
+        maxParts: 4,
+        maxTotalChars: 24000,
+      });
+      const useFullCoverage =
+        rawCoverageSource.length >= 220 || (Array.isArray(images) && images.length > 0);
+
       const worksheet = await parseDocumentToWorksheet({
         apiKey,
         model,
@@ -1699,6 +1713,8 @@ export default function App() {
         answerKeyImages,
         answerKeyText,
         ragContext,
+        coverageMode: useFullCoverage,
+        coverageSegments,
       });
 
       handleConsumeAiUsage();
@@ -1780,6 +1796,74 @@ export default function App() {
       prev.map((doc) => (doc.id === docId ? { ...doc, ...patch } : doc))
     );
   }, []);
+
+  // "Tạo đề mới" inside Tab Làm bài -> clears cached draft & regenerates 15–20 full-coverage questions from sourcePreview
+  const handleRegenerateActiveDocument = async () => {
+    if (!activeDocument || isRegeneratingDoc) return;
+    if (!isAiReady) {
+      notify('Vui lòng kết nối hoặc nhập Gemini API Key để tạo lại đề mới nhé!', 'info');
+      setShowApiModal(true);
+      return;
+    }
+    const aiQuota = checkAiQuota(userAccess);
+    if (!aiQuota.allowed) {
+      const msg = `Bạn đã dùng hết ${aiQuota.limit} lượt AI hôm nay. Nâng cấp gói để tạo lại đề mới nhé!`;
+      notify(msg, 'info');
+      openPricingModal(userAccess?.isPro ? 'premium' : 'pro', msg);
+      return;
+    }
+
+    const srcImages = Array.isArray(activeDocument.sourcePreview?.images)
+      ? activeDocument.sourcePreview.images
+      : [];
+    const srcText =
+      (activeDocument.sourcePreview?.text || '').trim() ||
+      (activeDocument.worksheet?.reading_passage_text || '').trim() ||
+      (activeDocument.ragContext?.passageContext || '').trim();
+    if (!srcText && srcImages.length === 0) {
+      notify('Tài liệu này không còn văn bản/ảnh gốc để tạo lại đề mới.', 'info');
+      return;
+    }
+
+    setIsRegeneratingDoc(true);
+    try {
+      clearExerciseDraft(activeDocument.id);
+      const coverageSegments = buildSequentialCoverageSegments(srcText, {
+        maxParts: 4,
+        maxTotalChars: 24000,
+      });
+      const freshWorksheet = await parseDocumentToWorksheet({
+        apiKey,
+        model,
+        images: srcImages,
+        textContent: srcText,
+        ragContext: activeDocument.ragContext || null,
+        coverageMode: true,
+        coverageSegments,
+      });
+
+      handleConsumeAiUsage();
+      const totalQ = (freshWorksheet.sections || []).reduce(
+        (sum, sec) => sum + (Array.isArray(sec.items) ? sec.items.length : 0),
+        0
+      );
+      handleUpdateDocument(activeDocument.id, {
+        worksheet: freshWorksheet,
+        userAnswers: {},
+        hintLevels: {},
+        assistedItems: {},
+        gradedResult: null,
+        ragVerified: false,
+        regeneratedAt: Date.now(),
+        updatedAt: new Date().toISOString(),
+      });
+      notify(`✨ Đã tạo lại đề mới gồm ${totalQ} câu phủ kín toàn bài!`, 'success');
+    } catch (err) {
+      notify(err?.message || 'Chưa thể tạo lại đề mới lúc này.', 'error');
+    } finally {
+      setIsRegeneratingDoc(false);
+    }
+  };
 
   const handleOpenDocument = (docId) => {
     const isDifferentDoc = docId !== activeDocId;
@@ -3406,9 +3490,22 @@ export default function App() {
                         onSaveVocabBatch={handleSaveVocabBatch}
                         onGenerateRemix={handleGenerateRemix}
                         isRemixing={isRemixing}
+                        onRegenerateExercise={
+                          !activeDocument.isDemo &&
+                          !activeDocument.isRemix &&
+                          Boolean(
+                            activeDocument.sourcePreview?.text ||
+                              activeDocument.sourcePreview?.images?.length ||
+                              activeDocument.worksheet?.reading_passage_text
+                          )
+                            ? handleRegenerateActiveDocument
+                            : null
+                        }
+                        isRegeneratingExercise={isRegeneratingDoc}
                         onBackToUpload={handleBackToUploadTab}
                         onOpenApiKeyModal={() => setShowApiModal(true)}
                         onOpenPricing={openPricingModal}
+                        onAiUsageConsumed={handleConsumeAiUsage}
                         onNotify={notify}
                       />
                     </Suspense>
@@ -3711,404 +3808,52 @@ export default function App() {
         </nav>
       )}
 
-      {/* Mobile Quick Settings Frosted Bottom Sheet (z-[70] sits cleanly above Header, Bottom Nav & Floating Assistant!) */}
-      {showMobileSheet && (
-        <div
-          data-mobile-sheet-backdrop="true"
-          className="md:hidden fixed inset-0 z-[70] flex items-end justify-center bg-slate-950/35"
-          onClick={() => setShowMobileSheet(false)}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t('nav.quickSettings')}
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-lg rounded-t-[26px] rounded-b-none card-pastel px-4 pt-2.5 pb-4 safe-pb max-h-[84dvh] overflow-y-auto animate-sheet-up space-y-3.5"
-          >
-            {/* Drag Handle + Sheet Header */}
-            <div className="flex flex-col items-center">
-              <span className="w-10 h-1 rounded-full bg-black/15 mb-2" aria-hidden="true" />
-              <div className="w-full flex items-center justify-between">
-                <h2 className="font-display font-bold text-base text-[#5C4033]">
-                  {t('nav.quickSettings')}
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowMobileSheet(false)}
-                  aria-label={t('auth.close')}
-                  className="w-11 h-11 -mr-1.5 rounded-xl flex items-center justify-center text-[#7D5D4E] hover:bg-black/[0.05] transition-colors"
-                >
-                  <X className="w-5 h-5" strokeWidth={1.75} />
-                </button>
-              </div>
-            </div>
-
-            {/* 1. Account / Login Card */}
-            <div className="rounded-2xl glass-inset p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-full flex items-center justify-center overflow-hidden bg-white/80 ring-1 ring-black/[0.08] shrink-0">
-                    {authUser ? (
-                      <UserAvatar
-                        photoURL={userProfile?.photoURL || authUser.photoURL}
-                        displayName={
-                          userProfile?.displayName || authUser.displayName || authUser.email
-                        }
-                        size="sm"
-                      />
-                    ) : (
-                      <User className="w-5 h-5 text-[#5C4033]" strokeWidth={1.75} />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <div className="font-bold text-sm text-[#5C4033] truncate">
-                      {authUser
-                        ? userProfile?.displayName ||
-                          authUser.displayName ||
-                          authUser.email?.split('@')[0]
-                        : t('nav.guestLabel')}
-                    </div>
-                    <div className="flex items-center gap-2 mt-0.5 text-xs font-bold">
-                      <span className="inline-flex items-center gap-1 text-[#C4454F]">
-                        <Flame className="w-3.5 h-3.5 text-[#E05A66]" strokeWidth={1.75} />
-                        {stats.streak}
-                      </span>
-                      <span className="inline-flex items-center gap-1 text-[#9C6F04]">
-                        <Star className="w-3.5 h-3.5 text-[#D9A526]" strokeWidth={1.75} />
-                        {stats.xp} XP
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {authUser ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMobileSheet(false);
-                      setShowProfileModal(true);
-                    }}
-                    className="btn-cream px-3 py-2 min-h-[44px] text-xs shrink-0"
-                  >
-                    {t('nav.profileMenu')}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMobileSheet(false);
-                      setShowAuthModal(true);
-                    }}
-                    className="btn-primary-cta px-4 py-2 min-h-[44px] text-xs shrink-0"
-                  >
-                    <LogIn className="w-3.5 h-3.5" strokeWidth={1.75} />
-                    <span>{t('nav.login')}</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Compact Plan & Quota Row inside Mobile Quick Settings */}
-              <div className="flex items-center justify-between gap-2 rounded-xl bg-white/75 px-3 py-2 text-xs">
-                <div className="min-w-0">
-                  <div className="font-extrabold text-[#5C4033] truncate">
-                    {userAccess.isPremium
-                      ? '💎 Gói Premium · Không giới hạn'
-                      : userAccess.isPro
-                        ? `👑 Gói Pro · AI ${userAccess.dailyAiCount}/${userAccess.dailyAiLimit}`
-                        : userAccess.isTrialActive
-                          ? `⏱ ${userAccess.trialBadgeText}`
-                          : `✨ Free · AI ${userAccess.dailyAiCount}/${userAccess.dailyAiLimit} hôm nay`}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMobileSheet(false);
-                    openPricingModal(userAccess.isPro ? 'premium' : 'pro');
-                  }}
-                  className="shrink-0 px-2.5 py-1 rounded-lg bg-[#5C4033] text-[#FFFDF5] text-[11px] font-bold"
-                >
-                  Bảng giá
-                </button>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMobileSheet(false);
-                    setShowApiModal(true);
-                  }}
-                  className="min-h-[44px] px-3 rounded-xl bg-white/75 hover:bg-white text-xs font-bold text-[#5C4033] flex items-center justify-center gap-1.5 transition-colors"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#7D5D4E]" strokeWidth={1.75} />
-                  <span className="truncate">{t('nav.settingsMenu')}</span>
-                </button>
-
-                {authUser ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMobileSheet(false);
-                      handleSignOut();
-                    }}
-                    className="min-h-[44px] px-3 rounded-xl bg-[#FFF0F1] text-xs font-bold text-[#B93440] flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <LogOut className="w-3.5 h-3.5" strokeWidth={1.75} />
-                    <span className="truncate">{t('nav.signOut')}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowMobileSheet(false);
-                      setShowProfileModal(true);
-                    }}
-                    className="min-h-[44px] px-3 rounded-xl bg-white/75 hover:bg-white text-xs font-bold text-[#5C4033] flex items-center justify-center gap-1.5 transition-colors"
-                  >
-                    <User className="w-3.5 h-3.5 text-[#D97A87]" strokeWidth={1.75} />
-                    <span className="truncate">{t('nav.profileMenu')}</span>
-                  </button>
-                )}
-              </div>
-
-              {isAdmin && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setShowMobileSheet(false);
-                    navigateToTab('admin', { resetScroll: true });
-                  }}
-                  className="w-full min-h-[44px] px-3 rounded-xl bg-[#FFF3CC] text-xs font-bold text-[#8F6500] flex items-center justify-center gap-1.5"
-                >
-                  <Crown className="w-4 h-4 text-[#D9A526]" strokeWidth={1.75} />
-                  <span>{t('nav.admin')}</span>
-                </button>
-              )}
-            </div>
-
-            {/* 2. Language Segmented Pills (VI / EN / ZH / FR) */}
-            <div className="space-y-1.5">
-              <div className="px-1 text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
-                {t('nav.languageLabel')}
-              </div>
-              <div className="grid grid-cols-4 gap-1.5 p-1 rounded-2xl glass-inset">
-                {languages.map((item) => {
-                  const active = lang === item.code;
-                  return (
-                    <button
-                      key={item.code}
-                      type="button"
-                      onClick={() => setLang(item.code)}
-                      className={`min-h-[44px] rounded-xl text-xs font-bold flex items-center justify-center transition-all ${
-                        active
-                          ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
-                          : 'text-[#7D5D4E] hover:text-[#5C4033]'
-                      }`}
-                    >
-                      <span>{item.code.toUpperCase()}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* 3. Sound & Visual Effects Master Switches */}
-            <div className="rounded-2xl glass-inset p-1.5 space-y-1">
-              {/* Sound Effects Toggle */}
-              <button
-                type="button"
-                role="switch"
-                data-sound-toggle="true"
-                aria-checked={soundEffectsEnabled}
-                onClick={handleToggleSoundEffects}
-                className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
-              >
-                <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#5C4033]">
-                  {soundEffectsEnabled ? (
-                    <Volume2 className="w-4 h-4 text-[#D97A87]" strokeWidth={1.75} />
-                  ) : (
-                    <VolumeX className="w-4 h-4 text-[#8C6D5D]" strokeWidth={1.75} />
-                  )}
-                  <span>{t('nav.soundLabel')}</span>
-                </span>
-                <span
-                  className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${
-                    soundEffectsEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
-                      soundEffectsEnabled ? 'translate-x-5' : 'translate-x-1'
-                    }`}
-                  />
-                </span>
-              </button>
-
-              {/* Master Effects Switch (when OFF -> ALL background motion & effects freeze completely) */}
-              <button
-                type="button"
-                role="switch"
-                aria-checked={anyVisualMotionEnabled}
-                onClick={() => setAllVisualEffects(!anyVisualMotionEnabled)}
-                className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
-              >
-                <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#5C4033]">
-                  <Sparkles
-                    className={`w-4 h-4 ${
-                      anyVisualMotionEnabled ? 'text-[#D97A87]' : 'text-[#8C6D5D]'
-                    }`}
-                    strokeWidth={1.75}
-                  />
-                  <span>{t('nav.allEffectsMaster')}</span>
-                </span>
-                <span
-                  className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${
-                    anyVisualMotionEnabled ? 'bg-[#E07A8B]' : 'bg-black/15'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
-                      anyVisualMotionEnabled ? 'translate-x-5' : 'translate-x-1'
-                    }`}
-                  />
-                </span>
-              </button>
-
-              {/* Show / Hide Floating Butterfly Assistant Switch (persisted in localStorage) */}
-              <button
-                type="button"
-                role="switch"
-                data-assistant-toggle="true"
-                aria-checked={showFloatingAssistant}
-                onClick={() => setFloatingAssistantVisible((v) => !v)}
-                className="w-full min-h-[44px] px-3 rounded-xl flex items-center justify-between gap-2 hover:bg-black/[0.04] transition-colors"
-              >
-                <span className="inline-flex items-center gap-2.5 text-sm font-semibold text-[#5C4033]">
-                  <PinkButterflyIcon size={20} className="shrink-0" />
-                  <span>{t('nav.showAssistant')}</span>
-                </span>
-                <span
-                  className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${
-                    showFloatingAssistant ? 'bg-[#E07A8B]' : 'bg-black/15'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-sm transition-transform ${
-                      showFloatingAssistant ? 'translate-x-5' : 'translate-x-1'
-                    }`}
-                  />
-                </span>
-              </button>
-
-              {/* Granular 3-Chip Sub-Toggles */}
-              <div className="grid grid-cols-3 gap-1.5 px-1.5 pt-1 pb-1.5">
-                <button
-                  type="button"
-                  onClick={
-                    backgroundStyle === 'minimal' ? toggleMinimalWaves : toggleBgMotion
-                  }
-                  className={`min-h-[40px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
-                    (backgroundStyle === 'minimal' ? minimalWavesEnabled : bgMotionEnabled)
-                      ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40'
-                      : 'bg-white/60 text-[#8C6D5D]'
-                  }`}
-                >
-                  {backgroundStyle === 'minimal' ? (
-                    <Waves className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-                  ) : (
-                    <Film className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-                  )}
-                  <span className="truncate">
-                    {backgroundStyle === 'minimal'
-                      ? t('theme.minimalWaves')
-                      : t('theme.bgMotionShort')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleAmbientEffects}
-                  className={`min-h-[40px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
-                    ambientEffectsEnabled
-                      ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40'
-                      : 'bg-white/60 text-[#8C6D5D]'
-                  }`}
-                >
-                  <span aria-hidden="true">{effectiveTheme === 'day' ? '🦋' : '🌠'}</span>
-                  <span className="truncate">
-                    {effectiveTheme === 'day'
-                      ? t('theme.effectButterflies')
-                      : t('theme.effectStars')}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  onClick={toggleClickEffects}
-                  className={`min-h-[40px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all ${
-                    clickEffectsEnabled
-                      ? 'bg-[#FCE8EA] text-[#5C4033] ring-1 ring-[#E07A8B]/40'
-                      : 'bg-white/60 text-[#8C6D5D]'
-                  }`}
-                >
-                  <MousePointerClick className="w-3.5 h-3.5 shrink-0" strokeWidth={1.75} />
-                  <span className="truncate">{t('theme.effectClick')}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* 4. Trợ lý Mavis AI 1-Tap Launch */}
-            <button
-              type="button"
-              onClick={() => {
-                setShowMobileSheet(false);
-                setAssistantOpenTrigger((n) => n + 1);
-              }}
-              className="w-full min-h-[46px] px-4 rounded-2xl glass-inset hover:bg-black/[0.05] flex items-center justify-between gap-2 text-sm font-bold text-[#5C4033] transition-colors"
-            >
-              <span className="inline-flex items-center gap-2.5">
-                <PinkButterflyIcon size={24} className="shrink-0" />
-                <span>{t('nav.openAssistant')}</span>
-              </span>
-              <Sparkles className="w-4 h-4 text-[#D97A87]" strokeWidth={1.75} />
-            </button>
-
-            {/* 5. Compact Ecosystem Apps Strip */}
-            <div className="space-y-1.5 pt-0.5">
-              <div className="px-1 text-[11px] font-bold uppercase tracking-wider text-[#8C6D5D]">
-                {t('apps.title')}
-              </div>
-              <div className="grid grid-cols-2 gap-1.5">
-                {[
-                  { name: 'Thamie Math 9', href: 'https://toan9-1.onrender.com/', icon: Calculator, accent: 'text-sky-600' },
-                  { name: 'Thamie Board', href: 'https://mavischamhoc.onrender.com/', icon: LayoutDashboard, accent: 'text-amber-600' },
-                  { name: 'Thamie Life', href: 'https://mavisagentquanlycuocsong-252.streamlit.app/', icon: Heart, accent: 'text-emerald-600' },
-                  { name: 'Thamie Sleep', href: 'https://chucbanngungon-2.onrender.com/', icon: Moon, accent: 'text-indigo-500' },
-                  { name: 'Thamie Prep', href: 'https://mavisonthi.vercel.app/', icon: GraduationCap, accent: 'text-violet-600' },
-                  { name: 'Thamie Portfolio', href: 'https://mavisportfolio252.vercel.app/', icon: Globe, accent: 'text-teal-600' },
-                ].map((appItem) => {
-                  const Icon = appItem.icon;
-                  return (
-                    <a
-                      key={appItem.name}
-                      href={appItem.href}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => setShowMobileSheet(false)}
-                      className="min-h-[44px] px-3 rounded-xl glass-inset hover:bg-black/[0.05] flex items-center justify-between gap-2 text-xs font-bold text-[#5C4033]"
-                    >
-                      <span className="inline-flex items-center gap-2 truncate">
-                        <Icon className={`w-4 h-4 shrink-0 ${appItem.accent}`} strokeWidth={1.75} />
-                        <span className="truncate">{appItem.name}</span>
-                      </span>
-                      <ExternalLink className="w-3 h-3 opacity-45 shrink-0" strokeWidth={1.75} />
-                    </a>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Mobile Quick Settings Bottom Sheet (createPortal on document.body: backdrop z-[9998], panel z-[9999]) */}
+      <MobileSettingsSheet
+        isOpen={showMobileSheet}
+        onClose={() => setShowMobileSheet(false)}
+        t={t}
+        authUser={authUser}
+        userProfile={userProfile}
+        userAccess={userAccess}
+        stats={stats}
+        isAdmin={isAdmin}
+        onOpenAuth={() => setShowAuthModal(true)}
+        onOpenProfile={() => setShowProfileModal(true)}
+        onOpenPricing={openPricingModal}
+        onOpenAdmin={() => navigateToTab('admin', { resetScroll: true })}
+        onSignOut={handleSignOut}
+        lang={lang}
+        languages={languages}
+        onSelectLang={setLang}
+        musicPlaying={musicPlaying}
+        currentMusicTrack={currentMusicTrack}
+        onToggleMusicPlayPause={handleToggleMusicPlayPause}
+        soundEffectsEnabled={soundEffectsEnabled}
+        onToggleSoundEffects={handleToggleSoundEffects}
+        anyVisualMotionEnabled={anyVisualMotionEnabled}
+        onToggleAllVisualEffects={setAllVisualEffects}
+        backgroundStyle={backgroundStyle}
+        bgMotionEnabled={bgMotionEnabled}
+        minimalWavesEnabled={minimalWavesEnabled}
+        ambientEffectsEnabled={ambientEffectsEnabled}
+        clickEffectsEnabled={clickEffectsEnabled}
+        effectiveTheme={effectiveTheme}
+        onToggleBgMotion={toggleBgMotion}
+        onToggleMinimalWaves={toggleMinimalWaves}
+        onToggleAmbientEffects={toggleAmbientEffects}
+        onToggleClickEffects={toggleClickEffects}
+        showFloatingAssistant={showFloatingAssistant}
+        onToggleFloatingAssistant={() => setFloatingAssistantVisible((v) => !v)}
+        onOpenAssistant={() => setAssistantOpenTrigger((n) => n + 1)}
+        hasUserApiKey={Boolean(apiKey)}
+        serverKeyConfigured={serverKeyConfigured}
+        onOpenApiModal={() => setShowApiModal(true)}
+        onGoHome={() => {
+          if (!isStudentMode) setLastQuickView('upload');
+          navigateToTab(isStudentMode ? 'study' : 'upload');
+        }}
+      />
 
       {/* Toast Notifications (Sleek 1-Layer Frosted Glass, lifted cleanly above Mobile Bottom Nav Bar) */}
       <div className="fixed bottom-[calc(76px+env(safe-area-inset-bottom,0px))] md:bottom-5 left-3 right-3 sm:right-auto sm:left-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
@@ -4179,7 +3924,7 @@ export default function App() {
       {showApiModal && (
         <Suspense
           fallback={
-            <div className="fixed inset-0 z-[80] bg-slate-950/35 flex items-center justify-center p-4">
+            <div className="fixed inset-0 z-[10010] bg-slate-950/35 flex items-center justify-center p-4">
               <div className="card-pastel px-5 py-4 text-xs font-bold text-[#5C4033] flex items-center gap-2.5">
                 <div className="w-4 h-4 rounded-full border-2 border-[#E07A8B]/30 border-t-[#E07A8B] animate-spin" />
                 <span>Đang mở cài đặt...</span>

@@ -13,6 +13,8 @@ import {
   Loader2,
   Volume2,
   Square,
+  ArrowRightLeft,
+  Unlink,
 } from 'lucide-react';
 import {
   ACCEPTED_AUDIO_EXTENSIONS,
@@ -101,11 +103,16 @@ function formatTrackPillLabel(fileName, idx) {
 export default function ListeningAudioPlayer({
   documentId,
   audioAttachment,
+  isListeningLesson = true,
   aiReadText = '',
   isAiReadOpen = false,
   onCloseAiRead,
   onAttachAudio,
   onRemoveAudio,
+  roadmapSessions = [],
+  currentSessionIndex = null,
+  onMoveAudioToSession = null,
+  onDetachAudio = null,
   onNotify,
 }) {
   const audioRef = useRef(null);
@@ -140,6 +147,68 @@ export default function ListeningAudioPlayer({
   const [loadingBlob, setLoadingBlob] = useState(false);
   const [missingLocalFile, setMissingLocalFile] = useState(false);
   const [savingAudio, setSavingAudio] = useState(false);
+
+  // Move / Detach audio between roadmap sessions without re-uploading
+  const otherSessions = useMemo(() => {
+    if (!Array.isArray(roadmapSessions) || roadmapSessions.length === 0) return [];
+    return roadmapSessions.filter((s) => s.sessionIndex !== currentSessionIndex);
+  }, [roadmapSessions, currentSessionIndex]);
+  const hasSessionTransfer = Boolean(otherSessions.length > 0 && onMoveAudioToSession);
+  const [showReassignPanel, setShowReassignPanel] = useState(false);
+  const [transferScope, setTransferScope] = useState('active'); // 'active' | 'all'
+  const [targetSessionIdx, setTargetSessionIdx] = useState('');
+  const [movingAudio, setMovingAudio] = useState(false);
+
+  useEffect(() => {
+    setShowReassignPanel(false);
+    setTransferScope('active');
+    if (otherSessions.length > 0) {
+      const preferredListening = otherSessions.find((s) => s.isListening);
+      setTargetSessionIdx(String((preferredListening || otherSessions[0]).sessionIndex));
+    } else {
+      setTargetSessionIdx('');
+    }
+  }, [documentId, currentSessionIndex, otherSessions]);
+
+  const handleConfirmMoveAudio = async () => {
+    if (!onMoveAudioToSession || !targetSessionIdx || movingAudio) return;
+    const destIdx = Number(targetSessionIdx);
+    if (!Number.isFinite(destIdx)) return;
+    setMovingAudio(true);
+    try {
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+      await onMoveAudioToSession(destIdx, {
+        scope: tracks.length > 1 ? transferScope : 'all',
+        track: activeTrack,
+      });
+      setShowReassignPanel(false);
+    } finally {
+      setMovingAudio(false);
+    }
+  };
+
+  const handleConfirmDetachAudio = async () => {
+    if (movingAudio) return;
+    setMovingAudio(true);
+    try {
+      if (audioRef.current && !audioRef.current.paused) {
+        audioRef.current.pause();
+      }
+      if (onDetachAudio) {
+        await onDetachAudio({
+          scope: tracks.length > 1 ? transferScope : 'all',
+          track: activeTrack,
+        });
+      } else {
+        await onRemoveAudio?.();
+      }
+      setShowReassignPanel(false);
+    } finally {
+      setMovingAudio(false);
+    }
+  };
 
   // MP3 Transport & A-B Loop State
   const [isPlaying, setIsPlaying] = useState(false);
@@ -308,7 +377,7 @@ export default function ListeningAudioPlayer({
       getAudioFileFromDB(activeTrack.audioId)
         .then((record) => {
           if (!active) return;
-          if (!record?.audioBlob) {
+          if (!record?.audioBlob || record.audioBlob.size === 0) {
             setMissingLocalFile(true);
             setResolvedSrc('');
             return;
@@ -325,7 +394,13 @@ export default function ListeningAudioPlayer({
           if (active) setLoadingBlob(false);
         });
     } else if (activeTrack.kind === 'url' && activeTrack.url) {
-      setResolvedSrc(activeTrack.url);
+      // Never try to play an expired ephemeral blob: URL left from a previous session
+      if (String(activeTrack.url).startsWith('blob:')) {
+        setMissingLocalFile(true);
+        setResolvedSrc('');
+      } else {
+        setResolvedSrc(activeTrack.url);
+      }
     }
 
     return () => {
@@ -474,7 +549,9 @@ export default function ListeningAudioPlayer({
   };
 
   // Hidden completely when no MP3 is attached AND AI Read-Aloud is closed!
+  // Also hide stale "missing local file" warning on non-Listening lessons (Introduction/Reading/Writing...)
   if (!validAudio && !isAiReadOpen) return null;
+  if (missingLocalFile && !isListeningLesson) return null;
 
   // =========================================================================
   // VIEW A: COMPACT PASTEL "🎙️ AI ĐỌC BÀI" BAR (When no MP3 is attached)
@@ -623,7 +700,7 @@ export default function ListeningAudioPlayer({
   return (
     <div
       data-no-vocab-highlight="true"
-      className="sticky top-[68px] z-30 mb-5 rounded-2xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA] border-2 border-[#E8B4BA] shadow-soft px-4 py-3 animate-pop-in"
+      className="sticky top-[62px] z-30 mb-2.5 rounded-xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA] border border-[#E8B4BA] shadow-soft px-3 py-2 animate-pop-in"
     >
       {/* Hidden local file input for swapping MP3/M4A/WAV */}
       <input
@@ -681,13 +758,24 @@ export default function ListeningAudioPlayer({
               <Upload className="w-3.5 h-3.5" />
               Chọn lại MP3
             </button>
-            {onRemoveAudio && (
+            {hasSessionTransfer && (
+              <button
+                type="button"
+                data-audio-reassign-btn="true"
+                onClick={() => setShowReassignPanel((v) => !v)}
+                className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 border border-amber-300/80 dark:border-amber-400/35 text-xs font-extrabold text-amber-900 dark:text-amber-200 inline-flex items-center gap-1"
+              >
+                <ArrowRightLeft className="w-3.5 h-3.5" />
+                Chuyển buổi / Gỡ
+              </button>
+            )}
+            {!hasSessionTransfer && onRemoveAudio && (
               <button
                 type="button"
                 onClick={onRemoveAudio}
                 className="btn-cream px-3 py-1.5 text-xs text-[#B93440]"
               >
-                Xóa Audio
+                Gỡ khỏi bài này
               </button>
             )}
           </div>
@@ -873,13 +961,13 @@ export default function ListeningAudioPlayer({
                 ))}
               </div>
 
-              {/* Swap / Delete Audio */}
-              <div className="inline-flex items-center gap-1.5">
+              {/* Swap / Move Session / Detach Audio */}
+              <div className="inline-flex flex-wrap items-center gap-1.5">
                 <button
                   type="button"
                   disabled={savingAudio}
                   onClick={() => fileInputRef.current?.click()}
-                  className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#FFF8E3] border border-[#E5D4C0] text-[11px] font-extrabold text-[#5C4033] inline-flex items-center gap-1"
+                  className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#FFF8E3] dark:bg-slate-800 dark:hover:bg-slate-700 border border-[#E5D4C0] dark:border-white/15 text-[11px] font-extrabold text-[#5C4033] dark:text-slate-100 inline-flex items-center gap-1"
                   title="Chọn file MP3/M4A/WAV khác"
                 >
                   {savingAudio ? (
@@ -889,18 +977,131 @@ export default function ListeningAudioPlayer({
                   )}
                   Đổi file
                 </button>
-                {onRemoveAudio && (
+                {hasSessionTransfer ? (
                   <button
                     type="button"
-                    onClick={onRemoveAudio}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#FFF0F1] hover:bg-[#FFD9DC] border border-[#FFD9DC] text-[11px] font-extrabold text-[#B93440] inline-flex items-center gap-1"
-                    title="Xóa file Audio khỏi bài học này"
+                    data-audio-reassign-btn="true"
+                    aria-expanded={showReassignPanel}
+                    onClick={() => setShowReassignPanel((v) => !v)}
+                    className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors ${
+                      showReassignPanel
+                        ? 'bg-[#5C4033] text-[#FFFDF5] border-[#3E2A20] dark:bg-amber-400 dark:text-slate-950 dark:border-amber-300'
+                        : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 border-amber-300/90 dark:border-amber-400/35 text-amber-900 dark:text-amber-200'
+                    }`}
+                    title="Chuyển nhanh file nghe này sang buổi học khác trong lộ trình hoặc gỡ khỏi bài hiện tại"
                   >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    Xóa Audio
+                    <ArrowRightLeft className="w-3.5 h-3.5 shrink-0" />
+                    <span>Chuyển buổi / Gỡ khỏi bài này</span>
                   </button>
+                ) : (
+                  (onDetachAudio || onRemoveAudio) && (
+                    <button
+                      type="button"
+                      onClick={() => (onDetachAudio ? handleConfirmDetachAudio() : onRemoveAudio?.())}
+                      className="px-2.5 py-1.5 rounded-xl bg-[#FFF0F1] hover:bg-[#FFD9DC] dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-[#FFD9DC] dark:border-rose-400/30 text-[11px] font-extrabold text-[#B93440] dark:text-rose-200 inline-flex items-center gap-1"
+                      title="Gỡ file Audio khỏi bài học này"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Gỡ khỏi bài này
+                    </button>
+                  )
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Inline Move / Detach Session Panel (zero viewport clipping on Mobile & Desktop!) */}
+      {showReassignPanel && hasSessionTransfer && (
+        <div
+          data-audio-reassign-panel="true"
+          className="mt-3 pt-3 border-t border-[#E8B4BA]/70 dark:border-white/15 rounded-xl bg-white/90 dark:bg-slate-900/90 px-3 py-2.5 text-slate-900 dark:text-slate-100 space-y-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="text-xs font-extrabold text-slate-900 dark:text-white flex items-center gap-1.5">
+              <ArrowRightLeft className="w-3.5 h-3.5 text-rose-600 dark:text-rose-300 shrink-0" />
+              <span>Chuyển nhanh file nghe sang buổi khác (không cần tải lại)</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowReassignPanel(false)}
+              aria-label="Đóng bảng chuyển buổi"
+              className="p-1 rounded-lg hover:bg-slate-200/70 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {tracks.length > 1 && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="font-bold text-slate-600 dark:text-slate-300 mr-1">Áp dụng cho:</span>
+              <button
+                type="button"
+                onClick={() => setTransferScope('active')}
+                className={`px-2.5 py-1 rounded-lg font-bold border transition-colors ${
+                  transferScope === 'active'
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-white/10'
+                }`}
+              >
+                Chỉ file đang chọn ({formatTrackPillLabel(activeTrack?.fileName, activeTrackIdx)})
+              </button>
+              <button
+                type="button"
+                onClick={() => setTransferScope('all')}
+                className={`px-2.5 py-1 rounded-lg font-bold border transition-colors ${
+                  transferScope === 'all'
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-slate-900 dark:border-white'
+                    : 'bg-slate-100 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:border-white/10'
+                }`}
+              >
+                Tất cả {tracks.length} file của buổi này
+              </button>
+            </div>
+          )}
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            <select
+              data-audio-target-session="true"
+              value={targetSessionIdx}
+              onChange={(e) => setTargetSessionIdx(e.target.value)}
+              aria-label="Chọn buổi học đích"
+              className="flex-1 min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-300 dark:border-white/15 bg-white dark:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-rose-400/40"
+            >
+              {otherSessions.map((s) => (
+                <option key={s.sessionIndex} value={String(s.sessionIndex)}>
+                  {`Ngày ${s.sessionIndex}${s.isListening ? ' · 🎧' : ''} — ${s.unitTitle} (Tr. ${s.startPage}–${s.endPage})${s.audioCount > 0 ? ` [${s.audioCount} file]` : ''}`}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                data-audio-confirm-move="true"
+                disabled={movingAudio || !targetSessionIdx}
+                onClick={handleConfirmMoveAudio}
+                className="flex-1 sm:flex-initial min-h-[38px] px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+              >
+                {movingAudio ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <ArrowRightLeft className="w-3.5 h-3.5" />
+                )}
+                <span>Chuyển sang buổi này</span>
+              </button>
+              <button
+                type="button"
+                data-audio-confirm-detach="true"
+                disabled={movingAudio}
+                onClick={handleConfirmDetachAudio}
+                className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-rose-300/80 dark:border-rose-400/35 text-rose-700 dark:text-rose-200 text-xs font-extrabold inline-flex items-center justify-center gap-1 disabled:opacity-50 transition-colors"
+                title="Chỉ gỡ liên kết khỏi bài học này, giữ nguyên file gốc trong bộ nhớ máy"
+              >
+                <Unlink className="w-3.5 h-3.5" />
+                <span>Gỡ khỏi bài này</span>
+              </button>
             </div>
           </div>
         </div>

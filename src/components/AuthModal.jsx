@@ -113,9 +113,10 @@ export default function AuthModal({ isOpen, onClose, onAuthSuccess, onContinueGu
 
   return (
     <div
+      data-auth-modal="true"
       data-no-vocab-highlight="true"
       onClick={() => !isBusy && onClose?.()}
-      className="fixed inset-0 z-[80] bg-[#5C4033]/40 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-[10010] bg-[#5C4033]/40 backdrop-blur-sm flex items-center justify-center p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}

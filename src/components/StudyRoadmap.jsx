@@ -40,6 +40,7 @@ import {
 import {
   loadWorkspaceSession,
   saveWorkspaceSession,
+  clearExerciseDraft,
 } from '../utils/sessionDraftStore';
 import MavisMascot from './MavisMascot';
 import InteractiveExercise from './InteractiveExercise';
@@ -61,6 +62,7 @@ import {
   deleteRoadmapFromDB,
   saveRoadmapDayExerciseToDB,
   getRoadmapDayExerciseFromDB,
+  deleteRoadmapDayExerciseFromDB,
   saveAudioFileToDB,
   saveAudioFilesBatchToDB,
   deleteAudioFileFromDB,
@@ -79,6 +81,8 @@ import {
   ACCEPTED_AUDIO_EXTENSIONS,
   isSupportedAudioFile,
   parseAudioLink,
+  isListeningLessonTitle,
+  compareNaturalNames,
 } from '../utils/audioHelper';
 import {
   getRoadmapSchedules,
@@ -88,6 +92,7 @@ import {
 import {
   analyzeBookUnitsWithAI,
   parseDocumentToWorksheet,
+  buildSequentialCoverageSegments,
 } from '../services/geminiService';
 import {
   WEEKDAYS,
@@ -95,6 +100,7 @@ import {
   formatDateVi,
   getFullWeekdayLabel,
   generateStudyDates,
+  suggestRecommendedTotalDays,
   distributeUnitsAcrossDates,
   shiftUncompletedSessionsByOneSlot,
   rescheduleSessionsFromStartDate,
@@ -150,7 +156,10 @@ function ensureValidRoadmapSchedule(rawRecord) {
         matched_audio_files: Array.isArray(s.matched_audio_files)
           ? s.matched_audio_files.map((f) => String(f || '').trim()).filter(Boolean)
           : [],
+        lessonType: String(s.lessonType || s.lesson_type || '').trim().toLowerCase(),
         audioAttachment: s.audioAttachment || null,
+        audioCleared: Boolean(s.audioCleared),
+        manualAudioAssigned: Boolean(s.manualAudioAssigned),
       };
     });
   } else {
@@ -200,22 +209,33 @@ function ensureValidRoadmapSchedule(rawRecord) {
  * 3. Empty array on a Reading/Writing day in a folder-uploaded book -> returns null so Audio Player stays hidden!
  */
 function resolveSessionAudioAttachment(roadmap, session) {
+  if (!session) return null;
+
   if (
-    session?.audioAttachment &&
+    session.audioAttachment &&
     session.audioAttachment.sourceType !== 'gdrive' &&
     session.audioAttachment.sourceType !== 'youtube'
   ) {
     return session.audioAttachment;
   }
 
-  const matchedNames = Array.isArray(session?.matched_audio_files)
+  // Respect explicit user detach so cleared audio never resurrects on reopen
+  if (session.audioCleared) {
+    return null;
+  }
+
+  const isEligibleListening =
+    Boolean(session.manualAudioAssigned) ||
+    isListeningLessonTitle(session.unitTitle, session.summary, session.lessonType);
+
+  const matchedNames = Array.isArray(session.matched_audio_files)
     ? session.matched_audio_files.filter(Boolean)
     : [];
   const library = Array.isArray(roadmap?.folderAudioLibrary)
     ? roadmap.folderAudioLibrary
     : [];
 
-  if (matchedNames.length > 0 && library.length > 0) {
+  if (matchedNames.length > 0 && library.length > 0 && isEligibleListening) {
     const byLower = new Map(
       library.map((entry) => [String(entry.fileName || '').trim().toLowerCase(), entry])
     );
@@ -247,6 +267,7 @@ function resolveSessionAudioAttachment(roadmap, session) {
     }
 
     if (tracks.length > 0) {
+      tracks.sort((a, b) => compareNaturalNames(a.fileName, b.fileName));
       return {
         kind: 'idb',
         sourceType: 'local',
@@ -258,13 +279,14 @@ function resolveSessionAudioAttachment(roadmap, session) {
     }
   }
 
-  // If this roadmap used folder audio auto-matching and this day has [] -> Reading/non-listening day (keep player hidden!)
+  // If this roadmap used folder audio auto-matching and this day has [] or is non-listening -> keep player hidden!
   if (library.length > 0) {
     return null;
   }
 
-  // Legacy single book-wide audio (local MP3 only)
+  // Legacy single book-wide audio: ONLY auto-attach to genuine Listening lessons (never Introduction/Overview/Reading/Writing!)
   if (
+    isEligibleListening &&
     roadmap?.defaultAudioAttachment &&
     roadmap.defaultAudioAttachment.sourceType !== 'gdrive' &&
     roadmap.defaultAudioAttachment.sourceType !== 'youtube'
@@ -273,6 +295,88 @@ function resolveSessionAudioAttachment(roadmap, session) {
   }
 
   return null;
+}
+
+function getTracksFromAttachment(attachment) {
+  if (!attachment || attachment.sourceType === 'gdrive' || attachment.sourceType === 'youtube') {
+    return [];
+  }
+  if (Array.isArray(attachment.tracks) && attachment.tracks.length > 0) {
+    return attachment.tracks;
+  }
+  return [attachment];
+}
+
+function buildAttachmentFromTracks(tracks) {
+  const deduped = [];
+  const seen = new Set();
+  for (const tr of tracks || []) {
+    if (!tr) continue;
+    const key = tr.audioId || tr.url || String(tr.fileName || '').toLowerCase();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(tr);
+  }
+  if (deduped.length === 0) return null;
+  deduped.sort((a, b) => compareNaturalNames(a.fileName, b.fileName));
+  if (deduped.length === 1) {
+    return {
+      ...deduped[0],
+      tracks: [deduped[0]],
+      updatedAt: Date.now(),
+    };
+  }
+  return {
+    kind: deduped[0].kind || 'idb',
+    sourceType: deduped[0].sourceType || 'local',
+    audioId: deduped[0].audioId,
+    url: deduped[0].url,
+    fileName: deduped[0].fileName,
+    fileSize: deduped[0].fileSize || 0,
+    tracks: deduped,
+    updatedAt: Date.now(),
+  };
+}
+
+function syncCachedDocAudio(roadmap, session, cachedDoc) {
+  if (!cachedDoc) return cachedDoc;
+  const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
+  const libraryIds = new Set((roadmap?.folderAudioLibrary || []).map((e) => e.audioId));
+  const defaultId = roadmap?.defaultAudioAttachment?.audioId || null;
+
+  if (session?.audioCleared) {
+    return cachedDoc.audioAttachment ? { ...cachedDoc, audioAttachment: null } : cachedDoc;
+  }
+  if (session?.manualAudioAssigned) {
+    return { ...cachedDoc, audioAttachment: effectiveAudio };
+  }
+  if (effectiveAudio) {
+    if (!cachedDoc.audioAttachment) {
+      return { ...cachedDoc, audioAttachment: effectiveAudio };
+    }
+    const cachedId = cachedDoc.audioAttachment?.audioId;
+    if (cachedId && (libraryIds.has(cachedId) || cachedId === defaultId)) {
+      return { ...cachedDoc, audioAttachment: effectiveAudio };
+    }
+    return cachedDoc;
+  }
+  // Effective audio is null (e.g. non-listening Introduction/Reading/Writing day):
+  // strip stale auto-matched folder/default/legacy audio from cached docs while keeping explicit manual per-day uploads!
+  const cachedId = cachedDoc.audioAttachment?.audioId;
+  const isListening = isListeningLessonTitle(
+    session?.unitTitle,
+    session?.summary,
+    session?.lessonType
+  );
+  if (
+    cachedId &&
+    (libraryIds.has(cachedId) ||
+      cachedId === defaultId ||
+      (!isListening && !session?.audioAttachment))
+  ) {
+    return { ...cachedDoc, audioAttachment: null };
+  }
+  return cachedDoc;
 }
 
 function getRoadmapStats(roadmap) {
@@ -425,6 +529,7 @@ export default function StudyRoadmap({
   const [activeSessionContext, setActiveSessionContext] = useState(null);
   const [loadingSessionIndex, setLoadingSessionIndex] = useState(null);
   const [loadingSessionMessage, setLoadingSessionMessage] = useState('');
+  const [isRegeneratingDay, setIsRegeneratingDay] = useState(false);
 
   // Per-day audio attachment inline drawer state
   const [audioEditorSessionIdx, setAudioEditorSessionIdx] = useState(null);
@@ -514,11 +619,7 @@ export default function StudyRoadmap({
         }
 
         if (!cancelled && cachedDoc) {
-          const effectiveAudio = resolveSessionAudioAttachment(targetRoadmap, targetSession);
-          const syncedDoc =
-            effectiveAudio && !cachedDoc.audioAttachment
-              ? { ...cachedDoc, audioAttachment: effectiveAudio }
-              : cachedDoc;
+          const syncedDoc = syncCachedDocAudio(targetRoadmap, targetSession, cachedDoc);
           setViewingTimelineId(targetRoadmap.id);
           setActiveSessionContext({
             roadmapId: targetRoadmap.id,
@@ -603,14 +704,10 @@ export default function StudyRoadmap({
                 );
               }
               if (cachedDoc) {
-                const effectiveAudio = resolveSessionAudioAttachment(targetRoadmap, targetSession);
                 setActiveSessionContext({
                   roadmapId: targetRoadmap.id,
                   sessionIndex: targetSession.sessionIndex,
-                  documentRecord:
-                    effectiveAudio && !cachedDoc.audioAttachment
-                      ? { ...cachedDoc, audioAttachment: effectiveAudio }
-                      : cachedDoc,
+                  documentRecord: syncCachedDocAudio(targetRoadmap, targetSession, cachedDoc),
                 });
               }
             } catch {
@@ -884,8 +981,11 @@ export default function StudyRoadmap({
         setBookTitle(inferred);
       }
 
+      const recommendedDays = suggestRecommendedTotalDays(info.numPages, studyWeekdays, 2);
+      setTotalDays(recommendedDays);
+
       onNotify?.(
-        `Đã đọc sách "${file.name}" (${info.numPages} trang · ${formatFileSize(file.size)})!`,
+        `Đã đọc sách "${file.name}" (${info.numPages} trang · ${formatFileSize(file.size)}) — gợi ý ${recommendedDays} ngày (~1–2 trang/buổi)!`,
         'success'
       );
     } catch (err) {
@@ -1073,7 +1173,11 @@ export default function StudyRoadmap({
         );
       }
 
-      const sessions = distributeUnitsAcrossDates(aiUnits, studyDates, effectiveTotalPages);
+      const audioFileNames = folderAudioFiles.map((a) => a.fileName);
+      const sessions = distributeUnitsAcrossDates(aiUnits, studyDates, effectiveTotalPages, {
+        audioFileNames,
+        maxPagesPerUnit: 2,
+      });
       const matchedListeningDays = sessions.filter(
         (s) => Array.isArray(s.matched_audio_files) && s.matched_audio_files.length > 0
       ).length;
@@ -1088,6 +1192,8 @@ export default function StudyRoadmap({
         isTrialSample: trialSampleMode,
         effectivePages: effectiveTotalPages,
         folderAudioCount: folderAudioFiles.length,
+        audioFileNames,
+        rawAiUnits: aiUnits,
         matchedListeningDays,
         sessions,
       });
@@ -1637,12 +1743,19 @@ export default function StudyRoadmap({
           `Trợ lý Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
         );
       }
+      const coverageSegments = buildSequentialCoverageSegments(safeDayText, {
+        maxParts: 4,
+        maxTotalChars: 24000,
+      });
+
       const worksheet = await parseDocumentToWorksheet({
         apiKey,
         model,
         images: extracted.images,
         textContent: `Đơn vị bài học: "${session.unitTitle}" thuộc sách "${roadmap.title}" (Trang ${extracted.startPage}–${extracted.endPage}).\n\n${safeDayText}`,
         ragContext,
+        coverageMode: true,
+        coverageSegments,
       });
 
       onAiUsageConsumed?.();
@@ -1734,13 +1847,9 @@ export default function StudyRoadmap({
         }
       }
 
-      const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
       // CACHE HIT: Always opens instantly with 0 AI tokens & 0 quota deducted (even when Trial Soft-Locked!)
       if (cachedDoc) {
-        const syncedDoc =
-          effectiveAudio && !cachedDoc.audioAttachment
-            ? { ...cachedDoc, audioAttachment: effectiveAudio }
-            : cachedDoc;
+        const syncedDoc = syncCachedDocAudio(roadmap, session, cachedDoc);
         setActiveSessionContext({
           roadmapId: roadmap.id,
           sessionIndex: session.sessionIndex,
@@ -1806,18 +1915,29 @@ export default function StudyRoadmap({
       prev ? { ...prev, documentRecord: updatedDoc } : prev
     );
     if ('audioAttachment' in patch) {
+      const nextAttachment = patch.audioAttachment || null;
       setRoadmaps((prev) =>
         prev.map((r) => {
           if (r.id !== activeSessionContext.roadmapId) return r;
           const nextSessions = (r.sessions || []).map((s) =>
             s.sessionIndex === activeSessionContext.sessionIndex
-              ? { ...s, audioAttachment: patch.audioAttachment }
+              ? {
+                  ...s,
+                  audioAttachment: nextAttachment,
+                  ...(nextAttachment === null
+                    ? { matched_audio_files: [], audioCleared: true, manualAudioAssigned: false }
+                    : { audioCleared: false, manualAudioAssigned: true }),
+                }
               : s
           );
+          const updatedRm = { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
           updateRoadmapInDB(activeSessionContext.roadmapId, { sessions: nextSessions }).catch(
             () => {}
           );
-          return { ...r, sessions: nextSessions, updatedAt: new Date().toISOString() };
+          if (authUserId) {
+            saveUserRoadmapToCloud(authUserId, updatedRm).catch(() => {});
+          }
+          return updatedRm;
         })
       );
     }
@@ -1837,6 +1957,344 @@ export default function StudyRoadmap({
       }
     } catch {
       // ignore
+    }
+  };
+
+  // Move audio track(s) from the active roadmap lesson straight to another session (NO re-upload / NO IndexedDB deletion!)
+  const handleMoveActiveDayAudio = async (targetSessionIndex, { scope = 'all', track = null } = {}) => {
+    if (!activeSessionContext) return;
+    const { roadmapId, sessionIndex: sourceIdx, documentRecord } = activeSessionContext;
+    const roadmap = roadmaps.find((r) => r.id === roadmapId);
+    if (!roadmap) return;
+
+    const sourceSession = (roadmap.sessions || []).find((s) => s.sessionIndex === sourceIdx);
+    const targetSession = (roadmap.sessions || []).find(
+      (s) => s.sessionIndex === Number(targetSessionIndex)
+    );
+    if (!sourceSession || !targetSession || sourceSession.sessionIndex === targetSession.sessionIndex) {
+      return;
+    }
+
+    const currentTracks = getTracksFromAttachment(
+      documentRecord?.audioAttachment || resolveSessionAudioAttachment(roadmap, sourceSession)
+    );
+    if (currentTracks.length === 0) return;
+
+    const isSameTrack = (a, b) =>
+      (a?.audioId && b?.audioId && a.audioId === b.audioId) ||
+      (a?.url && b?.url && a.url === b.url) ||
+      (a?.fileName && b?.fileName && a.fileName.toLowerCase() === b.fileName.toLowerCase());
+
+    const movingTracks =
+      scope === 'active' && track
+        ? currentTracks.filter((tr) => isSameTrack(tr, track))
+        : currentTracks;
+    if (movingTracks.length === 0) return;
+
+    const remainingSourceTracks = currentTracks.filter(
+      (tr) => !movingTracks.some((m) => isSameTrack(tr, m))
+    );
+    const existingTargetTracks = getTracksFromAttachment(
+      resolveSessionAudioAttachment(roadmap, targetSession)
+    );
+    const nextTargetTracks = [...existingTargetTracks, ...movingTracks];
+
+    const nextSourceAttachment = buildAttachmentFromTracks(remainingSourceTracks);
+    const nextTargetAttachment = buildAttachmentFromTracks(nextTargetTracks);
+
+    const libraryByName = new Set(
+      (roadmap.folderAudioLibrary || []).map((e) => String(e.fileName || '').trim().toLowerCase())
+    );
+    const filterLibraryNames = (list) =>
+      Array.from(
+        new Set(
+          list
+            .map((t) => String(t.fileName || '').trim())
+            .filter((name) => name && libraryByName.has(name.toLowerCase()))
+        )
+      ).sort(compareNaturalNames);
+
+    const nowIso = new Date().toISOString();
+    const nextSessions = (roadmap.sessions || []).map((s) => {
+      if (s.sessionIndex === sourceIdx) {
+        return {
+          ...s,
+          audioAttachment: nextSourceAttachment,
+          matched_audio_files: filterLibraryNames(remainingSourceTracks),
+          audioCleared: remainingSourceTracks.length === 0,
+          manualAudioAssigned: remainingSourceTracks.length > 0,
+        };
+      }
+      if (s.sessionIndex === targetSession.sessionIndex) {
+        return {
+          ...s,
+          audioAttachment: nextTargetAttachment,
+          matched_audio_files: filterLibraryNames(nextTargetTracks),
+          audioCleared: false,
+          manualAudioAssigned: true,
+        };
+      }
+      return s;
+    });
+
+    const updatedRoadmap = { ...roadmap, sessions: nextSessions, updatedAt: nowIso };
+    setRoadmaps((prev) => prev.map((r) => (r.id === roadmapId ? updatedRoadmap : r)));
+    updateRoadmapInDB(roadmapId, { sessions: nextSessions }).catch(() => {});
+    if (authUserId) {
+      saveUserRoadmapToCloud(authUserId, updatedRoadmap).catch(() => {});
+    }
+
+    // Update active (source) day document right away
+    const updatedSourceDoc = {
+      ...documentRecord,
+      audioAttachment: nextSourceAttachment,
+      updatedAt: nowIso,
+    };
+    setActiveSessionContext((prev) =>
+      prev ? { ...prev, documentRecord: updatedSourceDoc } : prev
+    );
+    saveRoadmapDayExerciseToDB(roadmapId, sourceIdx, updatedSourceDoc).catch(() => {});
+    if (authUserId) {
+      saveRoadmapDayExerciseToCloud(authUserId, roadmapId, sourceIdx, updatedSourceDoc).catch(
+        () => {}
+      );
+    }
+
+    // Also sync target session's cached day document if it was already generated
+    try {
+      const targetCached = await getRoadmapDayExerciseFromDB(roadmapId, targetSession.sessionIndex);
+      if (targetCached) {
+        const updatedTargetDoc = {
+          ...targetCached,
+          audioAttachment: nextTargetAttachment,
+          updatedAt: nowIso,
+        };
+        await saveRoadmapDayExerciseToDB(roadmapId, targetSession.sessionIndex, updatedTargetDoc);
+        if (authUserId) {
+          saveRoadmapDayExerciseToCloud(
+            authUserId,
+            roadmapId,
+            targetSession.sessionIndex,
+            updatedTargetDoc
+          ).catch(() => {});
+        }
+      }
+    } catch {
+      // ignore cache sync errors
+    }
+
+    const label =
+      movingTracks.length === 1
+        ? `"${movingTracks[0].fileName}"`
+        : `${movingTracks.length} file nghe`;
+    onNotify?.(
+      `🎧 Đã chuyển ${label} sang Ngày ${targetSession.sessionIndex} (${targetSession.unitTitle})!`,
+      'success'
+    );
+  };
+
+  // Detach audio track(s) from the active lesson WITHOUT deleting the underlying IndexedDB blob
+  const handleDetachActiveDayAudio = async ({ scope = 'all', track = null } = {}) => {
+    if (!activeSessionContext) return;
+    const { roadmapId, sessionIndex: sourceIdx, documentRecord } = activeSessionContext;
+    const roadmap = roadmaps.find((r) => r.id === roadmapId);
+    if (!roadmap) return;
+
+    const sourceSession = (roadmap.sessions || []).find((s) => s.sessionIndex === sourceIdx);
+    const currentTracks = getTracksFromAttachment(
+      documentRecord?.audioAttachment || resolveSessionAudioAttachment(roadmap, sourceSession)
+    );
+    const isSameTrack = (a, b) =>
+      (a?.audioId && b?.audioId && a.audioId === b.audioId) ||
+      (a?.url && b?.url && a.url === b.url) ||
+      (a?.fileName && b?.fileName && a.fileName.toLowerCase() === b.fileName.toLowerCase());
+
+    const remaining =
+      scope === 'active' && track
+        ? currentTracks.filter((tr) => !isSameTrack(tr, track))
+        : [];
+    const nextAttachment = buildAttachmentFromTracks(remaining);
+
+    const libraryByName = new Set(
+      (roadmap.folderAudioLibrary || []).map((e) => String(e.fileName || '').trim().toLowerCase())
+    );
+    const remainingNames = Array.from(
+      new Set(
+        remaining
+          .map((t) => String(t.fileName || '').trim())
+          .filter((name) => name && libraryByName.has(name.toLowerCase()))
+      )
+    ).sort(compareNaturalNames);
+
+    const nowIso = new Date().toISOString();
+    const nextSessions = (roadmap.sessions || []).map((s) =>
+      s.sessionIndex === sourceIdx
+        ? {
+            ...s,
+            audioAttachment: nextAttachment,
+            matched_audio_files: remainingNames,
+            audioCleared: remaining.length === 0,
+            manualAudioAssigned: remaining.length > 0,
+          }
+        : s
+    );
+
+    const updatedRoadmap = { ...roadmap, sessions: nextSessions, updatedAt: nowIso };
+    setRoadmaps((prev) => prev.map((r) => (r.id === roadmapId ? updatedRoadmap : r)));
+    updateRoadmapInDB(roadmapId, { sessions: nextSessions }).catch(() => {});
+    if (authUserId) {
+      saveUserRoadmapToCloud(authUserId, updatedRoadmap).catch(() => {});
+    }
+
+    const updatedDoc = {
+      ...documentRecord,
+      audioAttachment: nextAttachment,
+      updatedAt: nowIso,
+    };
+    setActiveSessionContext((prev) =>
+      prev ? { ...prev, documentRecord: updatedDoc } : prev
+    );
+    saveRoadmapDayExerciseToDB(roadmapId, sourceIdx, updatedDoc).catch(() => {});
+    if (authUserId) {
+      saveRoadmapDayExerciseToCloud(authUserId, roadmapId, sourceIdx, updatedDoc).catch(() => {});
+    }
+
+    onNotify?.(
+      remaining.length === 0
+        ? `Đã gỡ file nghe khỏi Ngày ${sourceIdx} (file gốc vẫn được giữ an toàn trong lộ trình).`
+        : `Đã gỡ "${track?.fileName || '1 file nghe'}" khỏi Ngày ${sourceIdx}.`,
+      'info'
+    );
+  };
+
+  // Instant 0-token schedule expansion inside draftPreview so average <= 2 pages/session
+  const handleExpandDraftToBiteSized = () => {
+    if (!draftPreview || draftPreview.isTrialSample) return;
+    const totalPages = draftPreview.effectivePages || pdfMeta?.numPages || 1;
+    const recommendedDays = suggestRecommendedTotalDays(
+      totalPages,
+      draftPreview.studyWeekdays,
+      2
+    );
+    const expandedDates = generateStudyDates({
+      startDate: draftPreview.startDate,
+      totalDays: recommendedDays,
+      studyWeekdays: draftPreview.studyWeekdays,
+    });
+    if (expandedDates.length <= draftPreview.sessions.length) return;
+    const nextSessions = distributeUnitsAcrossDates(
+      draftPreview.rawAiUnits || [],
+      expandedDates,
+      totalPages,
+      {
+        audioFileNames: draftPreview.audioFileNames || [],
+        maxPagesPerUnit: 2,
+      }
+    );
+    const matchedListeningDays = nextSessions.filter(
+      (s) => Array.isArray(s.matched_audio_files) && s.matched_audio_files.length > 0
+    ).length;
+    setTotalDays(recommendedDays);
+    setDraftPreview((prev) =>
+      prev
+        ? {
+            ...prev,
+            totalDays: recommendedDays,
+            sessions: nextSessions,
+            matchedListeningDays,
+          }
+        : prev
+    );
+    onNotify?.(
+      `✨ Đã giãn lịch thành ${nextSessions.length} buổi (${recommendedDays} ngày, ~1–2 trang/buổi) & tự ghép lại audio chuẩn xác!`,
+      'success'
+    );
+  };
+
+  // "Tạo đề mới (Xóa cache bài này)" -> clears ONLY this day's cached JSON & calls Gemini for fresh 15–20 full-coverage questions
+  const handleRegenerateActiveDayExercise = async () => {
+    if (!activeSessionContext || isRegeneratingDay) return;
+    const { roadmapId, sessionIndex, documentRecord } = activeSessionContext;
+    const roadmap = roadmaps.find((r) => r.id === roadmapId);
+    const session = roadmap?.sessions?.find((s) => s.sessionIndex === sessionIndex);
+    if (!roadmap || !session) return;
+
+    if (!isAiReady) {
+      onNotify?.('Vui lòng kết nối hoặc nhập Gemini API Key để tạo lại đề mới nhé!', 'info');
+      onOpenApiKeyModal?.();
+      return;
+    }
+    if (isSoftLocked) {
+      const msg =
+        'Gói Dùng thử 24h đã hết hạn. Nâng cấp Pro hoặc Premium để tạo lại đề mới bằng Mavis AI nhé!';
+      onNotify?.(msg, 'info');
+      onOpenPricing?.('pro', msg);
+      return;
+    }
+    const aiQuota = checkAiQuota(userAccess);
+    if (!aiQuota.allowed) {
+      const msg = `Bạn đã dùng hết ${aiQuota.limit} lượt AI hôm nay. Nâng cấp gói cao hơn để tạo đề mới nhé!`;
+      onNotify?.(msg, 'info');
+      onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro', msg);
+      return;
+    }
+
+    setIsRegeneratingDay(true);
+    try {
+      // 1. Delete cached day exercise in IndexedDB & clear local draft answers for ONLY this session
+      await deleteRoadmapDayExerciseFromDB(roadmapId, sessionIndex).catch(() => {});
+      if (documentRecord?.id) {
+        clearExerciseDraft(documentRecord.id);
+      }
+
+      // 2. Regenerate full-coverage 15–20 questions from the original PDF pages
+      const { docRecord, extracted } = await generateAndCacheRoadmapDay(roadmap, session, {
+        silent: true,
+      });
+
+      const preservedAudio =
+        docRecord.audioAttachment ??
+        (isListeningLessonTitle(session.unitTitle, session.summary, session.lessonType) ||
+        session.manualAudioAssigned ||
+        session.audioAttachment
+          ? documentRecord?.audioAttachment || null
+          : null);
+
+      const refreshedDoc = {
+        ...docRecord,
+        audioAttachment: preservedAudio,
+        regeneratedAt: Date.now(),
+      };
+
+      await saveRoadmapDayExerciseToDB(roadmapId, sessionIndex, refreshedDoc).catch(() => {});
+      if (authUserId) {
+        saveRoadmapDayExerciseToCloud(authUserId, roadmapId, sessionIndex, refreshedDoc).catch(
+          () => {}
+        );
+      }
+
+      setActiveSessionContext({
+        roadmapId,
+        sessionIndex,
+        documentRecord: refreshedDoc,
+      });
+
+      const totalQ = (refreshedDoc.worksheet?.sections || []).reduce(
+        (sum, sec) => sum + (Array.isArray(sec.items) ? sec.items.length : 0),
+        0
+      );
+      playSuccess();
+      onNotify?.(
+        `✨ Đã xóa cache cũ và tạo mới ${totalQ} câu hỏi phủ kín Trang ${extracted.startPage}–${extracted.endPage}!`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(
+        err?.message || 'Chưa thể tạo lại đề mới lúc này. Bạn kiểm tra file PDF gốc hoặc thử lại sau nhé!',
+        'error'
+      );
+    } finally {
+      setIsRegeneratingDay(false);
     }
   };
 
@@ -2043,33 +2501,43 @@ export default function StudyRoadmap({
       (s) => s.sessionIndex === activeSessionContext.sessionIndex
     );
 
+    const currentIsListening = Boolean(
+      parentSession &&
+        (isListeningLessonTitle(
+          parentSession.unitTitle,
+          parentSession.summary,
+          parentSession.lessonType
+        ) ||
+          parentSession.manualAudioAssigned ||
+          parentSession.audioAttachment)
+    );
+
     return (
       <div>
-        <div className="max-w-7xl mx-auto px-4 pt-3">
-          <div className="rounded-2xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#EEFAF5] border-2 border-[#EFE2D2] px-4 py-3 flex flex-wrap items-center justify-between gap-2 shadow-sm">
-            <div className="flex flex-wrap items-center gap-2.5 text-xs sm:text-sm font-extrabold text-[#5C4033]">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 pt-2">
+          <div className="rounded-xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#EEFAF5] border border-[#EFE2D2] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 shadow-sm">
+            <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold text-[#5C4033] min-w-0">
               <button
                 type="button"
                 onClick={() => setActiveSessionContext(null)}
-                className="btn-cream px-3 py-1.5 text-xs"
+                className="btn-cream px-2.5 py-1 text-[11px]"
               >
                 <ArrowLeft className="w-3.5 h-3.5" />
-                Quay lại Timeline
+                Timeline
               </button>
-              <span className="truncate max-w-[260px] sm:max-w-md">
+              <span className="truncate max-w-[190px] sm:max-w-sm">
                 📚 {parentRoadmap?.title}
               </span>
               {parentSession && (
-                <span className="px-2.5 py-1 rounded-full bg-[#FADADD] text-[#5C4033] text-xs font-extrabold">
-                  Ngày {parentSession.sessionIndex} - {parentSession.weekdayLabel},{' '}
-                  {formatDateVi(parentSession.date)}
+                <span className="px-2 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033] text-[11px] font-extrabold">
+                  Ngày {parentSession.sessionIndex} · {formatDateVi(parentSession.date)}
                 </span>
               )}
             </div>
 
             {parentSession && (
-              <span className="text-xs font-extrabold px-3 py-1 rounded-full bg-[#D4F5E6] text-[#265C46]">
-                📖 Trang {parentSession.startPage} – {parentSession.endPage}
+              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] shrink-0">
+                📖 Tr. {parentSession.startPage}–{parentSession.endPage}
               </span>
             )}
           </div>
@@ -2085,6 +2553,7 @@ export default function StudyRoadmap({
           flashcards={flashcards}
           flashcardDecks={flashcardDecks}
           isStudentMode={false}
+          isListeningLesson={currentIsListening}
           onUpdateDocument={handleUpdateActiveDayDoc}
           onExerciseGraded={handleDayExerciseGraded}
           onSaveFlashcard={onSaveFlashcard}
@@ -2092,6 +2561,21 @@ export default function StudyRoadmap({
           onBackToUpload={() => setActiveSessionContext(null)}
           onOpenApiKeyModal={onOpenApiKeyModal}
           onOpenPricing={onOpenPricing}
+          onAiUsageConsumed={onAiUsageConsumed}
+          onRegenerateExercise={handleRegenerateActiveDayExercise}
+          isRegeneratingExercise={isRegeneratingDay}
+          roadmapSessions={(parentRoadmap?.sessions || []).map((s) => ({
+            sessionIndex: s.sessionIndex,
+            unitTitle: s.unitTitle,
+            date: s.date,
+            startPage: s.startPage,
+            endPage: s.endPage,
+            isListening: isListeningLessonTitle(s.unitTitle, s.summary, s.lessonType),
+            audioCount: getTracksFromAttachment(resolveSessionAudioAttachment(parentRoadmap, s)).length,
+          }))}
+          currentSessionIndex={activeSessionContext.sessionIndex}
+          onMoveAudioToSession={handleMoveActiveDayAudio}
+          onDetachAudio={handleDetachActiveDayAudio}
           onNotify={onNotify}
         />
       </div>
@@ -3329,6 +3813,23 @@ export default function StudyRoadmap({
                         {preset} ngày
                       </button>
                     ))}
+                    {pdfMeta?.numPages > 0 && (() => {
+                      const rec = suggestRecommendedTotalDays(pdfMeta.numPages, studyWeekdays, 2);
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => setTotalDays(rec)}
+                          className={`px-2.5 py-1 rounded-xl text-xs font-extrabold border transition-all ${
+                            Number(totalDays) === rec
+                              ? 'bg-emerald-700 text-white border-emerald-700'
+                              : 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
+                          }`}
+                          title="Tự tính số ngày để trung bình mỗi buổi chỉ học 1–2 trang PDF"
+                        >
+                          ✨ Gợi ý: {rec} ngày (1–2 tr/buổi)
+                        </button>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -3508,15 +4009,33 @@ export default function StudyRoadmap({
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => setDraftPreview(null)}
-                  disabled={confirmingRoadmap}
-                  className="btn-cream px-4 py-2 text-xs shrink-0"
-                >
-                  <ArrowLeft className="w-3.5 h-3.5" />
-                  Chỉnh sửa thông số
-                </button>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {!draftPreview.isTrialSample &&
+                    draftPreview.sessions.length > 0 &&
+                    (draftPreview.effectivePages || pdfMeta?.numPages || 0) /
+                      draftPreview.sessions.length >
+                      2.5 && (
+                      <button
+                        type="button"
+                        onClick={handleExpandDraftToBiteSized}
+                        disabled={confirmingRoadmap}
+                        className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition-colors"
+                        title="Tự động giãn số buổi để tránh dồn 5–6 trang vào một ngày học"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Giãn lịch (≤ 2 trang/buổi)
+                      </button>
+                    )}
+                  <button
+                    type="button"
+                    onClick={() => setDraftPreview(null)}
+                    disabled={confirmingRoadmap}
+                    className="btn-cream px-4 py-2 text-xs shrink-0"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Chỉnh sửa thông số
+                  </button>
+                </div>
               </div>
 
               {/* Scrollable Preview Table */}

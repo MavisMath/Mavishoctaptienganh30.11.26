@@ -138,20 +138,24 @@ function SavedWordPopover({
     };
   }, [activePane, term]);
 
-  // Smart viewport collision positioning (never overflows top/bottom/left/right on Desktop, Tablet or Mobile 375px)
+  // Smart viewport collision positioning — strictly clamps left >= 16px & right <= vw - 16px
   const reposition = useCallback(() => {
     if (!anchorRect || !popoverRef.current) return;
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const margin = 10;
+    const vw = window.visualViewport?.width || window.innerWidth;
+    const vh = window.visualViewport?.height || window.innerHeight;
+    const margin = 16;
     const gap = 10;
     const popRect = popoverRef.current.getBoundingClientRect();
-    const popW = popRect.width || Math.min(380, vw - margin * 2);
+    const maxAllowedWidth = Math.max(220, vw - margin * 2);
+    const popoverWidth = Math.min(
+      popRect.width > 40 ? popRect.width : Math.min(388, maxAllowedWidth),
+      maxAllowedWidth
+    );
     const popH = popRect.height || 340;
 
-    // Center horizontally on anchor word, then clamp strictly inside viewport
-    let left = anchorRect.left + anchorRect.width / 2 - popW / 2;
-    left = Math.max(margin, Math.min(left, vw - popW - margin));
+    // Center horizontally on anchor word, then clamp strictly inside [16, vw - popoverWidth - 16]
+    const calculatedLeft = anchorRect.left + anchorRect.width / 2 - popoverWidth / 2;
+    const left = Math.max(margin, Math.min(calculatedLeft, vw - popoverWidth - margin));
 
     // Prefer opening below anchor; flip above if insufficient room below
     let top = anchorRect.bottom + gap;
@@ -169,7 +173,23 @@ function SavedWordPopover({
 
   useLayoutEffect(() => {
     reposition();
+    const rafId = window.requestAnimationFrame(reposition);
+    return () => window.cancelAnimationFrame(rafId);
   }, [reposition, activePane, onlineData, onlineLoading, aiData, aiLoading, srsFeedback]);
+
+  // Re-clamp immediately if popover dimensions change (fonts / async lookup / viewport zoom)
+  useEffect(() => {
+    const node = popoverRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => reposition());
+    ro.observe(node);
+    const vv = window.visualViewport;
+    vv?.addEventListener?.('resize', reposition);
+    return () => {
+      ro.disconnect();
+      vv?.removeEventListener?.('resize', reposition);
+    };
+  }, [reposition]);
 
   // Close on outside click, Escape key, or viewport resize
   useEffect(() => {
@@ -287,11 +307,12 @@ function SavedWordPopover({
         position: 'fixed',
         left: `${coords.left}px`,
         top: `${coords.top}px`,
-        width: 'min(388px, calc(100vw - 20px))',
-        maxHeight: 'min(520px, calc(100dvh - 24px))',
+        width: 'min(388px, calc(100vw - 32px))',
+        maxWidth: 'calc(100vw - 32px)',
+        maxHeight: 'min(520px, calc(100dvh - 32px))',
         opacity: coords.ready ? 1 : 0,
       }}
-      className="z-[110] backdrop-blur-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/90 dark:border-white/15 rounded-2xl shadow-2xl text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden transition-opacity duration-150"
+      className="z-[9992] backdrop-blur-xl bg-white/95 dark:bg-slate-900/95 border border-slate-200/90 dark:border-white/15 rounded-2xl shadow-2xl text-slate-800 dark:text-slate-100 flex flex-col overflow-hidden transition-opacity duration-150"
     >
       {/* Header: Term + IPA + Pronunciation + SRS Tier + Close */}
       <div className="px-4 pt-3.5 pb-3 border-b border-slate-200/80 dark:border-white/10 bg-slate-50/90 dark:bg-white/[0.03] shrink-0">

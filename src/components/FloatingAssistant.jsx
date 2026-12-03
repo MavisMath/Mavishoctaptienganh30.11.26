@@ -1,8 +1,70 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Send, X, Sparkles, KeyRound, Loader2, Trash2, GripHorizontal } from 'lucide-react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Send,
+  X,
+  Sparkles,
+  KeyRound,
+  Loader2,
+  Trash2,
+  GripHorizontal,
+  EyeOff,
+} from 'lucide-react';
 import PinkButterflyIcon from './PinkButterflyIcon';
 import { useLanguage } from '../context/LanguageContext';
 import { askMavisAssistant } from '../services/geminiService';
+
+const DRAG_THRESHOLD_PX = 6;
+const POSITION_STORAGE_KEY = 'thamie_assistant_pos_v1';
+const SAFE_EDGE_X = 8;
+const SAFE_TOP_NAV = 64;
+const SAFE_BOTTOM_MOBILE = 88;
+const SAFE_BOTTOM_DESKTOP = 12;
+
+function readSavedPos() {
+  try {
+    const raw = window.localStorage.getItem(POSITION_STORAGE_KEY);
+    if (!raw) return { x: 0, y: 0 };
+    const parsed = JSON.parse(raw);
+    if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number' && Number.isFinite(parsed.x) && Number.isFinite(parsed.y)) {
+      return { x: parsed.x, y: parsed.y };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { x: 0, y: 0 };
+}
+
+function savePos(pos) {
+  try {
+    window.localStorage.setItem(
+      POSITION_STORAGE_KEY,
+      JSON.stringify({ x: Math.round(pos.x), y: Math.round(pos.y) })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clampOffsetToViewport(candidateX, candidateY, baseLeft, baseTop, width, height) {
+  const vw = window.innerWidth || 390;
+  const vh = window.innerHeight || 844;
+  const isMobile = vw < 768;
+
+  const minLeft = SAFE_EDGE_X;
+  const maxLeft = Math.max(minLeft, vw - width - SAFE_EDGE_X);
+  const minTop = SAFE_TOP_NAV;
+  const bottomClearance = isMobile ? SAFE_BOTTOM_MOBILE : SAFE_BOTTOM_DESKTOP;
+  const maxTop = Math.max(minTop, vh - height - bottomClearance);
+
+  const clampedLeft = Math.min(maxLeft, Math.max(minLeft, baseLeft + candidateX));
+  const clampedTop = Math.min(maxTop, Math.max(minTop, baseTop + candidateY));
+
+  return {
+    x: Math.round(clampedLeft - baseLeft),
+    y: Math.round(clampedTop - baseTop),
+  };
+}
 
 export default function FloatingAssistant({
   apiKey,
@@ -33,28 +95,68 @@ export default function FloatingAssistant({
     },
   ]);
 
-  // Draggable position (bottom-right offset) — reliable tap on Mobile (tolerates natural thumb wobble up to 16px)
-  const [pos, setPos] = useState({ x: 0, y: 0 });
+  // Draggable offset relative to CSS bottom-right anchor, clamped to safe viewport bounds
+  const [pos, setPos] = useState(() => (typeof window !== 'undefined' ? readSavedPos() : { x: 0, y: 0 }));
+  const [isDragging, setIsDragging] = useState(false);
+  const posRef = useRef(pos);
+  posRef.current = pos;
+
+  const wrapperRef = useRef(null);
   const dragRef = useRef({
-    dragging: false,
+    active: false,
     moved: false,
     pointerId: null,
-    pointerType: 'mouse',
     startX: 0,
     startY: 0,
     origX: 0,
     origY: 0,
-    lastDragEndMs: 0,
+    baseLeft: 0,
+    baseTop: 0,
+    width: 40,
+    height: 40,
+    latestPos: { x: 0, y: 0 },
+    lastPointerUpMs: 0,
   });
 
   const messagesEndRef = useRef(null);
   const activeWorksheet = activeDocument?.worksheet || null;
   const gradedResult = activeDocument?.gradedResult || null;
 
-  useEffect(() => {
-    if (isOpen) {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const reclampCurrentPosition = useCallback(() => {
+    const el = wrapperRef.current;
+    if (!el || typeof window === 'undefined') return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const cur = posRef.current;
+    const baseLeft = rect.left - cur.x;
+    const baseTop = rect.top - cur.y;
+    const clamped = clampOffsetToViewport(cur.x, cur.y, baseLeft, baseTop, rect.width, rect.height);
+    if (clamped.x !== cur.x || clamped.y !== cur.y) {
+      setPos(clamped);
+      savePos(clamped);
     }
+  }, []);
+
+  useEffect(() => {
+    if (isHidden) return undefined;
+    const rafId = window.requestAnimationFrame(reclampCurrentPosition);
+    window.addEventListener('resize', reclampCurrentPosition);
+    window.addEventListener('orientationchange', reclampCurrentPosition);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', reclampCurrentPosition);
+      window.removeEventListener('orientationchange', reclampCurrentPosition);
+    };
+  }, [isHidden, avoidMiniPlayer, reclampCurrentPosition]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') setIsOpen(false);
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
   }, [messages, isOpen]);
 
   const quickPrompts = activeWorksheet
@@ -76,85 +178,136 @@ export default function FloatingAssistant({
       ];
 
   const handlePointerDown = (e) => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    // Ignore taps targeting the corner ✕ hide button
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Ignore taps targeting the desktop corner ✕ hide button
     if (e.target?.closest?.('[data-assistant-hide="true"]')) return;
+
+    const el = wrapperRef.current || e.currentTarget;
+    const rect = el.getBoundingClientRect();
+    const cur = posRef.current;
+
     dragRef.current = {
-      dragging: true,
+      active: true,
       moved: false,
       pointerId: e.pointerId,
-      pointerType: e.pointerType || 'mouse',
       startX: e.clientX,
       startY: e.clientY,
-      origX: pos.x,
-      origY: pos.y,
-      lastDragEndMs: dragRef.current.lastDragEndMs,
+      origX: cur.x,
+      origY: cur.y,
+      baseLeft: rect.left - cur.x,
+      baseTop: rect.top - cur.y,
+      width: rect.width || 40,
+      height: rect.height || 40,
+      latestPos: { x: cur.x, y: cur.y },
+      lastPointerUpMs: dragRef.current.lastPointerUpMs,
     };
-    // Only capture pointer on mouse/pen; on touch let browser fire reliable native click unless user intentionally drags > 16px!
-    if (e.pointerType !== 'touch') {
-      try {
-        e.currentTarget.setPointerCapture?.(e.pointerId);
-      } catch {
-        // ignore capture error
-      }
+
+    // Unified Pointer Capture for mouse, touch & pen so dragging tracks smoothly without losing pointer
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if browser disallows capture for synthetic events
     }
   };
 
   const handlePointerMove = (e) => {
-    if (!dragRef.current.dragging) return;
-    if (dragRef.current.pointerId !== null && e.pointerId !== dragRef.current.pointerId) return;
+    const d = dragRef.current;
+    if (!d.active) return;
+    if (d.pointerId !== null && e.pointerId !== d.pointerId) return;
 
-    const dx = e.clientX - dragRef.current.startX;
-    const dy = e.clientY - dragRef.current.startY;
-    // Touch fingers naturally wobble 6-14px on tap; require intentional drag (> 16px touch, > 7px mouse) before moving!
-    const dragThreshold = dragRef.current.pointerType === 'touch' ? 16 : 7;
-    if (!dragRef.current.moved) {
-      if (Math.hypot(dx, dy) <= dragThreshold) return;
-      dragRef.current.moved = true;
-      try {
-        e.currentTarget.setPointerCapture?.(e.pointerId);
-      } catch {
-        // ignore
-      }
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    const dist = Math.hypot(dx, dy);
+
+    if (!d.moved) {
+      if (dist < DRAG_THRESHOLD_PX) return;
+      d.moved = true;
+      setIsDragging(true);
     }
 
-    const minX = -(window.innerWidth - 76);
-    const maxX = 8;
-    const minY = -(window.innerHeight - 170);
-    const maxY = 8;
-
-    const nextX = Math.min(maxX, Math.max(minX, dragRef.current.origX + dx));
-    const nextY = Math.min(maxY, Math.max(minY, dragRef.current.origY + dy));
-    setPos({ x: nextX, y: nextY });
+    const nextPos = clampOffsetToViewport(
+      d.origX + dx,
+      d.origY + dy,
+      d.baseLeft,
+      d.baseTop,
+      d.width,
+      d.height
+    );
+    d.latestPos = nextPos;
+    setPos(nextPos);
   };
 
   const handlePointerUp = (e) => {
-    if (!dragRef.current.dragging) return;
-    const wasMoved = dragRef.current.moved;
-    dragRef.current.dragging = false;
-    dragRef.current.pointerId = null;
+    const d = dragRef.current;
+    if (!d.active) return;
+    if (d.pointerId !== null && e.pointerId !== d.pointerId) return;
+
+    const dx = e.clientX - d.startX;
+    const dy = e.clientY - d.startY;
+    const dist = Math.hypot(dx, dy);
+    const wasMoved = d.moved || dist >= DRAG_THRESHOLD_PX;
+
+    d.active = false;
+    d.pointerId = null;
+    d.lastPointerUpMs = Date.now();
+    setIsDragging(false);
+
     try {
       if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
-        e.currentTarget.releasePointerCapture?.(e.pointerId);
+        e.currentTarget.releasePointerCapture(e.pointerId);
       }
     } catch {
       // ignore
     }
-    if (wasMoved) {
-      dragRef.current.lastDragEndMs = Date.now();
+
+    if (!wasMoved) {
+      // < 6px movement -> directly toggle chat drawer without waiting for iOS Safari's fragile click event
+      setIsOpen((v) => !v);
+      return;
     }
+
+    // >= 6px movement -> clamp & persist final dragged position
+    const finalPos = clampOffsetToViewport(
+      d.origX + dx,
+      d.origY + dy,
+      d.baseLeft,
+      d.baseTop,
+      d.width,
+      d.height
+    );
+    d.latestPos = finalPos;
+    setPos(finalPos);
+    savePos(finalPos);
   };
 
-  const handlePointerCancel = () => {
-    dragRef.current.dragging = false;
-    dragRef.current.moved = false;
-    dragRef.current.pointerId = null;
+  const handlePointerCancel = (e) => {
+    const d = dragRef.current;
+    if (!d.active) return;
+    const wasMoved = d.moved;
+    const latest = d.latestPos;
+    d.active = false;
+    d.moved = false;
+    d.pointerId = null;
+    setIsDragging(false);
+
+    try {
+      if (e?.currentTarget?.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (wasMoved) {
+      savePos(latest);
+    }
   };
 
   const handleTriggerClick = (e) => {
     if (e.target?.closest?.('[data-assistant-hide="true"]')) return;
-    // Suppress click only right after a genuine drag gesture ended
-    if (Date.now() - dragRef.current.lastDragEndMs < 240) return;
+    // Pointer interactions (touch/mouse/pen) are handled directly inside onPointerUp above;
+    // keep onClick exclusively for keyboard activation (Enter/Space) and accessibility tools.
+    if (Date.now() - dragRef.current.lastPointerUpMs < 400) return;
     setIsOpen((v) => !v);
   };
 
@@ -197,40 +350,155 @@ export default function FloatingAssistant({
     }
   };
 
-  if (isHidden && !isOpen) return null;
+  if ((isHidden && !isOpen) || typeof document === 'undefined') return null;
 
-  return (
-    <>
-      {/* Minimalist Frosted-Glass Chat Drawer */}
+  const assistantPortal = (
+    <div data-floating-assistant-portal="true" data-no-vocab-highlight="true">
+      {/* Draggable Anime Pink Butterfly Trigger (createPortal on document.body, z-[9995], touch-none select-none) */}
+      {!isHidden && (
+        <div
+          ref={wrapperRef}
+          data-floating-assistant="true"
+          data-dragging={isDragging ? 'true' : 'false'}
+          data-avoiding-mini-player={avoidMiniPlayer ? 'true' : 'false'}
+          style={{
+            transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+            touchAction: 'none',
+          }}
+          className={`fixed right-3 lg:right-5 z-[9995] flex items-end gap-2 touch-none select-none ${
+            isDragging ? '' : 'transition-[bottom] duration-200'
+          } ${
+            avoidMiniPlayer
+              ? 'bottom-[calc(10rem+env(safe-area-inset-bottom,0px))] lg:bottom-[88px]'
+              : 'bottom-[calc(6rem+env(safe-area-inset-bottom,0px))] lg:bottom-5'
+          }`}
+        >
+          <div className="relative touch-none select-none">
+            <button
+              type="button"
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={handlePointerUp}
+              onPointerCancel={handlePointerCancel}
+              onClick={handleTriggerClick}
+              onDragStart={(e) => e.preventDefault()}
+              data-assistant-trigger="true"
+              data-motion-enabled={motionEnabled ? 'true' : 'false'}
+              aria-label="Trợ lý Mavis AI"
+              aria-expanded={isOpen}
+              style={{ touchAction: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none' }}
+              className={`butterfly-assistant-trigger group relative w-11 h-11 rounded-[15px] sm:w-12 sm:h-12 sm:rounded-2xl card-pastel touch-none select-none flex items-center justify-center text-[#4a2033] ${
+                isDragging
+                  ? 'scale-105 shadow-xl cursor-grabbing'
+                  : 'hover:scale-105 active:scale-95 transition-transform cursor-grab'
+              }`}
+            >
+              {/* Hover-only frosted tooltip (Desktop/Tablet) */}
+              {!isOpen && !isDragging && (
+                <span
+                  role="tooltip"
+                  className="pointer-events-none select-none hidden md:block absolute right-full top-1/2 -translate-y-1/2 mr-2.5 whitespace-nowrap px-3 py-1.5 rounded-xl bg-slate-900/92 text-white border border-white/15 shadow-lg text-[11px] font-bold opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
+                >
+                  {gradedResult && gradedResult.percent >= 80
+                    ? 'Hỏi Trợ lý Mavis AI phân tích thêm ✨'
+                    : activeWorksheet
+                      ? 'Hỏi Trợ lý Mavis AI về bài này'
+                      : 'Hỏi Trợ lý Mavis AI ✨'}
+                </span>
+              )}
+
+              <PinkButterflyIcon
+                size={36}
+                className="w-7 h-7 sm:w-9 sm:h-9 pointer-events-none drop-shadow-[0_2px_4px_rgba(244,114,182,0.35)]"
+              />
+
+              {/* Subtle Drag Indicator (Desktop hover) */}
+              <span className="hidden md:flex absolute -top-1 -left-1 w-4 h-4 rounded-full bg-white/95 border border-black/10 items-center justify-center text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
+                <GripHorizontal className="w-2.5 h-2.5" strokeWidth={1.75} />
+              </span>
+
+              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white/90 pointer-events-none" />
+            </button>
+
+            {/* Desktop-only corner ✕ hide button (removed on mobile < 768px to prevent accidental thumb-hiding; mobile uses the clear "Ẩn trợ lý" button in the chat header) */}
+            {onHideAssistant && (
+              <button
+                type="button"
+                data-assistant-hide="true"
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerUp={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setIsOpen(false);
+                  onHideAssistant();
+                }}
+                aria-label={t('nav.hideAssistantHint')}
+                title={t('nav.hideAssistantHint')}
+                className="hidden md:flex absolute -top-2 -right-2 z-10 w-5 h-5 rounded-full bg-white/95 border border-[#f472b6]/45 text-[#4a2033] hover:bg-[#fce7f3] hover:text-[#be185d] shadow-sm items-center justify-center transition-all active:scale-90"
+              >
+                <X className="w-3 h-3" strokeWidth={2.25} />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Subtle tap-outside backdrop on mobile when chat drawer is open */}
       {isOpen && (
         <div
+          data-assistant-backdrop="true"
+          onClick={() => setIsOpen(false)}
+          aria-hidden="true"
+          className="md:hidden fixed inset-0 z-[9994] bg-slate-950/35"
+        />
+      )}
+
+      {/* Frosted-Glass Chat Drawer (rendered AFTER trigger at z-[9995] so it cleanly sits on top when open; centered bottom panel on mobile < 768px) */}
+      {isOpen && (
+        <div
+          role="dialog"
+          aria-modal="false"
+          aria-label="Trợ lý Mavis AI"
           data-assistant-drawer="true"
-          className={`fixed right-3 sm:right-4 lg:right-5 z-[60] w-[calc(100vw-24px)] max-w-[390px] h-[min(510px,calc(100dvh-195px))] rounded-[22px] card-pastel flex flex-col overflow-hidden animate-pop-in transition-[bottom] duration-200 ${
-            avoidMiniPlayer
-              ? 'bottom-[calc(146px+env(safe-area-inset-bottom,0px))] lg:bottom-[88px]'
-              : 'bottom-[calc(76px+env(safe-area-inset-bottom,0px))] lg:bottom-24'
+          className={`fixed inset-x-3 bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] max-h-[70dvh] h-[min(520px,70dvh)] rounded-3xl z-[9995] bg-white/95 dark:bg-slate-900/95 text-slate-900 dark:text-slate-100 border border-slate-200/90 dark:border-white/15 shadow-[0_18px_50px_rgba(15,23,42,0.3)] backdrop-blur-md flex flex-col overflow-hidden animate-pop-in md:inset-x-auto md:right-5 md:w-[390px] md:max-h-none md:h-[min(520px,calc(100dvh-140px))] md:rounded-[22px] ${
+            avoidMiniPlayer ? 'md:bottom-[88px]' : 'md:bottom-24'
           }`}
         >
           {/* Header */}
-          <div className="px-4 py-3.5 glass-inset rounded-none flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#fff1f7] to-[#fce7f3] border border-[#f9a8d4]/60 flex items-center justify-center shrink-0">
-                <PinkButterflyIcon size={28} />
+          <div className="px-3 sm:px-4 py-3 bg-slate-50/95 dark:bg-slate-800/85 border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl bg-gradient-to-br from-rose-50 to-pink-100 dark:from-rose-500/20 dark:to-pink-500/20 border border-pink-300/70 dark:border-pink-400/35 flex items-center justify-center shrink-0">
+                <PinkButterflyIcon size={26} className="w-6 h-6 sm:w-7 sm:h-7" />
               </div>
               <div className="min-w-0">
-                <h3 className="font-display font-bold text-sm text-[#5C4033] leading-tight flex items-center gap-1.5">
-                  Trợ lý Mavis AI
-                  <Sparkles className="w-3.5 h-3.5 text-[#E07A8B]" strokeWidth={1.75} />
+                <h3 className="font-display font-extrabold text-[13px] sm:text-sm text-slate-900 dark:text-white leading-tight flex items-center gap-1 truncate">
+                  <span className="truncate">Mavis AI</span>
+                  <Sparkles className="w-3.5 h-3.5 text-rose-500 dark:text-rose-300 shrink-0" strokeWidth={2} />
                 </h3>
-                <p className="text-[11px] font-semibold text-[#7D5D4E] truncate">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-300 truncate">
                   {activeWorksheet
                     ? `Đang xem: ${activeWorksheet.title}`
-                    : 'Sẵn sàng giải đáp mọi thắc mắc'}
+                    : 'Trợ lý học tập'}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 shrink-0">
+              {onHideAssistant && (
+                <button
+                  type="button"
+                  data-assistant-hide-header="true"
+                  onClick={() => {
+                    setIsOpen(false);
+                    onHideAssistant();
+                  }}
+                  className="min-h-[34px] px-2.5 py-1 rounded-xl bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/15 dark:hover:bg-rose-500/25 border border-rose-200/80 dark:border-rose-400/30 text-rose-700 dark:text-rose-200 text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+                  title="Ẩn nút bướm trợ lý (bật lại trong Cài đặt)"
+                >
+                  <EyeOff className="w-3.5 h-3.5 shrink-0" strokeWidth={2} />
+                  <span>Ẩn trợ lý</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() =>
@@ -242,24 +510,26 @@ export default function FloatingAssistant({
                     },
                   ])
                 }
-                className="p-1.5 rounded-xl hover:bg-black/[0.05] text-[#7D5D4E] transition-colors"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl hover:bg-slate-200/70 dark:hover:bg-white/10 text-slate-600 dark:text-slate-300 flex items-center justify-center transition-colors"
                 title="Làm mới cuộc trò chuyện"
+                aria-label="Làm mới cuộc trò chuyện"
               >
-                <Trash2 className="w-4 h-4" strokeWidth={1.75} />
+                <Trash2 className="w-4 h-4" strokeWidth={1.85} />
               </button>
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                className="p-1.5 rounded-xl hover:bg-black/[0.05] text-[#5C4033] transition-colors"
+                className="w-8 h-8 sm:w-9 sm:h-9 rounded-xl hover:bg-slate-200/70 dark:hover:bg-white/10 text-slate-800 dark:text-slate-100 flex items-center justify-center transition-colors"
                 title="Thu gọn"
+                aria-label="Thu gọn"
               >
-                <X className="w-4 h-4" strokeWidth={1.75} />
+                <X className="w-4 h-4" strokeWidth={2.1} />
               </button>
             </div>
           </div>
 
           {/* Messages */}
-          <div className="flex-1 overflow-y-auto p-3.5 space-y-3">
+          <div className="flex-1 overflow-y-auto p-3.5 space-y-3 overscroll-contain">
             {messages.map((msg) => (
               <div
                 key={msg.id}
@@ -268,8 +538,8 @@ export default function FloatingAssistant({
                 <div
                   className={`max-w-[86%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-wrap ${
                     msg.role === 'user'
-                      ? 'bg-[#5C4033] text-[#FFFDF5] rounded-br-md font-semibold'
-                      : 'glass-inset text-[#5C4033] rounded-bl-md'
+                      ? 'bg-[#5C4033] dark:bg-rose-700 text-white rounded-br-md font-semibold'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100 border border-slate-200/70 dark:border-white/10 rounded-bl-md'
                   }`}
                 >
                   {msg.text}
@@ -294,8 +564,8 @@ export default function FloatingAssistant({
 
             {isSending && (
               <div className="flex justify-start">
-                <div className="glass-inset rounded-2xl rounded-bl-md px-3.5 py-2.5 text-xs font-bold text-[#8C6D5D] inline-flex items-center gap-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#E07A8B]" strokeWidth={1.75} />
+                <div className="bg-slate-100 dark:bg-slate-800 border border-slate-200/70 dark:border-white/10 rounded-2xl rounded-bl-md px-3.5 py-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 inline-flex items-center gap-2">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-rose-500 dark:text-rose-300" strokeWidth={2} />
                   Trợ lý Mavis AI đang suy nghĩ...
                 </div>
               </div>
@@ -304,14 +574,14 @@ export default function FloatingAssistant({
           </div>
 
           {/* Quick Prompt Chips */}
-          <div className="px-3 pt-2 pb-1.5 flex gap-1.5 overflow-x-auto">
+          <div className="px-3 pt-2 pb-1.5 flex gap-1.5 overflow-x-auto border-t border-slate-200/60 dark:border-white/10 shrink-0">
             {quickPrompts.map((prompt, i) => (
               <button
                 key={i}
                 type="button"
                 disabled={isSending}
                 onClick={() => sendMessage(prompt)}
-                className="shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-full glass-inset hover:bg-black/[0.06] text-[#5C4033] transition-colors max-w-[230px] truncate"
+                className="shrink-0 text-[11px] font-bold px-2.5 py-1.5 rounded-full bg-slate-100 hover:bg-slate-200/80 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 border border-slate-200/80 dark:border-white/10 transition-colors max-w-[230px] truncate"
                 title={prompt}
               >
                 {prompt}
@@ -325,101 +595,28 @@ export default function FloatingAssistant({
               e.preventDefault();
               sendMessage();
             }}
-            className="p-3 flex items-center gap-2"
+            className="p-3 pt-1.5 flex items-center gap-2 shrink-0"
           >
             <input
               type="text"
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Hỏi Trợ lý Mavis AI bất kỳ câu nào trong bài..."
-              className="flex-1 px-3.5 py-2.5 rounded-2xl border border-black/[0.08] bg-white/80 text-xs sm:text-sm text-[#5C4033] placeholder-[#B09788] focus:outline-none focus:ring-2 focus:ring-[#E07A8B]/30"
+              className="flex-1 min-h-[42px] px-3.5 py-2 rounded-2xl border border-slate-300/90 dark:border-white/15 bg-white dark:bg-slate-800 text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder-slate-500 dark:placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-rose-400/40"
             />
             <button
               type="submit"
               disabled={!input.trim() || isSending}
-              className="btn-cocoa p-2.5 rounded-2xl shrink-0"
+              className="w-10 h-10 rounded-2xl shrink-0 bg-[#5C4033] hover:bg-[#4A3227] dark:bg-rose-600 dark:hover:bg-rose-500 disabled:opacity-45 text-white flex items-center justify-center transition-colors"
               aria-label="Gửi tin nhắn"
             >
-              <Send className="w-4 h-4" strokeWidth={1.75} />
+              <Send className="w-4 h-4" strokeWidth={2} />
             </button>
           </form>
         </div>
       )}
-
-      {/* Draggable Anime Pink Butterfly Floating Assistant (visible on Mobile, Tablet & Desktop; auto-lifts above Mini Player) */}
-      {!isHidden && (
-        <div
-          data-floating-assistant="true"
-          data-avoiding-mini-player={avoidMiniPlayer ? 'true' : 'false'}
-          style={{
-            transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
-          }}
-          className={`fixed right-3 lg:right-5 z-[60] flex items-end gap-2 select-none transition-[bottom] duration-200 ${
-            avoidMiniPlayer
-              ? 'bottom-[calc(146px+env(safe-area-inset-bottom,0px))] lg:bottom-[88px]'
-              : 'bottom-[calc(76px+env(safe-area-inset-bottom,0px))] lg:bottom-5'
-          }`}
-        >
-          <div className="relative">
-            <button
-              type="button"
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerCancel}
-              onClick={handleTriggerClick}
-              data-assistant-trigger="true"
-              data-motion-enabled={motionEnabled ? 'true' : 'false'}
-              aria-label="Trợ lý Mavis AI"
-              aria-expanded={isOpen}
-              className="butterfly-assistant-trigger group relative w-12 h-12 rounded-2xl card-pastel hover:scale-105 active:scale-95 transition-all cursor-pointer md:cursor-grab md:active:cursor-grabbing flex items-center justify-center text-[#4a2033] touch-manipulation"
-            >
-              {/* Hover-only frosted tooltip (Desktop/Tablet) */}
-              {!isOpen && (
-                <span
-                  role="tooltip"
-                  className="pointer-events-none select-none hidden sm:block absolute right-full top-1/2 -translate-y-1/2 mr-2.5 whitespace-nowrap px-3 py-1.5 rounded-xl bg-slate-900/92 text-white border border-white/15 shadow-lg text-[11px] font-bold opacity-0 translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all duration-150"
-                >
-                  {gradedResult && gradedResult.percent >= 80
-                    ? 'Hỏi Trợ lý Mavis AI phân tích thêm ✨'
-                    : activeWorksheet
-                      ? 'Hỏi Trợ lý Mavis AI về bài này'
-                      : 'Hỏi Trợ lý Mavis AI ✨'}
-                </span>
-              )}
-
-              <PinkButterflyIcon size={36} className="pointer-events-none drop-shadow-[0_2px_4px_rgba(244,114,182,0.35)]" />
-
-              {/* Subtle Drag Indicator (Desktop hover) */}
-              <span className="hidden md:flex absolute -top-1 -left-1 w-4 h-4 rounded-full bg-white/95 border border-black/10 items-center justify-center text-slate-500 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
-                <GripHorizontal className="w-2.5 h-2.5" strokeWidth={1.75} />
-              </span>
-
-              <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-white/90 pointer-events-none" />
-            </button>
-
-            {/* Corner ✕ Hide Button (sibling outside trigger button — zero nested-button conflict or accidental thumb swallow) */}
-            {onHideAssistant && (
-              <button
-                type="button"
-                data-assistant-hide="true"
-                onPointerDown={(e) => e.stopPropagation()}
-                onPointerUp={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setIsOpen(false);
-                  onHideAssistant();
-                }}
-                aria-label={t('nav.hideAssistantHint')}
-                title={t('nav.hideAssistantHint')}
-                className="absolute -top-2 -right-2 z-10 w-5 h-5 rounded-full bg-white/95 border border-[#f472b6]/45 text-[#4a2033] hover:bg-[#fce7f3] hover:text-[#be185d] shadow-sm flex items-center justify-center transition-all active:scale-90"
-              >
-                <X className="w-3 h-3" strokeWidth={2.25} />
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-    </>
+    </div>
   );
+
+  return createPortal(assistantPortal, document.body);
 }

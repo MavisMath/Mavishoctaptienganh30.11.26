@@ -1009,8 +1009,8 @@ html[data-bg-style='minimal'][data-theme='night'] .mobile-bottom-nav {
 
 @keyframes slideUpSheet {
   from {
-    opacity: 0;
-    transform: translate3d(0, 20px, 0);
+    opacity: 1;
+    transform: translate3d(0, 28px, 0);
   }
   to {
     opacity: 1;
@@ -1020,7 +1020,7 @@ html[data-bg-style='minimal'][data-theme='night'] .mobile-bottom-nav {
 
 .animate-sheet-up {
   animation: slideUpSheet 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  will-change: transform, opacity;
+  will-change: transform;
 }
 
 html[data-bg-style='minimal'][data-theme='night'] .nav-glass-bar,
@@ -1047,19 +1047,21 @@ html[data-bg-style='minimal'][data-theme='night'] .glass-inset {
   background-color: #2F2420 !important;
 }
 
-html[data-bg-style='minimal'][data-theme='night'] .bg-white,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/95,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/92,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/90,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/85,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/80,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/75,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/70,
-html[data-bg-style='minimal'][data-theme='night'] .bg-white\/60,
-html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\],
-html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/95,
-html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/94,
-html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/90 {
+:where(
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/95,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/92,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/90,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/85,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/80,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/75,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/70,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-white\/60,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\],
+  html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/95,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/94,
+  html[data-bg-style='minimal'][data-theme='night'] .bg-\[\#FFFDF5\]\/90
+):not([class*='dark:bg-']) {
   background-color: #2F2420 !important;
 }
 
@@ -1093,9 +1095,9 @@ html[data-bg-style='minimal'][data-theme='night'] .glass-pill-btn:hover {
    TAB-HIDDEN & PREFERS-REDUCED-MOTION GLOBAL PAUSE
    + ZERO STACKED / NESTED BACKDROP-BLUR INSIDE CARDS & HEADERS
    ========================================================================== */
-html[data-tab-hidden='true'] *,
-html[data-tab-hidden='true'] *::before,
-html[data-tab-hidden='true'] *::after {
+html[data-tab-hidden='true'] :not(.animate-sheet-up):not(.animate-pop-in),
+html[data-tab-hidden='true'] :not(.animate-sheet-up):not(.animate-pop-in)::before,
+html[data-tab-hidden='true'] :not(.animate-sheet-up):not(.animate-pop-in)::after {
   animation-play-state: paused !important;
 }
 
@@ -1103,11 +1105,18 @@ html[data-tab-hidden='true'] *::after {
   *,
   *::before,
   *::after {
-    animation-duration: 0.01ms !important;
+    animation-duration: 0.001ms !important;
+    animation-delay: 0ms !important;
     animation-iteration-count: 1 !important;
-    animation-play-state: paused !important;
-    transition-duration: 0.01ms !important;
+    transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
+  }
+
+  .animate-sheet-up,
+  .animate-pop-in {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
   }
 }
 

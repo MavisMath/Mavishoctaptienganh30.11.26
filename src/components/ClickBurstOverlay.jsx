@@ -542,7 +542,7 @@ export default function ClickBurstOverlay() {
 
   return (
     <div
-      className="fixed inset-0 z-[9999] pointer-events-none overflow-hidden select-none"
+      className="fixed inset-0 z-[9000] pointer-events-none overflow-hidden select-none"
       style={{ transform: 'translate3d(0, 0, 0)' }}
       aria-hidden="true"
     >

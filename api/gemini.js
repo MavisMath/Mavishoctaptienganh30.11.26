@@ -301,7 +301,19 @@ export default async function handler(req, res) {
     ) {
       safeConfig.temperature = Math.min(2, Math.max(0, generationConfig.temperature));
     }
+    if (
+      typeof generationConfig.maxOutputTokens === 'number' &&
+      Number.isFinite(generationConfig.maxOutputTokens)
+    ) {
+      safeConfig.maxOutputTokens = Math.min(
+        16384,
+        Math.max(256, Math.round(generationConfig.maxOutputTokens))
+      );
+    }
   }
+
+  const requestTimeoutMs =
+    safeConfig.maxOutputTokens && safeConfig.maxOutputTokens >= 8192 ? 45000 : 28000;
 
   const modelsToTry = resolveRoutedModelChain({
     requestedModel: primaryModel,
@@ -321,7 +333,7 @@ export default async function handler(req, res) {
           contents,
           ...(Object.keys(safeConfig).length > 0 ? { config: safeConfig } : {}),
         }),
-        28000
+        requestTimeoutMs
       );
 
       return res.status(200).json({

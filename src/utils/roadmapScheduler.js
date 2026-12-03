@@ -1,3 +1,8 @@
+import {
+  isListeningLessonTitle,
+  smartMatchAudioFilesToSessions,
+} from './audioHelper';
+
 // JS Date.getDay(): 0 = Chủ Nhật, 1 = Thứ Hai, ..., 6 = Thứ Bảy
 export const WEEKDAYS = [
   { id: 1, short: 'T2', label: 'Thứ 2', fullLabel: 'Thứ Hai' },
@@ -75,19 +80,112 @@ function dedupeStrings(list) {
 }
 
 /**
- * Evenly distributes AI-extracted book units (with start_page, end_page & matched_audio_files)
- * across the scheduled study dates.
+ * Suggests a comfortable total calendar-day span so a PDF averages ~1.5–2 pages/session
+ * (never cramming 5–6 dense pages into a single study day by default).
  */
-export function distributeUnitsAcrossDates(units, studyDates, totalPages) {
+export function suggestRecommendedTotalDays(
+  totalPages,
+  studyWeekdays = [1, 2, 3, 4, 5],
+  targetPagesPerSession = 2
+) {
+  const safePages = Math.max(1, Number(totalPages) || 1);
+  const daysPerWeek = Math.max(
+    1,
+    Math.min(7, Array.isArray(studyWeekdays) && studyWeekdays.length > 0 ? studyWeekdays.length : 5)
+  );
+  const safeTarget = Math.max(1, Number(targetPagesPerSession) || 2);
+  const idealSessions = Math.max(1, Math.ceil(safePages / safeTarget));
+  const estimatedCalendarDays = Math.ceil((idealSessions * 7) / daysPerWeek);
+  return Math.max(7, Math.min(365, estimatedCalendarDays));
+}
+
+/**
+ * Breaks thick textbook units (> maxPagesPerUnit, default 2 pages) into bite-sized
+ * sequential 1–2 page lessons so every session stays focused and AI covers 100% of each page.
+ */
+export function splitThickUnits(units = [], maxPagesPerUnit = 2) {
+  if (!Array.isArray(units) || units.length === 0) return [];
+  const cap = Math.max(1, Math.round(Number(maxPagesPerUnit) || 2));
+  const result = [];
+
+  for (const u of units) {
+    const start = Math.max(1, Math.round(Number(u?.start_page ?? u?.startPage) || 1));
+    const end = Math.max(start, Math.round(Number(u?.end_page ?? u?.endPage) || start));
+    const span = end - start + 1;
+    const title = String(u?.unit_title ?? u?.unitTitle ?? 'Bài học').trim();
+    const summary = String(u?.summary || '').trim();
+    const lessonType = String(u?.lesson_type ?? u?.lessonType ?? '').trim().toLowerCase();
+    const unitAudio = dedupeStrings(u?.matched_audio_files);
+
+    if (span <= cap) {
+      result.push({
+        unit_title: title,
+        summary,
+        lesson_type: lessonType,
+        start_page: start,
+        end_page: end,
+        matched_audio_files: isListeningLessonTitle(title, summary, lessonType) ? unitAudio : [],
+      });
+      continue;
+    }
+
+    const parts = Math.ceil(span / cap);
+    const eligibleAudio = isListeningLessonTitle(title, summary, lessonType) ? unitAudio : [];
+    for (let p = 0; p < parts; p++) {
+      const partStart = Math.min(end, start + Math.floor((p * span) / parts));
+      const partEnd =
+        p === parts - 1
+          ? end
+          : Math.max(partStart, start + Math.floor(((p + 1) * span) / parts) - 1);
+
+      let partAudio = [];
+      if (eligibleAudio.length > 0) {
+        if (eligibleAudio.length >= parts) {
+          const aFrom = Math.floor((p * eligibleAudio.length) / parts);
+          const aTo = Math.max(aFrom + 1, Math.floor(((p + 1) * eligibleAudio.length) / parts));
+          partAudio = eligibleAudio.slice(aFrom, aTo);
+        } else {
+          partAudio = eligibleAudio;
+        }
+      }
+
+      result.push({
+        unit_title: `${title} (Phần ${p + 1}/${parts})`,
+        summary,
+        lesson_type: lessonType,
+        start_page: partStart,
+        end_page: partEnd,
+        matched_audio_files: partAudio,
+      });
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Evenly distributes AI-extracted book units (with start_page, end_page & matched_audio_files)
+ * across the scheduled study dates, preferring bite-sized 1–2 page lessons and strictly guarding
+ * audio assignment so ONLY Listening sessions receive matched MP3 files.
+ */
+export function distributeUnitsAcrossDates(
+  units,
+  studyDates,
+  totalPages,
+  { audioFileNames = [], maxPagesPerUnit = 2 } = {}
+) {
   const numSessions = studyDates.length;
   if (numSessions === 0) return [];
 
   const safeTotalPages = Math.max(1, Number(totalPages) || 1);
-  const cleanUnits = Array.isArray(units) && units.length > 0 ? units : [];
+  const rawUnits = Array.isArray(units) && units.length > 0 ? units : [];
+
+  const finalizeAudio = (sessions) =>
+    smartMatchAudioFilesToSessions(sessions, audioFileNames, { preferExistingValid: true });
 
   // Fallback when no AI units exist: even page split across sessions
-  if (cleanUnits.length === 0) {
-    return studyDates.map((d, idx) => {
+  if (rawUnits.length === 0) {
+    const fallbackSessions = studyDates.map((d, idx) => {
       const startPage = Math.min(
         safeTotalPages,
         Math.floor((idx * safeTotalPages) / numSessions) + 1
@@ -103,6 +201,7 @@ export function distributeUnitsAcrossDates(units, studyDates, totalPages) {
         weekdayLabel: d.weekdayLabel,
         unitTitle: `Bài học phần ${idx + 1}`,
         summary: `Đọc hiểu và thực hành bài tập từ trang ${startPage} đến trang ${endPage}.`,
+        lessonType: '',
         startPage,
         endPage,
         matched_audio_files: [],
@@ -111,59 +210,103 @@ export function distributeUnitsAcrossDates(units, studyDates, totalPages) {
         lastScore: null,
       };
     });
+    // Never force audio onto generic unnamed fallback sessions (prevents wrong day attachment!)
+    return fallbackSessions;
   }
+
+  // If studyDates has enough capacity, pre-split thick units (> 2 pages) into clean 1–2 page chunks
+  const fineGrained = splitThickUnits(rawUnits, maxPagesPerUnit);
+  const cleanUnits =
+    fineGrained.length <= numSessions
+      ? fineGrained
+      : rawUnits.length <= numSessions
+        ? rawUnits.map((u) => ({
+            ...u,
+            matched_audio_files: isListeningLessonTitle(
+              u.unit_title,
+              u.summary,
+              u.lesson_type
+            )
+              ? dedupeStrings(u.matched_audio_files)
+              : [],
+          }))
+        : rawUnits.map((u) => ({
+            ...u,
+            matched_audio_files: isListeningLessonTitle(
+              u.unit_title,
+              u.summary,
+              u.lesson_type
+            )
+              ? dedupeStrings(u.matched_audio_files)
+              : [],
+          }));
 
   // Case A: Exact match
   if (cleanUnits.length === numSessions) {
-    return studyDates.map((d, idx) => {
-      const u = cleanUnits[idx];
-      return {
-        sessionIndex: idx + 1,
-        date: d.date,
-        weekday: d.weekday,
-        weekdayLabel: d.weekdayLabel,
-        unitTitle: u.unit_title,
-        summary: u.summary,
-        startPage: u.start_page,
-        endPage: u.end_page,
-        matched_audio_files: dedupeStrings(u.matched_audio_files),
-        completed: false,
-        cached: false,
-        lastScore: null,
-      };
-    });
+    return finalizeAudio(
+      studyDates.map((d, idx) => {
+        const u = cleanUnits[idx];
+        return {
+          sessionIndex: idx + 1,
+          date: d.date,
+          weekday: d.weekday,
+          weekdayLabel: d.weekdayLabel,
+          unitTitle: u.unit_title,
+          summary: u.summary,
+          lessonType: u.lesson_type || '',
+          startPage: u.start_page,
+          endPage: u.end_page,
+          matched_audio_files: dedupeStrings(u.matched_audio_files),
+          completed: false,
+          cached: false,
+          lastScore: null,
+        };
+      })
+    );
   }
 
   // Case B: More units than study dates -> group consecutive units evenly per day
   if (cleanUnits.length > numSessions) {
-    return studyDates.map((d, idx) => {
-      const from = Math.floor((idx * cleanUnits.length) / numSessions);
-      const to = Math.max(from + 1, Math.floor(((idx + 1) * cleanUnits.length) / numSessions));
-      const slice = cleanUnits.slice(from, to);
-      const startPage = Math.min(...slice.map((u) => u.start_page));
-      const endPage = Math.max(...slice.map((u) => u.end_page));
-      const unitTitle =
-        slice.length === 1
-          ? slice[0].unit_title
-          : `${slice[0].unit_title} → ${slice[slice.length - 1].unit_title}`;
-      const summary = slice.map((u) => u.summary).filter(Boolean).slice(0, 2).join(' ');
-      const mergedAudio = dedupeStrings(slice.flatMap((u) => u.matched_audio_files || []));
+    return finalizeAudio(
+      studyDates.map((d, idx) => {
+        const from = Math.floor((idx * cleanUnits.length) / numSessions);
+        const to = Math.max(from + 1, Math.floor(((idx + 1) * cleanUnits.length) / numSessions));
+        const slice = cleanUnits.slice(from, to);
+        const startPage = Math.min(...slice.map((u) => u.start_page));
+        const endPage = Math.max(...slice.map((u) => u.end_page));
+        const unitTitle =
+          slice.length === 1
+            ? slice[0].unit_title
+            : `${slice[0].unit_title} → ${slice[slice.length - 1].unit_title}`;
+        const summary = slice.map((u) => u.summary).filter(Boolean).slice(0, 2).join(' ');
+        const hasListeningUnit = slice.some((u) =>
+          isListeningLessonTitle(u.unit_title, u.summary, u.lesson_type)
+        );
+        const mergedAudio = hasListeningUnit
+          ? dedupeStrings(
+              slice
+                .filter((u) => isListeningLessonTitle(u.unit_title, u.summary, u.lesson_type))
+                .flatMap((u) => u.matched_audio_files || [])
+            )
+          : [];
 
-      return {
-        sessionIndex: idx + 1,
-        date: d.date,
-        weekday: d.weekday,
-        weekdayLabel: d.weekdayLabel,
-        unitTitle,
-        summary,
-        startPage,
-        endPage,
-        matched_audio_files: mergedAudio,
-        completed: false,
-        cached: false,
-        lastScore: null,
-      };
-    });
+        return {
+          sessionIndex: idx + 1,
+          date: d.date,
+          weekday: d.weekday,
+          weekdayLabel: d.weekdayLabel,
+          unitTitle,
+          summary,
+          lessonType: hasListeningUnit ? 'listening' : slice[0]?.lesson_type || '',
+          startPage,
+          endPage,
+          matched_audio_files: mergedAudio,
+          completed: false,
+          cached: false,
+          lastScore: null,
+        };
+      })
+    );
   }
 
   // Case C: Fewer units than study dates -> proportionally assign extra sessions to thicker units
@@ -189,7 +332,9 @@ export function distributeUnitsAcrossDates(units, studyDates, totalPages) {
   cleanUnits.forEach((u, idx) => {
     const parts = allocations[idx];
     const span = Math.max(1, u.end_page - u.start_page + 1);
-    const unitAudio = dedupeStrings(u.matched_audio_files);
+    const eligibleAudio = isListeningLessonTitle(u.unit_title, u.summary, u.lesson_type)
+      ? dedupeStrings(u.matched_audio_files)
+      : [];
 
     for (let p = 0; p < parts; p++) {
       const partStart = Math.min(u.end_page, u.start_page + Math.floor((p * span) / parts));
@@ -198,24 +343,23 @@ export function distributeUnitsAcrossDates(units, studyDates, totalPages) {
           ? u.end_page
           : Math.max(partStart, u.start_page + Math.floor(((p + 1) * span) / parts) - 1);
 
-      // Distribute matched audio files proportionally if a Listening unit spans multiple days
       let partAudio = [];
-      if (unitAudio.length > 0) {
+      if (eligibleAudio.length > 0) {
         if (parts === 1) {
-          partAudio = unitAudio;
-        } else if (unitAudio.length >= parts) {
-          const aFrom = Math.floor((p * unitAudio.length) / parts);
-          const aTo = Math.max(aFrom + 1, Math.floor(((p + 1) * unitAudio.length) / parts));
-          partAudio = unitAudio.slice(aFrom, aTo);
+          partAudio = eligibleAudio;
+        } else if (eligibleAudio.length >= parts) {
+          const aFrom = Math.floor((p * eligibleAudio.length) / parts);
+          const aTo = Math.max(aFrom + 1, Math.floor(((p + 1) * eligibleAudio.length) / parts));
+          partAudio = eligibleAudio.slice(aFrom, aTo);
         } else {
-          // Fewer audio files than split parts -> keep them accessible on each part of that Listening unit
-          partAudio = unitAudio;
+          partAudio = eligibleAudio;
         }
       }
 
       expandedUnits.push({
         unit_title: parts === 1 ? u.unit_title : `${u.unit_title} (Phần ${p + 1}/${parts})`,
         summary: u.summary,
+        lesson_type: u.lesson_type || '',
         start_page: partStart,
         end_page: partEnd,
         matched_audio_files: partAudio,
@@ -223,23 +367,26 @@ export function distributeUnitsAcrossDates(units, studyDates, totalPages) {
     }
   });
 
-  return studyDates.map((d, idx) => {
-    const u = expandedUnits[idx] || expandedUnits[expandedUnits.length - 1];
-    return {
-      sessionIndex: idx + 1,
-      date: d.date,
-      weekday: d.weekday,
-      weekdayLabel: d.weekdayLabel,
-      unitTitle: u.unit_title,
-      summary: u.summary,
-      startPage: u.start_page,
-      endPage: u.end_page,
-      matched_audio_files: dedupeStrings(u.matched_audio_files),
-      completed: false,
-      cached: false,
-      lastScore: null,
-    };
-  });
+  return finalizeAudio(
+    studyDates.map((d, idx) => {
+      const u = expandedUnits[idx] || expandedUnits[expandedUnits.length - 1];
+      return {
+        sessionIndex: idx + 1,
+        date: d.date,
+        weekday: d.weekday,
+        weekdayLabel: d.weekdayLabel,
+        unitTitle: u.unit_title,
+        summary: u.summary,
+        lessonType: u.lesson_type || '',
+        startPage: u.start_page,
+        endPage: u.end_page,
+        matched_audio_files: dedupeStrings(u.matched_audio_files),
+        completed: false,
+        cached: false,
+        lastScore: null,
+      };
+    })
+  );
 }
 
 /**

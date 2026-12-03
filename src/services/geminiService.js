@@ -1,3 +1,5 @@
+import { smartMatchAudioFilesToSessions } from '../utils/audioHelper';
+
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const API_ENDPOINT = '/api/gemini';
 
@@ -541,6 +543,140 @@ export function normalizeWorksheet(raw) {
   };
 }
 
+// ============================================================================
+// FULL-COVERAGE HELPERS (Anti-Truncation: chia bài thành Đầu → Giữa → Cuối)
+// ============================================================================
+
+const COVERAGE_PART_LABELS = [
+  'ĐẦU BÀI',
+  'GIỮA BÀI',
+  'CUỐI BÀI',
+  'PHẦN KẾT (CUỐI TRANG)',
+];
+
+/**
+ * Splits a lesson's raw text into 3–4 sequential parts (Đầu bài → Giữa bài → Cuối bài),
+ * balanced by character length while never cutting through a paragraph.
+ */
+export function buildSequentialCoverageSegments(rawText, { maxParts = 4, maxTotalChars = 24000 } = {}) {
+  const text = String(rawText || '').replace(/\r\n?/g, '\n').trim();
+  if (!text) return [];
+
+  const totalLen = text.length;
+  const desiredParts = totalLen < 900 ? 2 : totalLen < 6500 ? 3 : Math.max(3, Math.min(4, maxParts));
+
+  // Prefer paragraph blocks; fall back to individual lines when the page has few blank lines
+  let blocks = text
+    .split(/\n\s*\n/)
+    .map((b) => b.trim())
+    .filter(Boolean);
+  if (blocks.length < desiredParts * 2) {
+    blocks = text
+      .split('\n')
+      .map((b) => b.trim())
+      .filter(Boolean);
+  }
+  if (blocks.length === 0) return [];
+
+  const partsCount = Math.max(1, Math.min(desiredParts, blocks.length));
+  const targetPerPart = totalLen / partsCount;
+  const parts = [];
+  let buffer = [];
+  let bufferLen = 0;
+
+  blocks.forEach((block, idx) => {
+    buffer.push(block);
+    bufferLen += block.length + 1;
+    const remainingBlocks = blocks.length - idx - 1;
+    const remainingPartsNeeded = partsCount - parts.length - 1;
+    const shouldClose =
+      parts.length < partsCount - 1 &&
+      (bufferLen >= targetPerPart || remainingBlocks <= remainingPartsNeeded) &&
+      remainingBlocks >= remainingPartsNeeded;
+    if (shouldClose) {
+      parts.push(buffer.join('\n'));
+      buffer = [];
+      bufferLen = 0;
+    }
+  });
+  if (buffer.length > 0) parts.push(buffer.join('\n'));
+
+  const perPartCap = Math.max(1500, Math.floor(maxTotalChars / Math.max(1, parts.length)));
+  return parts.map((partText, idx) => {
+    const isLast = idx === parts.length - 1;
+    const label =
+      parts.length <= 3
+        ? isLast
+          ? COVERAGE_PART_LABELS[2]
+          : COVERAGE_PART_LABELS[idx]
+        : COVERAGE_PART_LABELS[Math.min(idx, COVERAGE_PART_LABELS.length - 1)];
+    return {
+      index: idx + 1,
+      label,
+      text: partText.length > perPartCap ? `${partText.slice(0, perPartCap)}…` : partText,
+    };
+  });
+}
+
+function formatCoverageSegmentsForPrompt(segments) {
+  return segments
+    .map(
+      (seg) =>
+        `===== PHẦN ${seg.index}/${segments.length}: ${seg.label} =====\n${seg.text}`
+    )
+    .join('\n\n');
+}
+
+/**
+ * Guarantees every item_id is unique across the whole worksheet (renaming duplicates and
+ * rewriting the matching {{marker}} inside that section's passage) so answers never collide.
+ */
+function ensureUniqueWorksheetItemIds(worksheet, prefix = '') {
+  if (!worksheet || !Array.isArray(worksheet.sections)) return worksheet;
+  const used = new Set();
+  const sections = worksheet.sections.map((sec, sIdx) => {
+    let passage = sec.passage_or_content || '';
+    const items = (sec.items || []).map((it, iIdx) => {
+      const original = it.item_id || `item_${sIdx + 1}_${iIdx + 1}`;
+      let nextId = prefix ? `${prefix}${original}` : original;
+      let bump = 2;
+      while (used.has(nextId)) {
+        nextId = `${prefix}${original}_${bump++}`;
+      }
+      used.add(nextId);
+      if (nextId !== original) {
+        const markerRe = new RegExp(`\\{\\{\\s*${original.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\}\\}`);
+        if (markerRe.test(passage)) {
+          passage = passage.replace(markerRe, `{{${nextId}}}`);
+        }
+      }
+      return { ...it, item_id: nextId };
+    });
+    return {
+      ...sec,
+      section_id: prefix ? `${prefix}${sec.section_id || `sec_${sIdx + 1}`}` : sec.section_id,
+      passage_or_content: passage,
+      items,
+    };
+  });
+  return { ...worksheet, sections };
+}
+
+const FULL_COVERAGE_PROMPT_BLOCK = `
+8. CHẾ ĐỘ PHỦ KÍN 100% NỘI DUNG BUỔI HỌC (FULL-COVERAGE / ANTI-TRUNCATION) — ƯU TIÊN CAO NHẤT:
+   - Nội dung buổi học đã được hệ thống chia sẵn thành các PHẦN TUẦN TỰ (Phần 1: Đầu bài → Phần 2: Giữa bài → Phần 3: Cuối bài ...). Bạn PHẢI đọc hết TẤT CẢ các phần trước khi soạn câu hỏi.
+   - Nếu trang sách đã có sẵn bài tập gốc: trích xuất ĐẦY ĐỦ toàn bộ câu gốc ở MỌI phần (kể cả các câu nằm ở giữa và cuối trang), sau đó BỔ SUNG câu tự soạn bám sát văn bản cho những phần/đoạn văn chưa có câu kiểm tra.
+   - TỔNG CỘNG 15–20 CÂU HỎI (nếu câu gốc nhiều hơn 20 thì giữ nguyên toàn bộ câu gốc, KHÔNG cắt bớt), chia thành 3–4 sections (khối bài tập):
+     (a) "fill_in_blanks" — Điền từ theo ngữ cảnh: viết lại các câu then chốt TRÍCH TỪ NHIỀU PHẦN KHÁC NHAU của bài vào passage_or_content kèm {{blank_1}}, {{blank_2}}...
+     (b) "multiple_choice" — Trắc nghiệm A/B/C/D: đúng 4 lựa chọn dạng "A. ...", "B. ...", "C. ...", "D. ..." và correct_answer trùng khớp 100% một lựa chọn.
+     (c) "multiple_choice" — True / False / Not Given: options CHÍNH XÁC là ["True", "False", "Not Given"] (với tiếng Pháp dùng ["Vrai", "Faux", "Non mentionné"], tiếng Trung dùng ["对", "错", "未提及"]).
+     (d) (tùy chọn) "short_answer" — Trả lời ngắn tối đa 3 từ lấy nguyên văn từ bài.
+   - BẮT BUỘC: MỖI PHẦN và MỖI đề mục / đoạn văn (A, B, C...) trong trang đều phải có ÍT NHẤT 2–3 câu hỏi kiểm tra. Phân bổ đều theo độ dài từng phần; câu hỏi về PHẦN CUỐI BÀI BẮT BUỘC phải xuất hiện.
+   - NGHIÊM CẤM chỉ tạo câu hỏi cho vài đoạn đầu tiên rồi dừng. Trước khi trả kết quả, hãy tự rà soát: có phần/đoạn nào chưa có câu hỏi không? Nếu có -> bổ sung ngay.
+   - Trong mỗi section, sắp xếp câu hỏi theo đúng thứ tự xuất hiện trong văn bản (từ đầu đến cuối), và ghi rõ trong "instruction" khối đó bao phủ đoạn/phần nào.
+   - item_id phải DUY NHẤT trên toàn bài (VD: blank_1..blank_n cho điền từ, mc_1..mc_n cho trắc nghiệm, tfng_1..tfng_n cho True/False/Not Given, sa_1..sa_n cho trả lời ngắn).
+   - Giữ phần analysis và explanation_vi súc tích (2–4 câu) nhưng PHẢI trích dẫn câu/đoạn gốc chứa đáp án để đủ dung lượng cho 15–20 câu.`;
+
 function dataUrlToInlinePart(dataUrl) {
   const match = /^data:([^;]+);base64,(.+)$/.exec(dataUrl || '');
   if (!match) return null;
@@ -560,8 +696,11 @@ export async function parseDocumentToWorksheet({
   answerKeyImages = [],
   answerKeyText = '',
   ragContext = null,
+  coverageMode = false,
+  coverageSegments = [],
 }) {
-  const systemPrompt = `Bạn là Trợ lý Mavis AI của Thamie Study — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
+  const useCoverage = Boolean(coverageMode);
+  const baseSystemPrompt = `Bạn là Trợ lý Mavis AI của Thamie Study — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
 NHIỆM VỤ:
 0. TỰ ĐỘNG NHẬN DIỆN NGÔN NGỮ TÀI LIỆU ("detected_language": "en" | "zh" | "fr") & XỬ LÝ CHUYÊN SÂU THEO TỪNG NGÔN NGỮ:
    - Nếu là TIẾNG PHÁP ("fr" — DELF/DALF, giáo trình ngữ pháp, tiếng Pháp thương mại):
@@ -601,15 +740,27 @@ NHIỆM VỤ:
    - key_vocabulary: Chọn lọc 5–8 từ vựng / cụm từ quan trọng nhất trong bài đọc/bài tập kèm lang ("en" | "zh" | "fr"), phiên âm chuẩn (IPA cho Anh/Pháp, Pinyin có dấu thanh cho Trung), sino_vietnamese (âm Hán Việt cho Trung), loại từ, nghĩa tiếng Việt sát ngữ cảnh và 1 câu ví dụ kèm dịch tiếng Việt.
 7. Bảo toàn đầy đủ số lượng câu trong tài liệu, không bỏ sót câu nào.`;
 
+  const systemPrompt = useCoverage ? `${baseSystemPrompt}${FULL_COVERAGE_PROMPT_BLOCK}` : baseSystemPrompt;
+
+  const safeSegments = Array.isArray(coverageSegments) ? coverageSegments.filter((s) => s?.text) : [];
+
   const parts = [
     {
-      text: 'Hãy phân tích tài liệu bài tập sau đây, đối chiếu kỹ với ngữ cảnh toàn văn & Answer Key (nếu có trong tài liệu RAG), rồi trả về JSON bài tập tương tác đầy đủ theo schema đã quy định.',
+      text: useCoverage
+        ? `Hãy phân tích TOÀN BỘ nội dung buổi học sau đây (đã chia ${safeSegments.length || 'nhiều'} phần tuần tự từ đầu đến cuối), đối chiếu Answer Key (nếu có), rồi trả về JSON gồm 15–20 câu hỏi chia 3–4 khối, phủ kín MỌI phần (mỗi phần/đoạn ít nhất 2–3 câu, kể cả PHẦN CUỐI BÀI).`
+        : 'Hãy phân tích tài liệu bài tập sau đây, đối chiếu kỹ với ngữ cảnh toàn văn & Answer Key (nếu có trong tài liệu RAG), rồi trả về JSON bài tập tương tác đầy đủ theo schema đã quy định.',
     },
   ];
 
   if (textContent && textContent.trim()) {
     parts.push({
       text: `--- NỘI DUNG TRANG BÀI TẬP ĐANG CHỌN ---\n${textContent.trim()}`,
+    });
+  }
+
+  if (useCoverage && safeSegments.length > 0) {
+    parts.push({
+      text: `--- NỘI DUNG BUỔI HỌC ĐÃ CHIA ${safeSegments.length} PHẦN TUẦN TỰ (BẮT BUỘC MỖI PHẦN CÓ ÍT NHẤT 2–3 CÂU HỎI) ---\n${formatCoverageSegmentsForPrompt(safeSegments)}`,
     });
   }
 
@@ -665,17 +816,128 @@ NHIỆM VỤ:
       responseMimeType: 'application/json',
       responseSchema: WORKSHEET_SCHEMA,
       temperature: 0.2,
+      ...(useCoverage ? { maxOutputTokens: 16384 } : {}),
     },
   });
 
   const parsed = parseJsonSafely(response.text);
-  const normalized = normalizeWorksheet(parsed);
+  const normalized = ensureUniqueWorksheetItemIds(normalizeWorksheet(parsed));
   if (!normalized.sections.length) {
     throw new Error(
       'Trợ lý Mavis AI không tìm thấy câu hỏi bài tập rõ ràng trong tài liệu này. Bạn thử chụp rõ nét hơn hoặc dán thêm văn bản nhé!'
     );
   }
   return normalized;
+}
+
+/**
+ * "Tạo thêm bài tập đào sâu (+8 câu)":
+ * Sends the full lesson text (split into sequential parts) + every existing question to Gemini,
+ * asking for 8–10 BRAND-NEW questions focused on paragraphs/details not yet examined.
+ * Returns { sections, key_vocabulary, addedCount } with globally unique item_ids (prefix `deepN_`).
+ */
+export async function generateDeepDiveExercises({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  lessonText = '',
+  worksheet,
+  batchIndex = 1,
+  targetCount = 8,
+}) {
+  const cleanText = String(lessonText || worksheet?.reading_passage_text || '').trim();
+  const fallbackText = (worksheet?.sections || [])
+    .map((s) => s.passage_or_content || '')
+    .filter(Boolean)
+    .join('\n\n');
+  const sourceText = cleanText || fallbackText;
+  if (!sourceText) {
+    throw new Error('Bài này chưa có văn bản gốc để Trợ lý Mavis AI đào sâu thêm câu hỏi.');
+  }
+
+  const segments = buildSequentialCoverageSegments(sourceText, { maxParts: 4, maxTotalChars: 20000 });
+  const existingItems = (worksheet?.sections || []).flatMap((sec) =>
+    (sec.items || []).map((it) => ({
+      type: sec.exercise_type,
+      q: String(it.question_text || it.context_en || '').replace(/\s+/g, ' ').trim().slice(0, 180),
+      a: String(it.correct_answer || '').trim().slice(0, 60),
+    }))
+  );
+  const existingListText = existingItems
+    .slice(0, 80)
+    .map((it, i) => `${i + 1}. [${it.type}] ${it.q || '(điền từ trong đoạn văn)'} → ${it.a}`)
+    .join('\n');
+
+  const safeTarget = Math.max(8, Math.min(10, Number(targetCount) || 8));
+  const systemPrompt = `Bạn là Trợ lý Mavis AI của Thamie Study — chuyên gia ra đề đọc hiểu chuyên sâu (IELTS/TOEIC/THPT, HSK, DELF/DALF).
+NHIỆM VỤ: Sinh thêm ${safeTarget}–10 CÂU HỎI MỚI để đào sâu bài học, chia 2–3 sections.
+QUY TẮC BẮT BUỘC:
+1. Đọc danh sách CÂU HỎI ĐÃ CÓ và xác định những phần/đoạn văn/chi tiết (số liệu, tên riêng, nguyên nhân–kết quả, quan điểm, từ vựng/ngữ pháp khó, ý chính từng đoạn) CHƯA ĐƯỢC KHAI THÁC. Ưu tiên mạnh các phần giữa và cuối bài.
+2. TUYỆT ĐỐI KHÔNG lặp lại hoặc diễn đạt lại câu đã có, không hỏi lại cùng một đáp án.
+3. Mọi đáp án phải kiểm chứng được 100% từ văn bản đã cho (không bịa kiến thức ngoài).
+4. Dùng các dạng: "multiple_choice" A/B/C/D (4 lựa chọn "A. ..."), "multiple_choice" True/False/Not Given (options ["True","False","Not Given"]; Pháp ["Vrai","Faux","Non mentionné"]; Trung ["对","错","未提及"]), "fill_in_blanks" (passage_or_content chứa {{blank_1}}...), hoặc "short_answer" (tối đa 3 từ).
+5. Mỗi câu có đủ hints (2 nấc), context_en (in đậm **đáp án**), context_vi, analysis (trích dẫn câu gốc chứa đáp án, ghi rõ thuộc Phần/đoạn nào) và explanation_vi ngắn gọn bằng tiếng Việt.
+6. instruction mỗi section bắt đầu bằng "Đào sâu: " và nêu rõ khối đó tập trung vào phần/đoạn nào.
+7. item_id duy nhất (deep_mc_1, deep_tf_1, blank_1, deep_sa_1...). reading_passage_text để chuỗi rỗng "", word_bank [] nếu không cần, key_vocabulary có thể chọn 0–4 từ mới chưa xuất hiện.`;
+
+  const parts = [
+    {
+      text: `--- VĂN BẢN BÀI HỌC (ĐÃ CHIA ${segments.length} PHẦN TUẦN TỰ) ---\n${formatCoverageSegmentsForPrompt(segments)}`,
+    },
+    {
+      text: `--- ${existingItems.length} CÂU HỎI ĐÃ CÓ (KHÔNG ĐƯỢC LẶP LẠI) ---\n${existingListText || '(chưa có)'}`,
+    },
+    {
+      text: `Hãy trả về JSON theo schema với ${safeTarget}–10 câu hỏi MỚI, tập trung vào đoạn văn/chi tiết chưa được khai thác.`,
+    },
+  ];
+
+  const response = await callGeminiProxy({
+    apiKey,
+    model,
+    taskType: 'standard',
+    contents: [{ role: 'user', parts }],
+    generationConfig: {
+      systemInstruction: systemPrompt,
+      responseMimeType: 'application/json',
+      responseSchema: WORKSHEET_SCHEMA,
+      temperature: 0.45,
+      maxOutputTokens: 9000,
+    },
+  });
+
+  const parsed = parseJsonSafely(response.text);
+  const normalized = normalizeWorksheet(parsed);
+  const prefixed = ensureUniqueWorksheetItemIds(normalized, `deep${Math.max(1, batchIndex)}_`);
+
+  // Drop accidental duplicates of existing questions (same normalized question text + answer)
+  const existingKeys = new Set(
+    existingItems.map((it) => `${it.q.toLowerCase()}|${it.a.toLowerCase()}`)
+  );
+  const sections = prefixed.sections
+    .map((sec) => {
+      if (sec.exercise_type === 'fill_in_blanks') return sec;
+      const items = sec.items.filter((it) => {
+        const key = `${String(it.question_text || '').replace(/\s+/g, ' ').trim().slice(0, 180).toLowerCase()}|${String(it.correct_answer || '').trim().slice(0, 60).toLowerCase()}`;
+        return !existingKeys.has(key);
+      });
+      return { ...sec, items };
+    })
+    .filter((sec) => sec.items.length > 0)
+    .map((sec) => ({
+      ...sec,
+      instruction: /^đào sâu/i.test(sec.instruction) ? sec.instruction : `Đào sâu: ${sec.instruction}`,
+    }));
+
+  const addedCount = sections.reduce((sum, s) => sum + s.items.length, 0);
+  if (addedCount === 0) {
+    throw new Error('Trợ lý Mavis AI chưa tìm được chi tiết mới để hỏi thêm. Bạn thử lại sau giây lát nhé!');
+  }
+
+  return {
+    sections,
+    key_vocabulary: prefixed.key_vocabulary || [],
+    addedCount,
+  };
 }
 
 /**
@@ -1493,6 +1755,22 @@ export async function analyzeBookUnitsWithAI({
               type: SCHEMA_TYPE.NUMBER,
               description: '1-based PDF page number where this unit ends (inclusive)',
             },
+            lesson_type: {
+              type: SCHEMA_TYPE.STRING,
+              enum: [
+                'listening',
+                'reading',
+                'writing',
+                'speaking',
+                'grammar',
+                'vocabulary',
+                'intro',
+                'answer_key',
+                'mixed',
+              ],
+              description:
+                'Skill type of this lesson. Use "listening" ONLY for genuine listening sections; "intro" for Introduction/Overview/Contents/How to use; "answer_key" for Answer Keys/Tapescripts/Transcripts.',
+            },
             matched_audio_files: {
               type: SCHEMA_TYPE.ARRAY,
               description:
@@ -1500,7 +1778,14 @@ export async function analyzeBookUnitsWithAI({
               items: { type: SCHEMA_TYPE.STRING },
             },
           },
-          required: ['unit_title', 'summary', 'start_page', 'end_page', 'matched_audio_files'],
+          required: [
+            'unit_title',
+            'summary',
+            'start_page',
+            'end_page',
+            'lesson_type',
+            'matched_audio_files',
+          ],
         },
       },
     },
@@ -1512,8 +1797,9 @@ export async function analyzeBookUnitsWithAI({
       ? `\n5. TỰ ĐỘNG GHÉP FILE NGHE AUDIO CHO TỪNG BÀI LISTENING (RẤT QUAN TRỌNG):
    - Thư mục cuốn sách có sẵn ${cleanAudioNames.length} file Audio sau (CHỈ ĐƯỢC chọn đúng tên chính xác từ danh sách này, TUYỆT ĐỐI không tự bịa tên khác):
      ${JSON.stringify(cleanAudioNames)}
-   - Với mỗi đơn vị bài học dạng Listening / Nghe hiểu (Tiếng Anh: Listening/Section; Tiếng Pháp: Compréhension orale / Écoute / Piste / Audio; Tiếng Trung: 听力 / Nghe hiểu HSK), hãy điền tên file MP3 khớp chính xác vào mảng "matched_audio_files" (VD: ["Test 1 - Section 1.mp3"] hoặc ["Piste 01.mp3"]).
-   - Nếu đơn vị bài học đó là Reading / Compréhension écrite / 阅读, Writing / Production écrite, Grammar / Grammaire, Tapescript hoặc Answer Key / Corrigés (không phải bài nghe), BẮT BUỘC trả mảng rỗng [].
+   - Với mỗi đơn vị bài học dạng Listening / Nghe hiểu (lesson_type = "listening"; Tiếng Anh: Listening/Section/Part/Track; Tiếng Pháp: Compréhension orale / Écoute / Piste / Audio; Tiếng Trung: 听力 / Nghe hiểu HSK), hãy điền tên file MP3 khớp chính xác vào mảng "matched_audio_files" (VD: ["Test 1 - Section 1.mp3"] hoặc ["Piste 01.mp3"]).
+   - KHỚP ĐÚNG SỐ ĐỀ / UNIT: file "Test 1 - Section 1.mp3" CHỈ được gắn vào buổi Listening của Test 1 (VD: "Practice Test 1 - Listening" hoặc "Test 1 - Listening Section 1"), TUYỆT ĐỐI không đẩy nhầm lên các buổi phía trước hay sang Test khác.
+   - Nếu đơn vị bài học đó là Introduction / Overview / Mục lục / How to use (lesson_type = "intro"), Reading / Compréhension écrite / 阅读, Writing / Production écrite, Speaking, Grammar / Grammaire, Vocabulary, Tapescript hoặc Answer Key / Corrigés (không phải bài nghe), BẮT BUỘC trả mảng rỗng [].
    - Nếu sách là dạng Cambridge IELTS, DELF/DALF hoặc HSK có đủ bài Nghe + Đọc + Viết cho từng Đề/Chương, hãy tách riêng buổi Nghe khỏi buổi Đọc để ghép file nghe thật chuẩn xác!`
       : '\n5. Không có danh sách file Audio đính kèm -> trả mảng rỗng [] cho trường matched_audio_files ở tất cả các đơn vị.';
 
@@ -1529,7 +1815,7 @@ NHIỆM VỤ:
 1. Tự động nhận diện ngôn ngữ chính của cuốn sách ("detected_language": "en" | "zh" | "fr") và ghi tên môn thật chuẩn vào "subject" (VD: "Tiếng Pháp DELF", "Tiếng Pháp thương mại", "Tiếng Trung HSK", "Tiếng Anh IELTS").
 2. Dựa vào Mục lục (10 trang đầu) và tiêu đề các trang dưới đây, hãy tách cuốn sách thành các đơn vị bài học (Unit / Dossier / Leçon / Chương / 课 / Test / Listening / Reading) hợp lý và tuần tự từ đầu đến cuối sách.
 3. Mỗi đơn vị bài học phải có start_page và end_page nằm trong khoảng [1, ${totalPages}] với start_page <= end_page. Lưu ý: số trang in trên mục lục có thể lệch vài trang so với số trang PDF thực tế — hãy đối chiếu thêm tiêu đề các trang PDF để căn chỉnh chuẩn xác nhất.
-4. Gợi ý số lượng đơn vị bài học nên nằm gần khoảng ${Math.min(Math.max(4, targetSessions), 40)} đơn vị. Viết summary ngắn gọn 1 câu bằng tiếng Việt tự nhiên nêu rõ trọng tâm bài học (với sách Tiếng Pháp ghi rõ chủ điểm ngữ pháp/giao tiếp/DELF; với Tiếng Trung ghi rõ chủ điểm HSK/chữ Hán; với Tiếng Anh ghi rõ kỹ năng IELTS/ngữ pháp).${audioInstructionBlock}`,
+4. CHIA NHỎ VỪA SỨC (1–2 TRANG / BUỔI): mỗi đơn vị bài học nên dài trung bình 1–2 trang PDF (tối đa 3 trang nếu là một bài đọc liền mạch không thể tách). MỖI Listening Section / Part và MỖI Reading Passage phải là MỘT đơn vị riêng (VD: "Test 1 - Listening Section 1", "Test 1 - Reading Passage 2"). Tuyệt đối không dồn 5–6 trang vào một buổi gây quá tải. Gán chính xác "lesson_type" cho từng đơn vị. Gợi ý số lượng đơn vị khoảng ${Math.min(Math.max(4, Math.ceil(totalPages / 2)), 100)} đơn vị (có thể nhiều hơn số buổi học dự kiến — hệ thống sẽ tự cân đối). Viết summary ngắn gọn 1 câu bằng tiếng Việt tự nhiên nêu rõ trọng tâm bài học (với sách Tiếng Pháp ghi rõ chủ điểm ngữ pháp/giao tiếp/DELF; với Tiếng Trung ghi rõ chủ điểm HSK/chữ Hán; với Tiếng Anh ghi rõ kỹ năng IELTS/ngữ pháp).${audioInstructionBlock}`,
     },
   ];
 
@@ -1560,6 +1846,7 @@ NHIỆM VỤ:
       responseMimeType: 'application/json',
       responseSchema: schema,
       temperature: 0.2,
+      maxOutputTokens: 8192,
     },
   });
 
@@ -1602,6 +1889,7 @@ NHIỆM VỤ:
       return {
         unit_title: String(u?.unit_title || `Bài học ${idx + 1}`).trim(),
         summary: String(u?.summary || 'Luyện tập kiến thức trọng tâm trong phần này.').trim(),
+        lesson_type: String(u?.lesson_type || '').trim().toLowerCase(),
         start_page: start,
         end_page: end,
         matched_audio_files: resolveMatchedAudio(u?.matched_audio_files),
@@ -1610,12 +1898,18 @@ NHIỆM VỤ:
     .filter((u) => u.start_page <= totalPages)
     .sort((a, b) => a.start_page - b.start_page);
 
+  // Deterministic post-validation: strictly strip audio from non-Listening units
+  // and match normalized filenames (Test / Unit / Section / Part / Track) accurately.
+  const verifiedUnits = smartMatchAudioFilesToSessions(cleanedUnits, cleanAudioNames, {
+    preferExistingValid: true,
+  });
+
   return {
     subject: String(data?.subject || 'Tổng hợp').trim(),
     detected_language: ['en', 'zh', 'fr'].includes(String(data?.detected_language || '').toLowerCase())
       ? String(data.detected_language).toLowerCase()
       : 'en',
-    units: cleanedUnits,
+    units: verifiedUnits,
   };
 }
 
