@@ -367,6 +367,97 @@ export async function extractPdfPageRangeForExercise(pdfDoc, startPage, endPage)
   };
 }
 
+/**
+ * Extracts rawText for EVERY session in a PDF roadmap in a single pass (each unique PDF page is read once)
+ * so every day's text can be synced to Firestore `users/{uid}/roadmaps/{roadmapId}/dayContents/{dayNumber}`.
+ * Also detects compact Answer Key text from the end of the book for cross-device AI RAG verification.
+ */
+export async function extractAllRoadmapDaysRawText(pdfDoc, sessions = [], onProgress = null) {
+  if (!pdfDoc || !Array.isArray(sessions) || sessions.length === 0) {
+    return { dayItems: [], nonEmptyDaysCount: 0, totalDaysCount: 0 };
+  }
+
+  const numPages = pdfDoc.numPages || 1;
+  const neededPages = new Set();
+
+  sessions.forEach((s) => {
+    const startP = Math.max(1, Math.min(numPages, Number(s.startPage) || 1));
+    const endP = Math.max(startP, Math.min(numPages, Number(s.endPage) || startP));
+    for (let p = startP; p <= endP; p++) {
+      neededPages.add(p);
+    }
+  });
+
+  // Also inspect the tail pages (up to last 8 pages) for Answer Key verification on mobile
+  const tailStart = Math.max(1, numPages - 7);
+  for (let p = tailStart; p <= numPages; p++) {
+    neededPages.add(p);
+  }
+
+  const sortedPages = Array.from(neededPages).sort((a, b) => a - b);
+  const pageTextMap = new Map();
+  const totalPagesToRead = sortedPages.length;
+
+  for (let i = 0; i < sortedPages.length; i++) {
+    const p = sortedPages[i];
+    const txt = await extractPageTextLines(pdfDoc, p);
+    if (txt) {
+      pageTextMap.set(p, txt);
+    }
+    if (typeof onProgress === 'function' && (i % 3 === 0 || i === sortedPages.length - 1)) {
+      onProgress({
+        phase: 'extract',
+        completed: i + 1,
+        total: totalPagesToRead,
+      });
+    }
+  }
+
+  // Collect compact Answer Key context once if the book contains answer keys near the end
+  const answerKeyChunks = [];
+  for (let p = tailStart; p <= numPages; p++) {
+    const txt = pageTextMap.get(p) || '';
+    if (txt && looksLikeAnswerKeyPage(txt)) {
+      answerKeyChunks.push(`[Trang đáp án ${p}]\n${txt}`);
+    }
+  }
+  const sharedAnswerKeyContext = answerKeyChunks.join('\n\n').slice(0, 14000);
+
+  let nonEmptyDaysCount = 0;
+  const dayItems = sessions.map((s, idx) => {
+    const dayNumber = Number(s.sessionIndex) || idx + 1;
+    const startPage = Math.max(1, Math.min(numPages, Number(s.startPage) || 1));
+    const endPage = Math.max(startPage, Math.min(numPages, Number(s.endPage) || startPage));
+
+    const parts = [];
+    for (let p = startPage; p <= endPage; p++) {
+      const txt = pageTextMap.get(p);
+      if (txt) {
+        parts.push(`[Trang ${p}]\n${txt}`);
+      }
+    }
+    const rawText = parts.join('\n\n').slice(0, 120000);
+    if (rawText.trim().length > 0) {
+      nonEmptyDaysCount += 1;
+    }
+
+    return {
+      dayNumber,
+      startPage,
+      endPage,
+      unitTitle: String(s.unitTitle || `Ngày ${dayNumber}`).trim(),
+      rawText,
+      answerKeyContext: sharedAnswerKeyContext,
+    };
+  });
+
+  return {
+    dayItems,
+    nonEmptyDaysCount,
+    totalDaysCount: dayItems.length,
+  };
+}
+
 const ANSWER_KEY_REGEX =
   /\b(answer\s*key|answers\s*key|key\s*to\s*exercises?|suggested\s*answers?|model\s*answers?|listening\s*and\s*reading\s*answer|đáp\s*án|lời\s*giải|bảng\s*đáp\s*án|key\s*:)\b/i;
 

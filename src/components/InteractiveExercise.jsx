@@ -2617,13 +2617,39 @@ export default function InteractiveExercise({
                     </div>
                   </>
                 ) : (
-                  <div className="flex-1 overflow-y-auto rounded-xl bg-[#FFFDF5] border border-[#EFE2D2] p-4">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#8C6D5D] mb-2">
-                      <FileText className="w-3.5 h-3.5" /> Tài liệu này được nhập từ văn bản/Word (không có ảnh PDF)
-                    </div>
-                    <pre className="text-xs sm:text-sm text-[#5C4033] whitespace-pre-wrap font-sans leading-relaxed">
-                      {sourcePreview?.text || readingPassageText}
-                    </pre>
+                  <div className="flex-1 overflow-y-auto rounded-xl bg-[#FFFDF5] dark:bg-slate-900/70 border border-[#EFE2D2] dark:border-white/10 p-4 space-y-3">
+                    {documentRecord?.isRoadmapDay ||
+                    sourcePreview?.type === 'pdf' ||
+                    sourcePreview?.cloudTextOnly ? (
+                      <div className="p-3.5 rounded-xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-400/30 text-sky-900 dark:text-sky-100 space-y-2">
+                        <div className="flex items-center gap-1.5 text-xs font-black">
+                          <FileText className="w-4 h-4 text-sky-600 dark:text-sky-300 shrink-0" />
+                          <span>Ảnh gốc lưu trên máy tải sách</span>
+                        </div>
+                        <p className="text-xs font-medium text-sky-800/90 dark:text-sky-200/90 leading-relaxed">
+                          Thiết bị hiện tại chưa lưu file PDF gốc. Toàn bộ văn bản bài đọc và câu hỏi đã được đồng bộ đầy đủ từ đám mây — bạn có thể xem ở tab <strong>Văn bản bài đọc</strong> và làm bài bình thường!
+                        </p>
+                        {hasReadableText && (
+                          <button
+                            type="button"
+                            onClick={() => setLeftPanelTab('reading')}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold transition-colors"
+                          >
+                            <BookOpen className="w-3.5 h-3.5" />
+                            Mở Văn bản bài đọc
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-[#8C6D5D] dark:text-slate-300">
+                        <FileText className="w-3.5 h-3.5" /> Tài liệu này được nhập từ văn bản/Word (không có ảnh PDF)
+                      </div>
+                    )}
+                    {(sourcePreview?.text || readingPassageText) && (
+                      <pre className="text-xs sm:text-sm text-[#5C4033] dark:text-slate-100 whitespace-pre-wrap font-sans leading-relaxed">
+                        {sourcePreview?.text || readingPassageText}
+                      </pre>
+                    )}
                   </div>
                 )}
               </div>

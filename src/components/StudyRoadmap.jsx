@@ -53,6 +53,7 @@ import {
   extractPdfTocAndHeaders,
   extractPdfPageRangeForExercise,
   extractFullPdfRagContext,
+  extractAllRoadmapDaysRawText,
 } from '../utils/fileParser';
 import {
   saveRoadmapToDB,
@@ -76,6 +77,8 @@ import {
   deleteUserRoadmapFromCloud,
   saveRoadmapDayExerciseToCloud,
   loadRoadmapDayExerciseFromCloud,
+  saveRoadmapDayContentsBatchToCloud,
+  loadRoadmapDayContentFromCloud,
 } from '../services/userDataService';
 import {
   ACCEPTED_AUDIO_EXTENSIONS,
@@ -196,6 +199,9 @@ function ensureValidRoadmapSchedule(rawRecord) {
       ? rawRecord.folderAudioLibrary
       : [],
     aiSplit: Boolean(rawRecord.aiSplit),
+    cloudTextReady: Boolean(rawRecord.cloudTextReady),
+    cloudSyncedDaysCount: Number(rawRecord.cloudSyncedDaysCount) || 0,
+    cloudSyncedAt: rawRecord.cloudSyncedAt || '',
     sessions: normalizedSessions,
     createdAt: rawRecord.createdAt || new Date().toISOString(),
     updatedAt: rawRecord.updatedAt || rawRecord.createdAt || new Date().toISOString(),
@@ -540,6 +546,8 @@ export default function StudyRoadmap({
   const [localAssetsMap, setLocalAssetsMap] = useState({}); // { [roadmapId]: { hasPdfBlob, hasAllAudio, missingAudioCount } }
   const [relinkingRoadmapId, setRelinkingRoadmapId] = useState(null);
   const [relinkBusy, setRelinkBusy] = useState(false);
+  // Firestore dayContents cloud sync state (extracts rawText + cached lessons for all days -> Firestore)
+  const [cloudSyncingState, setCloudSyncingState] = useState(null); // { roadmapId, message, completed, total }
 
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
@@ -848,6 +856,11 @@ export default function StudyRoadmap({
       const nextStatus = await checkLocalAssetsForRoadmap(roadmap.id, expectedIds);
       setLocalAssetsMap((prev) => ({ ...prev, [roadmap.id]: nextStatus }));
       setRelinkingRoadmapId(null);
+
+      // Auto-sync extracted rawText to Firestore if user just relinked PDF on a signed-in device and cloud text isn't synced yet
+      if (relinkedPdf && authUserId && !roadmap.cloudTextReady) {
+        syncRoadmapDaysTextToCloud(roadmap, { silent: true }).catch(() => {});
+      }
 
       if (relinkedPdf && relinkedAudioCount > 0) {
         onNotify?.(
@@ -1311,10 +1324,19 @@ export default function StudyRoadmap({
 
       onNotify?.(
         folderAudioLibrary.length > 0
-          ? `Đã lưu lộ trình "${scheduleRecord.title}" cùng ${folderAudioLibrary.length} file MP3! Đang dựng sẵn bài Ngày 1 (các ngày sau tạo khi bấm học) 🚀🎧`
-          : `Đã lưu lộ trình "${scheduleRecord.title}"! Đang dựng sẵn bài tập Ngày 1 trong nền (Ngày 2+ tạo khi mở) 🚀`,
+          ? `Đã lưu lộ trình "${scheduleRecord.title}" cùng ${folderAudioLibrary.length} file MP3! Đang đồng bộ nội dung chữ các ngày lên mây & dựng sẵn Ngày 1 🚀🎧`
+          : `Đã lưu lộ trình "${scheduleRecord.title}"! Đang đồng bộ nội dung chữ các ngày lên mây & dựng sẵn Ngày 1 🚀`,
         'success'
       );
+
+      // Automatically extract & push rawText of ALL study days to Firestore `dayContents/{dayNumber}`
+      // so the learner can open & generate exercises for EVERY day on mobile without the original PDF!
+      if (authUserId) {
+        syncRoadmapDaysTextToCloud(scheduleRecord, {
+          pdfBlobOverride: pdfBlob,
+          silent: true,
+        }).catch(() => {});
+      }
 
       // Lazy Generation Strategy: Pre-generate ONLY Day 1 right after creation; Days 2+ remain strictly on-demand!
       const dayOneSession = scheduleRecord.sessions?.[0];
@@ -1702,8 +1724,157 @@ export default function StudyRoadmap({
     );
   };
 
+  // Syncs rawText (extracted from local IndexedDB PDF) + any already-generated lessons of EVERY day
+  // to Firestore `users/{uid}/roadmaps/{roadmapId}/dayContents/{dayNumber}` so mobile devices work without the PDF!
+  const syncRoadmapDaysTextToCloud = async (
+    roadmap,
+    { pdfBlobOverride = null, silent = false } = {}
+  ) => {
+    if (!roadmap?.id) return false;
+    if (!authUserId) {
+      if (!silent) {
+        onNotify?.('Vui lòng đăng nhập tài khoản trước khi đồng bộ bài học lên mây nhé!', 'info');
+      }
+      return false;
+    }
+    if (cloudSyncingState?.roadmapId === roadmap.id) return false;
+
+    const sessions = Array.isArray(roadmap.sessions) ? roadmap.sessions : [];
+    if (sessions.length === 0) return false;
+
+    setCloudSyncingState({
+      roadmapId: roadmap.id,
+      message: 'Đang đọc file PDF...',
+      completed: 0,
+      total: sessions.length,
+    });
+
+    try {
+      const pdfBlob =
+        pdfBlobOverride || (await getRoadmapByIdFromDB(roadmap.id).catch(() => null))?.pdfBlob;
+      if (!pdfBlob) {
+        if (!silent) {
+          onNotify?.(
+            'Thiết bị này chưa có file PDF gốc trong bộ nhớ. Hãy bấm nút này trên máy tính đã tải sách lên nhé!',
+            'info'
+          );
+        }
+        return false;
+      }
+
+      const { pdfDoc } = await loadPdfDocument(pdfBlob, roadmap.fileName);
+      const { dayItems, nonEmptyDaysCount, totalDaysCount } = await extractAllRoadmapDaysRawText(
+        pdfDoc,
+        sessions,
+        ({ completed, total }) => {
+          setCloudSyncingState({
+            roadmapId: roadmap.id,
+            message: `Trích xuất trang (${completed}/${total})...`,
+            completed,
+            total,
+          });
+        }
+      );
+
+      // Also bundle any locally cached AI exercises (`generatedLesson`) for each day
+      let cachedLessonsCount = 0;
+      const enrichedItems = await Promise.all(
+        dayItems.map(async (item) => {
+          try {
+            const localDoc = await getRoadmapDayExerciseFromDB(roadmap.id, item.dayNumber);
+            if (localDoc) {
+              cachedLessonsCount += 1;
+              return { ...item, generatedLesson: localDoc };
+            }
+          } catch {
+            // ignore per-day IDB error
+          }
+          return item;
+        })
+      );
+
+      setCloudSyncingState({
+        roadmapId: roadmap.id,
+        message: `Đang đẩy lên mây (0/${enrichedItems.length})...`,
+        completed: 0,
+        total: enrichedItems.length,
+      });
+
+      const { syncedCount } = await saveRoadmapDayContentsBatchToCloud(
+        authUserId,
+        roadmap.id,
+        enrichedItems,
+        ({ completed, total }) => {
+          setCloudSyncingState({
+            roadmapId: roadmap.id,
+            message: `Đang đẩy lên mây (${completed}/${total})...`,
+            completed,
+            total,
+          });
+        }
+      );
+
+      const nowIso = new Date().toISOString();
+      const cloudMetaPatch = {
+        cloudTextReady: nonEmptyDaysCount > 0 || cachedLessonsCount > 0,
+        cloudSyncedDaysCount: Math.max(nonEmptyDaysCount, cachedLessonsCount),
+        cloudSyncedAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      setRoadmaps((prev) =>
+        prev.map((r) => {
+          if (r.id !== roadmap.id) return r;
+          const updated = { ...r, ...cloudMetaPatch };
+          updateRoadmapInDB(roadmap.id, cloudMetaPatch).catch(() => {});
+          saveUserRoadmapToCloud(authUserId, updated).catch(() => {});
+          return updated;
+        })
+      );
+
+      if (!silent) {
+        if (nonEmptyDaysCount === 0 && cachedLessonsCount === 0) {
+          onNotify?.(
+            `File PDF "${roadmap.fileName}" là bản scan ảnh (không có lớp chữ văn bản). Bạn hãy mở trước bài tập trên máy tính để đồng bộ bài tập đã tạo lên mây nhé!`,
+            'info'
+          );
+        } else {
+          playSuccess();
+          onNotify?.(
+            `☁️ Đã đồng bộ ${syncedCount}/${totalDaysCount} ngày học${
+              cachedLessonsCount > 0 ? ` (kèm ${cachedLessonsCount} bài tập AI đã tạo)` : ''
+            } lên Firestore! Giờ bạn có thể mở học mọi ngày trên điện thoại.`,
+            'success'
+          );
+        }
+      } else if (nonEmptyDaysCount > 0) {
+        onNotify?.(
+          `☁️ Đã đồng bộ sẵn nội dung chữ ${nonEmptyDaysCount}/${totalDaysCount} ngày lên mây — đăng nhập trên điện thoại là học được mọi ngày!`,
+          'success'
+        );
+      }
+
+      return true;
+    } catch (err) {
+      if (!silent) {
+        onNotify?.(
+          err?.message || 'Chưa thể đồng bộ nội dung lộ trình lên mây lúc này. Bạn thử lại nhé!',
+          'error'
+        );
+      }
+      return false;
+    } finally {
+      setCloudSyncingState((prev) => (prev?.roadmapId === roadmap.id ? null : prev));
+    }
+  };
+
   // Shared deduplicated Lazy Day Generator (used both for Day 1 pre-gen and on-demand Day N opening)
-  const generateAndCacheRoadmapDay = async (roadmap, session, { silent = false } = {}) => {
+  // Works BOTH with local PDF in IndexedDB AND on mobile devices without PDF via Firestore `dayContents/{dayNumber}.rawText`!
+  const generateAndCacheRoadmapDay = async (
+    roadmap,
+    session,
+    { silent = false, cloudDayContent = null, fallbackText = '' } = {}
+  ) => {
     const dedupeKey = `${roadmap.id}_day_${session.sessionIndex}`;
     if (inFlightDayGenRef.current.has(dedupeKey)) {
       return inFlightDayGenRef.current.get(dedupeKey);
@@ -1714,33 +1885,85 @@ export default function StudyRoadmap({
     const run = (async () => {
       if (!silent) {
         setLoadingSessionMessage(
-          `Đang lấy sách từ IndexedDB và cắt Trang ${session.startPage}–${session.endPage}...`
+          `Đang chuẩn bị nội dung Ngày ${session.sessionIndex} (Trang ${session.startPage}–${session.endPage})...`
         );
       }
-      const dbRecord = await getRoadmapByIdFromDB(roadmap.id);
-      if (!dbRecord?.pdfBlob) {
-        if (!silent) setRelinkingRoadmapId(roadmap.id);
-        throw new Error(
-          'File PDF gốc chưa có trên thiết bị này. Hãy bấm nút "📂 Chọn lại file PDF/MP3 gốc" ở phía trên để gắn lại sách rồi mở bài học nhé!'
-        );
+      const dbRecord = await getRoadmapByIdFromDB(roadmap.id).catch(() => null);
+      let extracted = null;
+      let ragContext = null;
+      let safeDayText = '';
+      let isCloudTextOnly = false;
+
+      if (dbRecord?.pdfBlob) {
+        if (!silent) {
+          setLoadingSessionMessage(
+            `Đang lấy sách từ IndexedDB và cắt Trang ${session.startPage}–${session.endPage}...`
+          );
+        }
+        const { pdfDoc } = await loadPdfDocument(dbRecord.pdfBlob, roadmap.fileName);
+        const dayPages = [];
+        for (let p = session.startPage; p <= session.endPage; p++) dayPages.push(p);
+
+        const [pdfExtracted, pdfRagContext] = await Promise.all([
+          extractPdfPageRangeForExercise(pdfDoc, session.startPage, session.endPage),
+          extractFullPdfRagContext(pdfDoc, dayPages),
+        ]);
+
+        extracted = pdfExtracted;
+        ragContext = pdfRagContext;
+        safeDayText = isTrialActive
+          ? String(extracted.extractedText || '').slice(0, PLAN_CATALOG.trial.maxTrialChars)
+          : String(extracted.extractedText || '');
+      } else {
+        // Mobile / secondary device WITHOUT local PDF: read pre-synced `rawText` from Firestore `dayContents/{dayNumber}`!
+        let resolvedCloud = cloudDayContent;
+        if (!resolvedCloud && authUserId) {
+          if (!silent) {
+            setLoadingSessionMessage(
+              `Đang tải nội dung văn bản Ngày ${session.sessionIndex} từ Firestore...`
+            );
+          }
+          resolvedCloud = await loadRoadmapDayContentFromCloud(
+            authUserId,
+            roadmap.id,
+            session.sessionIndex
+          );
+        }
+
+        const cloudRawText = String(resolvedCloud?.rawText || fallbackText || '').trim();
+        if (!cloudRawText) {
+          if (!silent) setRelinkingRoadmapId(roadmap.id);
+          throw new Error(
+            'Nội dung chữ ngày học này chưa được đồng bộ lên mây và file PDF gốc chưa có trên máy này. Hãy bấm "☁️ Đồng bộ bài học lên mây" trên máy đã tải sách, hoặc chọn lại file PDF gốc tại đây!'
+          );
+        }
+
+        isCloudTextOnly = true;
+        safeDayText = isTrialActive
+          ? cloudRawText.slice(0, PLAN_CATALOG.trial.maxTrialChars)
+          : cloudRawText;
+        extracted = {
+          startPage: resolvedCloud?.startPage || session.startPage,
+          endPage: resolvedCloud?.endPage || session.endPage,
+          images: [],
+          extractedText: safeDayText,
+        };
+        if (resolvedCloud?.answerKeyContext) {
+          ragContext = {
+            totalPdfPages: roadmap.totalPages || null,
+            detectedAnswerKeyPages: [],
+            passageContext: safeDayText.slice(0, 6000),
+            answerKeyContext: resolvedCloud.answerKeyContext,
+            fullText: '',
+          };
+        }
       }
-
-      const { pdfDoc } = await loadPdfDocument(dbRecord.pdfBlob, roadmap.fileName);
-      const dayPages = [];
-      for (let p = session.startPage; p <= session.endPage; p++) dayPages.push(p);
-
-      const [extracted, ragContext] = await Promise.all([
-        extractPdfPageRangeForExercise(pdfDoc, session.startPage, session.endPage),
-        extractFullPdfRagContext(pdfDoc, dayPages),
-      ]);
-
-      const safeDayText = isTrialActive
-        ? String(extracted.extractedText || '').slice(0, PLAN_CATALOG.trial.maxTrialChars)
-        : extracted.extractedText;
 
       if (!silent) {
         setLoadingSessionMessage(
-          `Trợ lý Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
+          isCloudTextOnly
+            ? `☁️ Đã lấy văn bản từ mây — Mavis AI đang tạo bài tập Ngày ${session.sessionIndex} (Trang ${extracted.startPage}–${extracted.endPage})...`
+            : `Trợ lý Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
         );
       }
       const coverageSegments = buildSequentialCoverageSegments(safeDayText, {
@@ -1782,6 +2005,7 @@ export default function StudyRoadmap({
           fileName: `${roadmap.fileName} (Trang ${extracted.startPage}–${extracted.endPage})`,
           images: extracted.images,
           text: safeDayText,
+          ...(isCloudTextOnly ? { cloudTextOnly: true } : {}),
         },
         worksheet: enrichedWorksheet,
         userAnswers: {},
@@ -1792,9 +2016,13 @@ export default function StudyRoadmap({
 
       await saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, docRecord);
       if (authUserId) {
-        saveRoadmapDayExerciseToCloud(authUserId, roadmap.id, session.sessionIndex, docRecord).catch(
-          () => {}
-        );
+        saveRoadmapDayExerciseToCloud(authUserId, roadmap.id, session.sessionIndex, docRecord, {
+          startPage: extracted.startPage,
+          endPage: extracted.endPage,
+          unitTitle: session.unitTitle,
+          rawText: safeDayText,
+          answerKeyContext: ragContext?.answerKeyContext || '',
+        }).catch(() => {});
       }
       setRoadmaps((prev) =>
         prev.map((r) => {
@@ -1822,7 +2050,7 @@ export default function StudyRoadmap({
     }
   };
 
-  // Lazy-load Day Exercise -> Check Cache (0 tokens, allowed even in Soft-Lock!) -> Check Soft-Lock/Quota -> Generate -> Cache
+  // Lazy-load Day Exercise -> Check IndexedDB -> Check Firestore dayContents/{dayNumber} -> Generate (from local PDF OR cloud rawText!) -> Save both
   const handleOpenDayExercise = async (roadmap, session) => {
     if (loadingSessionIndex !== null) return;
 
@@ -1832,18 +2060,21 @@ export default function StudyRoadmap({
     try {
       const rawCachedDoc = await getRoadmapDayExerciseFromDB(roadmap.id, session.sessionIndex);
       let cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
+      let cloudContent = null;
 
-      // Cross-device sync: if local IndexedDB doesn't have this day's JSON yet, check Firestore!
+      // Cross-device sync: check Firestore `dayContents/{dayNumber}` for generatedLesson AND rawText!
       if (!cachedDoc && authUserId) {
-        setLoadingSessionMessage(`Đang kiểm tra bài tập Ngày ${session.sessionIndex} đã đồng bộ trên Firestore...`);
-        const cloudDoc = await loadRoadmapDayExerciseFromCloud(
+        setLoadingSessionMessage(
+          `Đang kiểm tra bài học Ngày ${session.sessionIndex} trên Firestore...`
+        );
+        cloudContent = await loadRoadmapDayContentFromCloud(
           authUserId,
           roadmap.id,
           session.sessionIndex
         );
-        if (cloudDoc) {
-          cachedDoc = cloudDoc;
-          saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, cloudDoc).catch(() => {});
+        if (cloudContent?.generatedLesson) {
+          cachedDoc = cloudContent.generatedLesson;
+          saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, cachedDoc).catch(() => {});
         }
       }
 
@@ -1885,6 +2116,7 @@ export default function StudyRoadmap({
 
       const { docRecord, extracted } = await generateAndCacheRoadmapDay(roadmap, session, {
         silent: false,
+        cloudDayContent: cloudContent,
       });
 
       setActiveSessionContext({
@@ -1894,7 +2126,7 @@ export default function StudyRoadmap({
       });
       window.scrollTo({ top: 0, behavior: 'smooth' });
       onNotify?.(
-        `Đã dựng xong bài tập Ngày ${session.sessionIndex} (Trang ${extracted.startPage}–${extracted.endPage}) và lưu cache (lần sau mở lại 0 token)! ✨`,
+        `Đã dựng xong bài tập Ngày ${session.sessionIndex} (Trang ${extracted.startPage}–${extracted.endPage}) và đồng bộ lên mây (lần sau mở lại 0 token)! ✨`,
         'success'
       );
     } catch (err) {
@@ -2247,9 +2479,13 @@ export default function StudyRoadmap({
         clearExerciseDraft(documentRecord.id);
       }
 
-      // 2. Regenerate full-coverage 15–20 questions from the original PDF pages
+      // 2. Regenerate full-coverage 15–20 questions from local PDF OR cloud rawText (seamless on mobile!)
       const { docRecord, extracted } = await generateAndCacheRoadmapDay(roadmap, session, {
         silent: true,
+        fallbackText:
+          documentRecord?.sourcePreview?.text ||
+          documentRecord?.worksheet?.reading_passage_text ||
+          '',
       });
 
       const preservedAudio =
@@ -2344,11 +2580,70 @@ export default function StudyRoadmap({
     if (!assets || (assets.hasPdfBlob && assets.hasAllAudio)) return null;
 
     const isExpanded = relinkingRoadmapId === rm.id;
+    const isCloudReady = Boolean(rm.cloudTextReady);
+
+    // If cloud rawText is already synced and no MP3s are missing, show a calm, positive cloud-ready bar instead of a missing-file warning!
+    if (!assets.hasPdfBlob && assets.hasAllAudio && isCloudReady) {
+      return (
+        <div className="mt-3 p-3 rounded-2xl bg-sky-50/90 dark:bg-sky-950/35 border border-sky-200 dark:border-sky-400/30 space-y-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0">
+              <Cloud className="w-4 h-4 text-sky-600 dark:text-sky-300 shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-sky-900 dark:text-sky-100">
+                  ☁️ Đã đồng bộ sẵn nội dung chữ lên mây — mở học &amp; tạo bài tập mọi ngày bình thường!
+                </div>
+                <p className="text-[11px] font-semibold text-sky-700/90 dark:text-sky-300/90">
+                  Ảnh PDF gốc lưu trên máy tải sách; bạn chỉ cần gắn lại PDF nếu muốn xem trang ảnh gốc tại đây.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={relinkBusy}
+              onClick={() => setRelinkingRoadmapId(isExpanded ? null : rm.id)}
+              className="btn-cream px-3 py-1.5 text-[11px] shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              Gắn PDF gốc (tùy chọn)
+            </button>
+          </div>
+
+          {isExpanded && (
+            <div className="pt-2 border-t border-sky-200/80 dark:border-sky-400/20 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={relinkBusy}
+                onClick={() => relinkPdfInputRef.current?.click()}
+                className="btn-pink px-3.5 py-2 text-xs"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Chọn file PDF gốc ({rm.fileName})
+              </button>
+              <input
+                ref={relinkPdfInputRef}
+                type="file"
+                accept=".pdf,application/pdf"
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files?.length) handleRelinkLocalAssets(rm, e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+          )}
+        </div>
+      );
+    }
+
     const missingDesc =
       !assets.hasPdfBlob && !assets.hasAllAudio
-        ? `File PDF gốc & ${assets.missingAudioCount} file MP3 chưa có trên thiết bị này`
+        ? isCloudReady
+          ? `☁️ Văn bản mọi ngày đã sẵn sàng từ mây · còn thiếu ${assets.missingAudioCount} file MP3 trên thiết bị này`
+          : `File PDF gốc & ${assets.missingAudioCount} file MP3 chưa có trên thiết bị này`
         : !assets.hasPdfBlob
-          ? 'File PDF gốc chưa có trên thiết bị này (các ngày đã bóc tách vẫn xem được ngay!)'
+          ? 'File PDF gốc chưa có trên thiết bị này (bấm "☁️ Đồng bộ bài học lên mây" trên máy tải sách để học mọi ngày trên điện thoại!)'
           : `Còn thiếu ${assets.missingAudioCount} file Audio MP3 trên thiết bị này`;
 
     return (
@@ -2361,7 +2656,9 @@ export default function StudyRoadmap({
                 {missingDesc}
               </div>
               <p className="text-[11px] font-semibold text-[#8C6D5D]">
-                File gốc nặng chỉ lưu trên máy cục bộ. Gắn lại để mở trang mới hoặc nghe MP3 (giữ nguyên 100% tiến độ đã học).
+                {isCloudReady
+                  ? 'Bạn vẫn mở học và tạo bài tập mọi ngày bình thường từ văn bản đám mây. Gắn lại thư mục chỉ khi cần nghe file MP3 gốc.'
+                  : 'File gốc nặng chỉ lưu cục bộ. Nếu đã bấm "☁️ Đồng bộ bài học lên mây" trên máy tính, bạn vẫn mở học mọi ngày bình thường không cần gắn PDF.'}
               </p>
             </div>
           </div>
@@ -2662,6 +2959,14 @@ export default function StudyRoadmap({
                 <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
                   {viewingRoadmap.totalPages} trang · {totalCount} buổi học
                 </span>
+                {viewingRoadmap.cloudTextReady && (
+                  <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 inline-flex items-center gap-1">
+                    <Cloud className="w-3 h-3" /> Đã đồng bộ mây
+                    {viewingRoadmap.cloudSyncedDaysCount > 0
+                      ? ` (${viewingRoadmap.cloudSyncedDaysCount}/${totalCount} ngày)`
+                      : ''}
+                  </span>
+                )}
               </div>
 
               <h2 className="page-header-title font-display text-xl sm:text-2xl leading-snug">
@@ -2702,6 +3007,28 @@ export default function StudyRoadmap({
                 >
                   <CalendarPlus className="w-4 h-4" />
                   Học bù / Dời lịch
+                </button>
+              )}
+
+              {localAssetsMap[viewingRoadmap.id]?.hasPdfBlob && (
+                <button
+                  type="button"
+                  disabled={cloudSyncingState?.roadmapId === viewingRoadmap.id}
+                  onClick={() => syncRoadmapDaysTextToCloud(viewingRoadmap, { silent: false })}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-2xl text-xs font-extrabold border-2 border-sky-300 dark:border-sky-400/40 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 text-sky-900 dark:text-sky-100 transition-all active:scale-[0.98] disabled:opacity-60"
+                  title="Trích xuất nội dung chữ + bài tập đã tạo của toàn bộ các ngày đẩy lên Firestore để học trên điện thoại không cần file PDF"
+                >
+                  {cloudSyncingState?.roadmapId === viewingRoadmap.id ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>{cloudSyncingState.message}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Cloud className="w-3.5 h-3.5" />
+                      <span>☁️ Đồng bộ bài học lên mây</span>
+                    </>
+                  )}
                 </button>
               )}
 
@@ -3065,6 +3392,12 @@ export default function StudyRoadmap({
               <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
                 {rm.totalPages} trang · {totalCount} ngày học
               </span>
+              {rm.cloudTextReady && (
+                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-sky-100 dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 inline-flex items-center gap-1">
+                  <Cloud className="w-3 h-3" /> Đã đồng bộ mây
+                  {rm.cloudSyncedDaysCount > 0 ? ` (${rm.cloudSyncedDaysCount}/${totalCount})` : ''}
+                </span>
+              )}
               {Array.isArray(rm.folderAudioLibrary) && rm.folderAudioLibrary.length > 0 ? (
                 <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FCE8EA] text-[#5C4033] inline-flex items-center gap-1">
                   <Headphones className="w-3 h-3 text-[#D97A87]" /> {rm.folderAudioLibrary.length} file MP3 tự ghép
@@ -3169,6 +3502,27 @@ export default function StudyRoadmap({
 
           {/* Card Actions */}
           <div className="flex flex-col justify-between gap-2 shrink-0 md:w-56">
+            {localAssetsMap[rm.id]?.hasPdfBlob && (
+              <button
+                type="button"
+                disabled={cloudSyncingState?.roadmapId === rm.id}
+                onClick={() => syncRoadmapDaysTextToCloud(rm, { silent: false })}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-extrabold border-2 border-sky-300 dark:border-sky-400/40 bg-sky-50 hover:bg-sky-100 dark:bg-sky-500/20 dark:hover:bg-sky-500/30 text-sky-900 dark:text-sky-100 transition-all active:scale-[0.98] disabled:opacity-60"
+                title="Trích xuất sẵn văn bản & bài tập đã tạo của mọi ngày đẩy lên Firestore để mở học trên điện thoại"
+              >
+                {cloudSyncingState?.roadmapId === rm.id ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                    <span className="truncate">{cloudSyncingState.message}</span>
+                  </>
+                ) : (
+                  <>
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span>☁️ Đồng bộ bài học lên mây</span>
+                  </>
+                )}
+              </button>
+            )}
             {isCompletedList ? (
               <>
                 <button

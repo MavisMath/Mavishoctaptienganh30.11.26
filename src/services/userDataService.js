@@ -47,6 +47,10 @@ const studyLogsColRef = (uid) => collection(db, 'users', uid, 'studyLogs');
 const studyLogDocRef = (uid, dateStr) => doc(db, 'users', uid, 'studyLogs', dateStr);
 const roadmapsColRef = (uid) => collection(db, 'users', uid, 'roadmaps');
 const roadmapDocRef = (uid, roadmapId) => doc(db, 'users', uid, 'roadmaps', roadmapId);
+const dayContentsColRef = (uid, roadmapId) =>
+  collection(db, 'users', uid, 'roadmaps', roadmapId, 'dayContents');
+const dayContentDocRef = (uid, roadmapId, dayNumber) =>
+  doc(db, 'users', uid, 'roadmaps', roadmapId, 'dayContents', String(dayNumber));
 const dayExerciseDocRef = (uid, roadmapId, sessionIndex) =>
   doc(db, 'users', uid, 'roadmaps', roadmapId, 'dayExercises', `day_${sessionIndex}`);
 const worksheetCacheDocRef = (uid, contentHash) =>
@@ -76,8 +80,9 @@ export function compactDayExerciseForCloud(docRecord) {
       ? {
           type: src.type || 'pdf',
           fileName: src.fileName || '',
-          text: String(src.text || '').slice(0, 6000),
+          text: String(src.text || '').slice(0, 30000),
           images: [], // Keep heavy page base64 images strictly local in IndexedDB
+          ...(src.cloudTextOnly ? { cloudTextOnly: true } : {}),
         }
       : null,
     ragContext: docRecord.ragContext
@@ -128,6 +133,9 @@ export function compactRoadmapForCloud(roadmap) {
         }))
       : [],
     aiSplit: Boolean(roadmap.aiSplit),
+    cloudTextReady: Boolean(roadmap.cloudTextReady),
+    cloudSyncedDaysCount: Number(roadmap.cloudSyncedDaysCount) || 0,
+    cloudSyncedAt: roadmap.cloudSyncedAt || '',
     sessions: Array.isArray(roadmap.sessions) ? roadmap.sessions : [],
     createdAt: roadmap.createdAt || new Date().toISOString(),
     updatedAt: roadmap.updatedAt || new Date().toISOString(),
@@ -322,6 +330,13 @@ export function mergeRoadmaps(remoteRoadmaps = [], guestRoadmaps = []) {
     byId.set(rm.id, {
       ...newer,
       coverThumb: newer.coverThumb || prev.coverThumb || rm.coverThumb || '',
+      cloudTextReady: Boolean(prev.cloudTextReady || rm.cloudTextReady || newer.cloudTextReady),
+      cloudSyncedDaysCount: Math.max(
+        Number(prev.cloudSyncedDaysCount) || 0,
+        Number(rm.cloudSyncedDaysCount) || 0,
+        Number(newer.cloudSyncedDaysCount) || 0
+      ),
+      cloudSyncedAt: newer.cloudSyncedAt || prev.cloudSyncedAt || rm.cloudSyncedAt || '',
       folderAudioLibrary:
         Array.isArray(newer.folderAudioLibrary) && newer.folderAudioLibrary.length > 0
           ? newer.folderAudioLibrary
@@ -938,13 +953,22 @@ export async function saveUserRoadmapsBatchToCloud(uid, roadmaps = []) {
 export async function deleteUserRoadmapFromCloud(uid, roadmapId) {
   if (!isFirebaseReady || !db || !uid || !roadmapId) return false;
   try {
-    // Delete cached dayExercises subcollection docs cleanly alongside parent roadmap doc
-    const dayCol = collection(db, 'users', uid, 'roadmaps', roadmapId, 'dayExercises');
-    const daySnap = await getDocs(dayCol);
-    const batch = writeBatch(db);
-    daySnap.forEach((d) => batch.delete(d.ref));
-    batch.delete(roadmapDocRef(uid, roadmapId));
-    await batch.commit();
+    // Delete both dayContents & legacy dayExercises subcollection docs cleanly alongside parent roadmap doc
+    const dayContentsSnap = await getDocs(dayContentsColRef(uid, roadmapId));
+    const legacyDayCol = collection(db, 'users', uid, 'roadmaps', roadmapId, 'dayExercises');
+    const legacyDaySnap = await getDocs(legacyDayCol);
+
+    const refsToDelete = [];
+    dayContentsSnap.forEach((d) => refsToDelete.push(d.ref));
+    legacyDaySnap.forEach((d) => refsToDelete.push(d.ref));
+    refsToDelete.push(roadmapDocRef(uid, roadmapId));
+
+    // Firestore writeBatch limit is 500 ops; chunk cleanly at 400
+    for (let i = 0; i < refsToDelete.length; i += 400) {
+      const batch = writeBatch(db);
+      refsToDelete.slice(i, i + 400).forEach((ref) => batch.delete(ref));
+      await batch.commit();
+    }
     return true;
   } catch (err) {
     console.warn('[userDataService] Lỗi xóa roadmap khỏi Firestore:', err);
@@ -952,39 +976,178 @@ export async function deleteUserRoadmapFromCloud(uid, roadmapId) {
   }
 }
 
-export async function saveRoadmapDayExerciseToCloud(uid, roadmapId, sessionIndex, docRecord) {
-  if (!isFirebaseReady || !db || !uid || !roadmapId) return false;
+function buildCloudDayContentPayload(roadmapId, dayNumber, entry = {}) {
+  const payload = {
+    roadmapId,
+    dayNumber: Number(dayNumber),
+    updatedAt: new Date().toISOString(),
+  };
+  if (entry.startPage !== undefined) payload.startPage = Number(entry.startPage) || 1;
+  if (entry.endPage !== undefined) payload.endPage = Number(entry.endPage) || payload.startPage || 1;
+  if (entry.unitTitle !== undefined) payload.unitTitle = String(entry.unitTitle || '').trim();
+  if (typeof entry.rawText === 'string') {
+    payload.rawText = entry.rawText.slice(0, 120000);
+  }
+  if (typeof entry.answerKeyContext === 'string' && entry.answerKeyContext.trim()) {
+    payload.answerKeyContext = entry.answerKeyContext.slice(0, 14000);
+  }
+  if (entry.generatedLesson) {
+    const compact = compactDayExerciseForCloud(entry.generatedLesson);
+    if (compact) {
+      payload.generatedLesson = compact;
+    }
+  }
+  return payload;
+}
+
+/**
+ * Saves a single day's rawText and/or generatedLesson into
+ * `users/{uid}/roadmaps/{roadmapId}/dayContents/{dayNumber}` using `{ merge: true }`
+ * so updating generatedLesson never wipes rawText and vice versa.
+ */
+export async function saveRoadmapDayContentToCloud(uid, roadmapId, dayNumber, entry = {}) {
+  if (!isFirebaseReady || !db || !uid || !roadmapId || dayNumber == null) return false;
   try {
-    const compact = compactDayExerciseForCloud(docRecord);
-    if (!compact) return false;
-    await setDoc(
-      dayExerciseDocRef(uid, roadmapId, sessionIndex),
-      {
-        roadmapId,
-        sessionIndex: Number(sessionIndex),
-        documentRecord: compact,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
+    const payload = buildCloudDayContentPayload(roadmapId, dayNumber, entry);
+    await setDoc(dayContentDocRef(uid, roadmapId, dayNumber), payload, { merge: true });
     return true;
   } catch (err) {
-    console.warn('[userDataService] Lỗi lưu bài tập ngày học lên Firestore:', err);
+    console.warn('[userDataService] Lỗi lưu dayContent lên Firestore:', err);
     return false;
   }
 }
 
-export async function loadRoadmapDayExerciseFromCloud(uid, roadmapId, sessionIndex) {
-  if (!isFirebaseReady || !db || !uid || !roadmapId) return null;
+/**
+ * Uploads multiple roadmap day contents (`rawText` + optional `generatedLesson`) in safe chunked batches
+ * to `users/{uid}/roadmaps/{roadmapId}/dayContents/{dayNumber}` without hitting Firestore 1MB/doc or batch limits.
+ */
+export async function saveRoadmapDayContentsBatchToCloud(
+  uid,
+  roadmapId,
+  items = [],
+  onProgress = null
+) {
+  if (!isFirebaseReady || !db || !uid || !roadmapId || !Array.isArray(items) || items.length === 0) {
+    return { syncedCount: 0, totalCount: Array.isArray(items) ? items.length : 0 };
+  }
+
+  const CHUNK_SIZE = 12;
+  let syncedCount = 0;
+
+  for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+    const slice = items.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    slice.forEach((entry) => {
+      if (!entry || entry.dayNumber == null) return;
+      const payload = buildCloudDayContentPayload(roadmapId, entry.dayNumber, entry);
+      batch.set(dayContentDocRef(uid, roadmapId, entry.dayNumber), payload, { merge: true });
+    });
+    await batch.commit();
+    syncedCount += slice.length;
+    if (typeof onProgress === 'function') {
+      onProgress({
+        phase: 'upload',
+        completed: syncedCount,
+        total: items.length,
+      });
+    }
+  }
+
+  return { syncedCount, totalCount: items.length };
+}
+
+/**
+ * Reads `users/{uid}/roadmaps/{roadmapId}/dayContents/{dayNumber}` from Firestore
+ * (returning both `rawText` and `generatedLesson`), with transparent fallback to legacy `dayExercises/day_{dayNumber}`.
+ */
+export async function loadRoadmapDayContentFromCloud(uid, roadmapId, dayNumber) {
+  if (!isFirebaseReady || !db || !uid || !roadmapId || dayNumber == null) return null;
   try {
-    const snap = await getDoc(dayExerciseDocRef(uid, roadmapId, sessionIndex));
-    if (!snap.exists()) return null;
-    const raw = snap.data()?.documentRecord || null;
-    return raw ? normalizeStoredDocument(raw) : null;
+    const snap = await getDoc(dayContentDocRef(uid, roadmapId, dayNumber));
+    const data = snap.exists() ? snap.data() || {} : null;
+
+    let generatedLesson = data?.generatedLesson
+      ? normalizeStoredDocument(data.generatedLesson)
+      : null;
+
+    // Backwards compatibility: check legacy dayExercises/day_{dayNumber} if dayContents doesn't have generatedLesson yet
+    if (!generatedLesson) {
+      try {
+        const legacySnap = await getDoc(dayExerciseDocRef(uid, roadmapId, dayNumber));
+        if (legacySnap.exists()) {
+          const legacyRaw = legacySnap.data()?.documentRecord || null;
+          if (legacyRaw) {
+            generatedLesson = normalizeStoredDocument(legacyRaw);
+          }
+        }
+      } catch {
+        // ignore legacy lookup error
+      }
+    }
+
+    if (!data && !generatedLesson) return null;
+
+    const rawText = typeof data?.rawText === 'string' ? data.rawText : '';
+    const answerKeyContext = typeof data?.answerKeyContext === 'string' ? data.answerKeyContext : '';
+
+    // Enrich generatedLesson.sourcePreview.text with fuller rawText if available
+    if (generatedLesson && rawText && (!generatedLesson.sourcePreview?.text || generatedLesson.sourcePreview.text.length < rawText.length)) {
+      generatedLesson = {
+        ...generatedLesson,
+        sourcePreview: {
+          ...(generatedLesson.sourcePreview || { type: 'pdf', fileName: '', images: [] }),
+          text: rawText.slice(0, 30000),
+        },
+      };
+    }
+
+    return {
+      roadmapId,
+      dayNumber: Number(dayNumber),
+      startPage: data?.startPage || null,
+      endPage: data?.endPage || null,
+      unitTitle: data?.unitTitle || '',
+      rawText,
+      answerKeyContext,
+      generatedLesson,
+      updatedAt: data?.updatedAt || null,
+    };
   } catch (err) {
-    console.warn('[userDataService] Lỗi tải bài tập ngày học từ Firestore:', err);
+    console.warn('[userDataService] Lỗi tải dayContent từ Firestore:', err);
     return null;
   }
+}
+
+export async function saveRoadmapDayExerciseToCloud(
+  uid,
+  roadmapId,
+  sessionIndex,
+  docRecord,
+  extraMeta = {}
+) {
+  if (!isFirebaseReady || !db || !uid || !roadmapId) return false;
+  const compact = compactDayExerciseForCloud(docRecord);
+  if (!compact) return false;
+
+  const entry = {
+    generatedLesson: compact,
+    ...(extraMeta.startPage !== undefined ? { startPage: extraMeta.startPage } : {}),
+    ...(extraMeta.endPage !== undefined ? { endPage: extraMeta.endPage } : {}),
+    ...(extraMeta.unitTitle !== undefined ? { unitTitle: extraMeta.unitTitle } : {}),
+    ...(typeof extraMeta.rawText === 'string' && extraMeta.rawText.trim()
+      ? { rawText: extraMeta.rawText }
+      : {}),
+    ...(typeof extraMeta.answerKeyContext === 'string' && extraMeta.answerKeyContext.trim()
+      ? { answerKeyContext: extraMeta.answerKeyContext }
+      : {}),
+  };
+
+  return saveRoadmapDayContentToCloud(uid, roadmapId, sessionIndex, entry);
+}
+
+export async function loadRoadmapDayExerciseFromCloud(uid, roadmapId, sessionIndex) {
+  const content = await loadRoadmapDayContentFromCloud(uid, roadmapId, sessionIndex);
+  return content?.generatedLesson || null;
 }
 
 /**

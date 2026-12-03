@@ -124,7 +124,7 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // User study data subcollections (flashcards, mistakes, roadmaps, dayExercises, selfStudy, studyLogs, worksheetCache)
+    // User study data subcollections (flashcards, mistakes, roadmaps, dayContents, dayExercises, selfStudy, studyLogs, worksheetCache)
     match /users/{userId}/{subcol}/{document=**} {
       allow read, write: if isAdmin() || (isOwner(userId) && subcol != 'profile');
     }
