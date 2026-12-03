@@ -1,4 +1,5 @@
 import { smartMatchAudioFilesToSessions } from '../utils/audioHelper';
+import { verifyAndCorrectUnitsPdfPages } from '../utils/fileParser';
 
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const API_ENDPOINT = '/api/gemini';
@@ -668,7 +669,7 @@ const FULL_COVERAGE_PROMPT_BLOCK = `
    - Nếu trang sách đã có sẵn bài tập gốc: trích xuất ĐẦY ĐỦ toàn bộ câu gốc ở MỌI phần (kể cả các câu nằm ở giữa và cuối trang), sau đó BỔ SUNG câu tự soạn bám sát văn bản cho những phần/đoạn văn chưa có câu kiểm tra.
    - TỔNG CỘNG 15–20 CÂU HỎI (nếu câu gốc nhiều hơn 20 thì giữ nguyên toàn bộ câu gốc, KHÔNG cắt bớt), chia thành 3–4 sections (khối bài tập):
      (a) "fill_in_blanks" — Điền từ theo ngữ cảnh: viết lại các câu then chốt TRÍCH TỪ NHIỀU PHẦN KHÁC NHAU của bài vào passage_or_content kèm {{blank_1}}, {{blank_2}}...
-     (b) "multiple_choice" — Trắc nghiệm A/B/C/D: đúng 4 lựa chọn dạng "A. ...", "B. ...", "C. ...", "D. ..." và correct_answer trùng khớp 100% một lựa chọn.
+     (b) "multiple_choice" — Trắc nghiệm A/B/C/D: đúng 4 lựa chọn sạch (KHÔNG cần ghi lặp tiền tố "A. ", "B. " ở đầu mỗi lựa chọn vì giao diện đã có sẵn huy hiệu tròn A/B/C/D) và correct_answer trùng khớp 100% một lựa chọn.
      (c) "multiple_choice" — True / False / Not Given: options CHÍNH XÁC là ["True", "False", "Not Given"] (với tiếng Pháp dùng ["Vrai", "Faux", "Non mentionné"], tiếng Trung dùng ["对", "错", "未提及"]).
      (d) (tùy chọn) "short_answer" — Trả lời ngắn tối đa 3 từ lấy nguyên văn từ bài.
    - BẮT BUỘC: MỖI PHẦN và MỖI đề mục / đoạn văn (A, B, C...) trong trang đều phải có ÍT NHẤT 2–3 câu hỏi kiểm tra. Phân bổ đều theo độ dài từng phần; câu hỏi về PHẦN CUỐI BÀI BẮT BUỘC phải xuất hiện.
@@ -688,6 +689,15 @@ function dataUrlToInlinePart(dataUrl) {
   };
 }
 
+const LISTENING_VISUAL_PROMPT_BLOCK = `
+9. CHẾ ĐỘ ĐẶC BIỆT CHO BÀI LISTENING / NGHE HIỂU (ƯU TIÊN TUYỆT ĐỐI KHI ĐÂY LÀ BÀI NGHE):
+   - BẮT BUỘC giữ nguyên bản chất bài NGHE HIỂU và bám sát 100% cấu trúc câu hỏi thực tế trên các ảnh trang PDF / văn bản của buổi học này (Form completion, Note/Table completion, Matching, Multiple Choice, Diagram/Map/Picture selection).
+   - TUYỆT ĐỐI KHÔNG tự ý đổi tiêu đề hay nội dung sang "Introduction", "Overview" hoặc lấy nội dung từ các trang khác ngoài dải trang được cung cấp.
+   - ĐỐI VỚI CÂU HỎI CHỌN HÌNH / SƠ ĐỒ / BẢN ĐỒ (VD: "What does her briefcase look like?", "Which picture/diagram/map shows...", các câu trắc nghiệm chỉ có hình vẽ A, B, C, D trên trang PDF):
+     * BẮT BUỘC tạo dạng "multiple_choice" với đầy đủ các lựa chọn tương ứng các hình trên trang (thường là 3 hoặc 4 lựa chọn A / B / C / D).
+     * Nội dung mỗi lựa chọn ghi rõ ngắn gọn kèm ghi chú xem ảnh gốc (VD: "Hình A — Xem hình ở Ảnh PDF gốc bên trái", "Hình B — Xem hình ở Ảnh PDF gốc bên trái", "Hình C — Xem hình ở Ảnh PDF gốc bên trái", "Hình D — Xem hình ở Ảnh PDF gốc bên trái" — nếu nhìn thấy chi tiết phân biệt trên ảnh PDF thì mô tả ngắn thêm, KHÔNG lặp tiền tố "A. ").
+   - Trong "reading_passage_text": CHỈ trích nguyên văn nội dung đề/hướng dẫn trên đúng các trang PDF của buổi học này (KHÔNG chép văn bản Introduction hay trang khác).`;
+
 export async function parseDocumentToWorksheet({
   apiKey = '',
   model = DEFAULT_MODEL,
@@ -698,6 +708,9 @@ export async function parseDocumentToWorksheet({
   ragContext = null,
   coverageMode = false,
   coverageSegments = [],
+  isListeningLesson = false,
+  lockedLessonTitle = '',
+  pdfPageRangeLabel = '',
 }) {
   const useCoverage = Boolean(coverageMode);
   const baseSystemPrompt = `Bạn là Trợ lý Mavis AI của Thamie Study — chuyên gia chuyển đổi tài liệu học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung, Tiếng Pháp) thành bài tập tương tác chuẩn xác với cơ chế đối chiếu RAG (đọc hiểu bài đọc gốc + đối chiếu Answer Key trong tài liệu).
@@ -740,15 +753,28 @@ NHIỆM VỤ:
    - key_vocabulary: Chọn lọc 5–8 từ vựng / cụm từ quan trọng nhất trong bài đọc/bài tập kèm lang ("en" | "zh" | "fr"), phiên âm chuẩn (IPA cho Anh/Pháp, Pinyin có dấu thanh cho Trung), sino_vietnamese (âm Hán Việt cho Trung), loại từ, nghĩa tiếng Việt sát ngữ cảnh và 1 câu ví dụ kèm dịch tiếng Việt.
 7. Bảo toàn đầy đủ số lượng câu trong tài liệu, không bỏ sót câu nào.`;
 
-  const systemPrompt = useCoverage ? `${baseSystemPrompt}${FULL_COVERAGE_PROMPT_BLOCK}` : baseSystemPrompt;
+  const systemPrompt = [
+    baseSystemPrompt,
+    useCoverage ? FULL_COVERAGE_PROMPT_BLOCK : '',
+    isListeningLesson ? LISTENING_VISUAL_PROMPT_BLOCK : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   const safeSegments = Array.isArray(coverageSegments) ? coverageSegments.filter((s) => s?.text) : [];
+  const lockedScopeNotice = lockedLessonTitle
+    ? ` BẮT BUỘC giữ đúng chủ đề buổi học "${lockedLessonTitle}"${
+        pdfPageRangeLabel ? ` (${pdfPageRangeLabel})` : ''
+      } — CHỈ trích nội dung & câu hỏi từ đúng các trang được cung cấp bên dưới, TUYỆT ĐỐI không đổi sang Introduction/Overview hay nội dung trang khác.`
+    : '';
 
   const parts = [
     {
-      text: useCoverage
-        ? `Hãy phân tích TOÀN BỘ nội dung buổi học sau đây (đã chia ${safeSegments.length || 'nhiều'} phần tuần tự từ đầu đến cuối), đối chiếu Answer Key (nếu có), rồi trả về JSON gồm 15–20 câu hỏi chia 3–4 khối, phủ kín MỌI phần (mỗi phần/đoạn ít nhất 2–3 câu, kể cả PHẦN CUỐI BÀI).`
-        : 'Hãy phân tích tài liệu bài tập sau đây, đối chiếu kỹ với ngữ cảnh toàn văn & Answer Key (nếu có trong tài liệu RAG), rồi trả về JSON bài tập tương tác đầy đủ theo schema đã quy định.',
+      text: isListeningLesson
+        ? `Đây là buổi học LISTENING (Nghe hiểu). Hãy quan sát thật kỹ các ẢNH TRANG PDF gốc đính kèm kết hợp văn bản, trích xuất ĐẦY ĐỦ sát cấu trúc từng câu hỏi gốc trên trang (kể cả câu hỏi chọn hình A/B/C/D với ghi chú "Xem hình ở Ảnh PDF gốc bên trái"), đối chiếu Answer Key (nếu có) và trả về JSON hoàn chỉnh.${lockedScopeNotice}`
+        : useCoverage
+          ? `Hãy phân tích TOÀN BỘ nội dung buổi học sau đây (đã chia ${safeSegments.length || 'nhiều'} phần tuần tự từ đầu đến cuối), đối chiếu Answer Key (nếu có), rồi trả về JSON gồm 15–20 câu hỏi chia 3–4 khối, phủ kín MỌI phần (mỗi phần/đoạn ít nhất 2–3 câu, kể cả PHẦN CUỐI BÀI).${lockedScopeNotice}`
+          : `Hãy phân tích tài liệu bài tập sau đây, đối chiếu kỹ với ngữ cảnh toàn văn & Answer Key (nếu có trong tài liệu RAG), rồi trả về JSON bài tập tương tác đầy đủ theo schema đã quy định.${lockedScopeNotice}`,
     },
   ];
 
@@ -1715,10 +1741,14 @@ export async function analyzeBookUnitsWithAI({
   tocImages = [],
   audioFileNames = [],
   targetSessions = 14,
+  pageOffset = 0,
+  pageOffsetSamples = [],
+  pageTextMap = null,
 }) {
   const cleanAudioNames = Array.isArray(audioFileNames)
     ? audioFileNames.map((n) => String(n || '').trim()).filter(Boolean)
     : [];
+  const safePageOffset = Number.isFinite(Number(pageOffset)) ? Math.round(Number(pageOffset)) : 0;
 
   const schema = {
     type: SCHEMA_TYPE.OBJECT,
@@ -1747,13 +1777,31 @@ export async function analyzeBookUnitsWithAI({
               type: SCHEMA_TYPE.STRING,
               description: '1 concise Vietnamese sentence summarizing what the learner will practice',
             },
+            pdf_start_page: {
+              type: SCHEMA_TYPE.NUMBER,
+              description:
+                '1-based PHYSICAL PDF page number where this unit actually starts in the PDF file (already adjusted by pageOffset)',
+            },
+            pdf_end_page: {
+              type: SCHEMA_TYPE.NUMBER,
+              description:
+                '1-based PHYSICAL PDF page number where this unit ends in the PDF file (inclusive, already adjusted by pageOffset)',
+            },
+            book_start_page: {
+              type: SCHEMA_TYPE.NUMBER,
+              description: 'Printed page number shown in the book Table of Contents / footer where this unit starts',
+            },
+            book_end_page: {
+              type: SCHEMA_TYPE.NUMBER,
+              description: 'Printed page number shown in the book where this unit ends (inclusive)',
+            },
             start_page: {
               type: SCHEMA_TYPE.NUMBER,
-              description: '1-based PDF page number where this unit starts',
+              description: 'Same as pdf_start_page (1-based physical PDF page number)',
             },
             end_page: {
               type: SCHEMA_TYPE.NUMBER,
-              description: '1-based PDF page number where this unit ends (inclusive)',
+              description: 'Same as pdf_end_page (1-based physical PDF page number)',
             },
             lesson_type: {
               type: SCHEMA_TYPE.STRING,
@@ -1781,6 +1829,10 @@ export async function analyzeBookUnitsWithAI({
           required: [
             'unit_title',
             'summary',
+            'pdf_start_page',
+            'pdf_end_page',
+            'book_start_page',
+            'book_end_page',
             'start_page',
             'end_page',
             'lesson_type',
@@ -1791,6 +1843,22 @@ export async function analyzeBookUnitsWithAI({
     },
     required: ['subject', 'detected_language', 'units'],
   };
+
+  const offsetInstructionBlock =
+    safePageOffset !== 0
+      ? `\n- ĐỘ LỆCH SỐ TRANG ĐÃ ĐO TỰ ĐỘNG (PAGE OFFSET — CỰC KỲ QUAN TRỌNG): pageOffset = ${
+          safePageOffset > 0 ? `+${safePageOffset}` : safePageOffset
+        } (nghĩa là: pdf_page = book_page ${
+          safePageOffset > 0 ? `+ ${safePageOffset}` : `- ${Math.abs(safePageOffset)}`
+        }${
+          Array.isArray(pageOffsetSamples) && pageOffsetSamples.length > 0
+            ? `; ví dụ đo được: ${pageOffsetSamples
+                .slice(0, 3)
+                .map((s) => `trang sách in ${s.bookPage} = PDF tr. ${s.pdfPage}`)
+                .join(', ')}`
+            : ''
+        }). BẮT BUỘC điền số trang VẬT LÝ CỦA FILE PDF vào pdf_start_page / pdf_end_page / start_page / end_page (khớp với cột "PDF tr. X" trong danh sách tiêu đề trang), và điền số trang IN TRÊN SÁCH vào book_start_page / book_end_page!`
+      : `\n- BẮT BUỘC phân biệt rõ: pdf_start_page / pdf_end_page / start_page / end_page PHẢI là số trang VẬT LÝ 1-based của file PDF (khớp chính xác cột "PDF tr. X" bên dưới); book_start_page / book_end_page là số trang in trên sách.`;
 
   const audioInstructionBlock =
     cleanAudioNames.length > 0
@@ -1808,13 +1876,15 @@ export async function analyzeBookUnitsWithAI({
       text: `Bạn là chuyên gia lập lộ trình học tập đa ngôn ngữ (Tiếng Anh, Tiếng Trung HSK, Tiếng Pháp DELF/DALF & Thương mại) từ sách giáo trình của Thamie Study.
 Thông tin cuốn sách PDF:
 - Tên lộ trình / cuốn sách: "${bookTitle}"
-- Tổng số trang PDF thực tế: ${totalPages} trang (đánh số từ trang 1 đến trang ${totalPages})
-- Số buổi học dự kiến của học viên: ${targetSessions} buổi
+- Tổng số trang PDF thực tế: ${totalPages} trang (đánh số vật lý từ PDF tr. 1 đến PDF tr. ${totalPages})
+- Số buổi học dự kiến của học viên: ${targetSessions} buổi${offsetInstructionBlock}
 
 NHIỆM VỤ:
 1. Tự động nhận diện ngôn ngữ chính của cuốn sách ("detected_language": "en" | "zh" | "fr") và ghi tên môn thật chuẩn vào "subject" (VD: "Tiếng Pháp DELF", "Tiếng Pháp thương mại", "Tiếng Trung HSK", "Tiếng Anh IELTS").
-2. Dựa vào Mục lục (10 trang đầu) và tiêu đề các trang dưới đây, hãy tách cuốn sách thành các đơn vị bài học (Unit / Dossier / Leçon / Chương / 课 / Test / Listening / Reading) hợp lý và tuần tự từ đầu đến cuối sách.
-3. Mỗi đơn vị bài học phải có start_page và end_page nằm trong khoảng [1, ${totalPages}] với start_page <= end_page. Lưu ý: số trang in trên mục lục có thể lệch vài trang so với số trang PDF thực tế — hãy đối chiếu thêm tiêu đề các trang PDF để căn chỉnh chuẩn xác nhất.
+2. Dựa vào Mục lục và danh sách "TIÊU ĐỀ CÁC TRANG PDF VẬT LÝ" bên dưới, hãy tách cuốn sách thành các đơn vị bài học (Unit / Dossier / Leçon / Chương / 课 / Test / Listening / Reading) hợp lý và tuần tự từ đầu đến cuối sách.
+3. Mỗi đơn vị bài học BẮT BUỘC trả về đúng 2 cặp trang riêng biệt:
+   - pdf_start_page & pdf_end_page (và start_page / end_page trùng khớp): số trang VẬT LÝ 1-based trong file PDF [1, ${totalPages}], ĐÃ CỘNG độ lệch pageOffset và đối chiếu khớp với cột "PDF tr. X" trong danh sách tiêu đề trang.
+   - book_start_page & book_end_page: số trang IN trên sách (từ mục lục / chân trang) để hiển thị tham khảo.
 4. CHIA NHỎ VỪA SỨC (1–2 TRANG / BUỔI): mỗi đơn vị bài học nên dài trung bình 1–2 trang PDF (tối đa 3 trang nếu là một bài đọc liền mạch không thể tách). MỖI Listening Section / Part và MỖI Reading Passage phải là MỘT đơn vị riêng (VD: "Test 1 - Listening Section 1", "Test 1 - Reading Passage 2"). Tuyệt đối không dồn 5–6 trang vào một buổi gây quá tải. Gán chính xác "lesson_type" cho từng đơn vị. Gợi ý số lượng đơn vị khoảng ${Math.min(Math.max(4, Math.ceil(totalPages / 2)), 100)} đơn vị (có thể nhiều hơn số buổi học dự kiến — hệ thống sẽ tự cân đối). Viết summary ngắn gọn 1 câu bằng tiếng Việt tự nhiên nêu rõ trọng tâm bài học (với sách Tiếng Pháp ghi rõ chủ điểm ngữ pháp/giao tiếp/DELF; với Tiếng Trung ghi rõ chủ điểm HSK/chữ Hán; với Tiếng Anh ghi rõ kỹ năng IELTS/ngữ pháp).${audioInstructionBlock}`,
     },
   ];
@@ -1825,7 +1895,7 @@ NHIỆM VỤ:
 
   if (pageHeadersText && pageHeadersText.trim()) {
     parts.push({
-      text: `=== TIÊU ĐỀ MẪU CÁC TRANG TRONG SÁCH ===\n${pageHeadersText.slice(0, 5000)}`,
+      text: `=== TIÊU ĐỀ CÁC TRANG PDF VẬT LÝ TRONG SÁCH (DÙNG ĐỂ XÁC MINH pdf_start_page CHÍNH XÁC) ===\n${pageHeadersText.slice(0, 7500)}`,
     });
   }
 
@@ -1884,23 +1954,48 @@ NHIỆM VỤ:
 
   const cleanedUnits = rawUnits
     .map((u, idx) => {
-      const start = Math.max(1, Math.min(totalPages, Math.round(Number(u?.start_page) || 1)));
-      const end = Math.max(start, Math.min(totalPages, Math.round(Number(u?.end_page) || start)));
+      const pdfStart = Math.max(
+        1,
+        Math.min(totalPages, Math.round(Number(u?.pdf_start_page ?? u?.start_page) || 1))
+      );
+      const pdfEnd = Math.max(
+        pdfStart,
+        Math.min(totalPages, Math.round(Number(u?.pdf_end_page ?? u?.end_page) || pdfStart))
+      );
+      const bookStart =
+        u?.book_start_page != null
+          ? Math.max(1, Math.round(Number(u.book_start_page) || 1))
+          : Math.max(1, pdfStart - safePageOffset);
+      const bookEnd =
+        u?.book_end_page != null
+          ? Math.max(bookStart, Math.round(Number(u.book_end_page) || bookStart))
+          : Math.max(bookStart, pdfEnd - safePageOffset);
+
       return {
         unit_title: String(u?.unit_title || `Bài học ${idx + 1}`).trim(),
         summary: String(u?.summary || 'Luyện tập kiến thức trọng tâm trong phần này.').trim(),
         lesson_type: String(u?.lesson_type || '').trim().toLowerCase(),
-        start_page: start,
-        end_page: end,
+        start_page: pdfStart,
+        end_page: pdfEnd,
+        pdf_start_page: pdfStart,
+        pdf_end_page: pdfEnd,
+        book_start_page: bookStart,
+        book_end_page: bookEnd,
         matched_audio_files: resolveMatchedAudio(u?.matched_audio_files),
       };
     })
-    .filter((u) => u.start_page <= totalPages)
-    .sort((a, b) => a.start_page - b.start_page);
+    .filter((u) => u.pdf_start_page <= totalPages)
+    .sort((a, b) => a.pdf_start_page - b.pdf_start_page);
 
-  // Deterministic post-validation: strictly strip audio from non-Listening units
+  // Deterministic post-validation 1: verify & correct every unit's physical PDF pages against real pageTextMap!
+  const pageVerifiedUnits = verifyAndCorrectUnitsPdfPages(cleanedUnits, pageTextMap, {
+    totalPages,
+    pageOffset: safePageOffset,
+  }).sort((a, b) => a.pdf_start_page - b.pdf_start_page);
+
+  // Deterministic post-validation 2: strictly strip audio from non-Listening units
   // and match normalized filenames (Test / Unit / Section / Part / Track) accurately.
-  const verifiedUnits = smartMatchAudioFilesToSessions(cleanedUnits, cleanAudioNames, {
+  const verifiedUnits = smartMatchAudioFilesToSessions(pageVerifiedUnits, cleanAudioNames, {
     preferExistingValid: true,
   });
 
@@ -1909,6 +2004,7 @@ NHIỆM VỤ:
     detected_language: ['en', 'zh', 'fr'].includes(String(data?.detected_language || '').toLowerCase())
       ? String(data.detected_language).toLowerCase()
       : 'en',
+    pageOffset: safePageOffset,
     units: verifiedUnits,
   };
 }

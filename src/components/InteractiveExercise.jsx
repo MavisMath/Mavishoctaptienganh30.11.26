@@ -48,7 +48,11 @@ import { checkAiQuota } from '../utils/planEntitlements';
 import { buildSharedQuizUrl, copyTextToClipboard } from '../utils/shareLink';
 import { speakVocabulary } from '../utils/vocabAudio';
 import { LANG_META } from '../utils/speechHelper';
-import { ACCEPTED_AUDIO_EXTENSIONS, isSupportedAudioFile } from '../utils/audioHelper';
+import {
+  ACCEPTED_AUDIO_EXTENSIONS,
+  isSupportedAudioFile,
+  isListeningLessonTitle,
+} from '../utils/audioHelper';
 import {
   saveAudioFileToDB,
   deleteAudioFileFromDB,
@@ -59,6 +63,58 @@ import {
   saveExerciseDraft,
   clearExerciseDraft,
 } from '../utils/sessionDraftStore';
+
+/**
+ * Removes redundant leading option prefixes ("A. ", "B) ", "C: ", "D- ") before rendering MCQ text
+ * because each option card already displays a round A/B/C/D badge on the left.
+ */
+function formatCleanMcqOptionText(rawOption) {
+  const raw = String(rawOption || '').trim();
+  const cleaned = raw.replace(/^[A-Da-d][\.\)\:\-]\s*/, '').trim();
+  if (cleaned) return cleaned;
+  if (/^[A-Da-d][\.\)\:\-]?$/.test(raw)) {
+    return 'Xem hình ở Ảnh PDF gốc bên trái';
+  }
+  return raw;
+}
+
+/**
+ * Ensures the Reading Text tab ALWAYS matches the exact extracted text of the open day's
+ * `pdfStartPage..pdfEndPage` (prevents AI-hallucinated or stale Introduction text from appearing).
+ */
+function resolveSynchronizedReadingText(docRecord, isListeningDoc) {
+  const sourceText = String(docRecord?.sourcePreview?.text || '').trim();
+  const aiPassage = String(docRecord?.worksheet?.reading_passage_text || '').trim();
+
+  if (!docRecord?.isRoadmapDay) {
+    return aiPassage || sourceText;
+  }
+  if (!sourceText) return aiPassage;
+  if (!aiPassage) return sourceText;
+  // For Listening roadmap days, always show the exact extracted text of pdfStartPage..pdfEndPage
+  if (isListeningDoc) return sourceText;
+
+  // Verify token overlap between AI's reading_passage_text and the exact extracted PDF page text
+  const tokenize = (s) =>
+    new Set(
+      String(s || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9à-ỹ\s]/gi, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length >= 5)
+    );
+  const aiTokens = tokenize(aiPassage);
+  const srcTokens = tokenize(sourceText);
+  if (aiTokens.size === 0 || srcTokens.size === 0) return sourceText;
+
+  let shared = 0;
+  for (const w of aiTokens) {
+    if (srcTokens.has(w)) shared += 1;
+  }
+  const overlapRatio = shared / Math.min(aiTokens.size, srcTokens.size);
+  // If AI passage drifted to another page (e.g. Introduction), force exact sourcePreview.text of this day's PDF pages!
+  return overlapRatio >= 0.2 ? aiPassage : sourceText;
+}
 
 function resolveExerciseDraftState(doc) {
   const baseAnswers = doc?.userAnswers || {};
@@ -241,7 +297,15 @@ export default function InteractiveExercise({
 }) {
   const worksheet = documentRecord?.worksheet;
   const sourcePreview = documentRecord?.sourcePreview;
-  const readingPassageText = (worksheet?.reading_passage_text || '').trim();
+  const isListeningDoc = Boolean(
+    documentRecord?.lessonType === 'listening' ||
+      isListeningLessonTitle(
+        documentRecord?.sessionUnitTitle || worksheet?.title || '',
+        '',
+        documentRecord?.lessonType || ''
+      )
+  );
+  const readingPassageText = resolveSynchronizedReadingText(documentRecord, isListeningDoc);
   const keyVocabulary = Array.isArray(worksheet?.key_vocabulary) ? worksheet.key_vocabulary : [];
   const hasOriginalImages = Boolean(sourcePreview?.images && sourcePreview.images.length > 0);
   const hasReadableText = Boolean(readingPassageText || (sourcePreview?.text || '').trim());
@@ -250,9 +314,11 @@ export default function InteractiveExercise({
   );
 
   const [showSourcePanel, setShowSourcePanel] = useState(hasSourcePreview);
-  const [leftPanelTab, setLeftPanelTab] = useState(() =>
-    hasReadableText || keyVocabulary.length > 0 ? 'reading' : 'original'
-  ); // 'reading' | 'original'
+  // For Listening lessons with original PDF images, open "Ảnh PDF gốc" by default so learners can see diagrams/pictures while listening!
+  const [leftPanelTab, setLeftPanelTab] = useState(() => {
+    if (isListeningDoc && hasOriginalImages) return 'original';
+    return hasReadableText || keyVocabulary.length > 0 ? 'reading' : 'original';
+  }); // 'reading' | 'original'
   const [readingFontSize, setReadingFontSize] = useState(16); // 14..20px
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [imageZoom, setImageZoom] = useState(100);
@@ -306,8 +372,17 @@ export default function InteractiveExercise({
     dragDepthRef.current = 0;
     setActiveImageIdx(0);
     setImageZoom(100);
+    const nextIsListening = Boolean(
+      documentRecord?.lessonType === 'listening' ||
+        isListeningLessonTitle(
+          documentRecord?.sessionUnitTitle || documentRecord?.worksheet?.title || '',
+          '',
+          documentRecord?.lessonType || ''
+        )
+    );
+    const nextReadingText = resolveSynchronizedReadingText(documentRecord, nextIsListening);
     const nextHasReading = Boolean(
-      (documentRecord?.worksheet?.reading_passage_text || '').trim() ||
+      nextReadingText ||
         (documentRecord?.sourcePreview?.text || '').trim() ||
         (documentRecord?.worksheet?.key_vocabulary || []).length > 0
     );
@@ -315,7 +390,9 @@ export default function InteractiveExercise({
       documentRecord?.sourcePreview?.images && documentRecord.sourcePreview.images.length > 0
     );
     setShowSourcePanel(nextHasReading || nextHasImages);
-    setLeftPanelTab(nextHasReading ? 'reading' : 'original');
+    setLeftPanelTab(
+      nextIsListening && nextHasImages ? 'original' : nextHasReading ? 'reading' : 'original'
+    );
   }, [documentRecord?.id, documentRecord?.regeneratedAt]);
 
   // All flattened items for progress & keyboard shortcut lookup
@@ -1748,7 +1825,7 @@ export default function InteractiveExercise({
                         {letter}
                       </span>
                       <span className="text-sm font-bold leading-snug break-words">
-                        <SavedKeywordHighlighter text={option} />
+                        <SavedKeywordHighlighter text={formatCleanMcqOptionText(option)} />
                       </span>
                     </div>
 
@@ -2396,6 +2473,7 @@ export default function InteractiveExercise({
                     </div>
 
                     <article
+                      key={`reading_${documentRecord?.id || 'doc'}_${documentRecord?.regeneratedAt || 0}`}
                       style={{ fontSize: `${readingFontSize}px` }}
                       className="text-[#5C4033] leading-[1.88] space-y-3.5 select-text"
                     >
@@ -2586,9 +2664,16 @@ export default function InteractiveExercise({
               <div className="flex-1 overflow-hidden flex flex-col">
                 {hasOriginalImages ? (
                   <>
-                    {sourcePreview.images.length > 1 && (
-                      <div className="flex gap-1.5 mb-3 overflow-x-auto pb-1 shrink-0">
-                        {sourcePreview.images.map((_, idx) => (
+                    <div className="flex flex-wrap items-center gap-1.5 mb-3 overflow-x-auto pb-1 shrink-0">
+                      {sourcePreview.images.map((_, idx) => {
+                        const realPdfPage =
+                          Array.isArray(sourcePreview.pageNumbers) &&
+                          sourcePreview.pageNumbers[idx] != null
+                            ? sourcePreview.pageNumbers[idx]
+                            : Number.isFinite(Number(sourcePreview.pdfStartPage))
+                              ? Number(sourcePreview.pdfStartPage) + idx
+                              : idx + 1;
+                        return (
                           <button
                             key={idx}
                             type="button"
@@ -2599,11 +2684,22 @@ export default function InteractiveExercise({
                                 : 'bg-[#FFFDF5] border-[#E5D4C0] text-[#8C6D5D]'
                             }`}
                           >
-                            Trang {idx + 1}
+                            PDF tr. {realPdfPage}
                           </button>
-                        ))}
-                      </div>
-                    )}
+                        );
+                      })}
+                      {sourcePreview.bookStartPage &&
+                        sourcePreview.pdfStartPage &&
+                        sourcePreview.bookStartPage !== sourcePreview.pdfStartPage && (
+                          <span className="text-[11px] font-bold text-[#8C6D5D] px-2 py-0.5 rounded-lg bg-[#FFF8E3] border border-[#EFE0B9] shrink-0">
+                            Sách in tr. {sourcePreview.bookStartPage}
+                            {sourcePreview.bookEndPage &&
+                            sourcePreview.bookEndPage !== sourcePreview.bookStartPage
+                              ? `–${sourcePreview.bookEndPage}`
+                              : ''}
+                          </span>
+                        )}
+                    </div>
 
                     <div className="flex-1 overflow-auto rounded-xl border border-[#EFE2D2] bg-[#FFF8E3]/40 p-2">
                       <img

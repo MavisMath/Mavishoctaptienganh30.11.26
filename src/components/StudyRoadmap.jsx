@@ -139,6 +139,25 @@ function ensureValidRoadmapSchedule(rawRecord) {
         typeof s.weekday === 'number'
           ? s.weekday
           : new Date(`${dateStr}T00:00:00`).getDay();
+      const safeOffset = Number.isFinite(Number(rawRecord.pageOffset))
+        ? Math.round(Number(rawRecord.pageOffset))
+        : 0;
+      const pdfStart = Math.max(
+        1,
+        Math.min(totalPages, Number(s.pdfStartPage ?? s.startPage) || 1)
+      );
+      const pdfEnd = Math.max(
+        pdfStart,
+        Math.min(totalPages, Number(s.pdfEndPage ?? s.endPage) || totalPages)
+      );
+      const bookStart =
+        s.bookStartPage != null
+          ? Math.max(1, Number(s.bookStartPage) || 1)
+          : Math.max(1, pdfStart - safeOffset);
+      const bookEnd =
+        s.bookEndPage != null
+          ? Math.max(bookStart, Number(s.bookEndPage) || bookStart)
+          : Math.max(bookStart, pdfEnd - safeOffset);
       return {
         sessionIndex: Number(s.sessionIndex) || idx + 1,
         date: dateStr,
@@ -147,12 +166,13 @@ function ensureValidRoadmapSchedule(rawRecord) {
         unitTitle: s.unitTitle || `Bài học phần ${idx + 1}`,
         summary:
           s.summary ||
-          `Đọc hiểu và luyện tập bài tập từ trang ${s.startPage || 1} đến trang ${s.endPage || totalPages}.`,
-        startPage: Math.max(1, Math.min(totalPages, Number(s.startPage) || 1)),
-        endPage: Math.max(
-          Math.max(1, Math.min(totalPages, Number(s.startPage) || 1)),
-          Math.min(totalPages, Number(s.endPage) || totalPages)
-        ),
+          `Đọc hiểu và luyện tập bài tập từ trang PDF ${pdfStart} đến trang ${pdfEnd}.`,
+        startPage: pdfStart,
+        endPage: pdfEnd,
+        pdfStartPage: pdfStart,
+        pdfEndPage: pdfEnd,
+        bookStartPage: bookStart,
+        bookEndPage: bookEnd,
         completed: Boolean(s.completed),
         cached: Boolean(s.cached),
         lastScore: s.lastScore ?? null,
@@ -193,6 +213,9 @@ function ensureValidRoadmapSchedule(rawRecord) {
     fileName: rawRecord.fileName || 'Sach.pdf',
     fileSize: Number(rawRecord.fileSize) || 0,
     totalPages,
+    pageOffset: Number.isFinite(Number(rawRecord.pageOffset))
+      ? Math.round(Number(rawRecord.pageOffset))
+      : 0,
     coverThumb: rawRecord.coverThumb || '',
     defaultAudioAttachment: rawRecord.defaultAudioAttachment || null,
     folderAudioLibrary: Array.isArray(rawRecord.folderAudioLibrary)
@@ -1137,11 +1160,14 @@ export default function StudyRoadmap({
     try {
       setCreatingStep(
         trialSampleMode
-          ? `Bước 1/2 (Dùng thử 24h): Đang đọc Mục lục tối đa ${effectiveTotalPages} trang đầu...`
-          : 'Bước 1/2: Đang đọc Mục lục (5–10 trang đầu) & tiêu đề các trang sách...'
+          ? `Bước 1/2 (Dùng thử 24h): Đang đọc Mục lục & đo độ lệch số trang tối đa ${effectiveTotalPages} trang đầu...`
+          : 'Bước 1/2: Đang đọc Mục lục, đo độ lệch trang PDF thực tế (pageOffset) & tiêu đề các trang sách...'
       );
       const pdfDoc = pdfMeta.pdfDoc || (await loadPdfDocument(selectedFile)).pdfDoc;
       const tocInfo = await extractPdfTocAndHeaders(pdfDoc);
+      const detectedPageOffset = Number.isFinite(Number(tocInfo.pageOffset))
+        ? Math.round(Number(tocInfo.pageOffset))
+        : 0;
 
       const safeTocText = trialSampleMode
         ? String(tocInfo.tocText || '').slice(0, PLAN_CATALOG.trial.maxTrialChars)
@@ -1156,8 +1182,12 @@ export default function StudyRoadmap({
 
       setCreatingStep(
         folderAudioFiles.length > 0
-          ? `Bước 2/2: Trợ lý Mavis AI đang tách bài học theo Mục lục & tự động ghép ${folderAudioFiles.length} file MP3 vào đúng ngày Listening...`
-          : 'Bước 2/2: Trợ lý Mavis AI đang tách cuốn sách thành các bài học kèm trang bắt đầu – kết thúc...'
+          ? `Bước 2/2: Trợ lý Mavis AI đang tách bài học${
+              detectedPageOffset !== 0 ? ` (đã căn chỉnh lệch ${detectedPageOffset > 0 ? '+' : ''}${detectedPageOffset} trang)` : ''
+            } & ghép ${folderAudioFiles.length} file MP3 vào đúng ngày Listening...`
+          : `Bước 2/2: Trợ lý Mavis AI đang tách bài học kèm xác minh trang PDF vật lý${
+              detectedPageOffset !== 0 ? ` (lệch ${detectedPageOffset > 0 ? '+' : ''}${detectedPageOffset} trang so với mục lục)` : ''
+            }...`
       );
       let aiUnits = [];
       let detectedSubject = 'Tổng hợp';
@@ -1174,6 +1204,9 @@ export default function StudyRoadmap({
           tocImages: tocInfo.tocImages,
           audioFileNames: folderAudioFiles.map((a) => a.fileName),
           targetSessions: studyDates.length,
+          pageOffset: detectedPageOffset,
+          pageOffsetSamples: tocInfo.pageOffsetSamples || [],
+          pageTextMap: tocInfo.pageTextMap || null,
         });
         aiUnits = aiResult.units || [];
         detectedSubject = aiResult.subject || 'Tổng hợp';
@@ -1190,6 +1223,7 @@ export default function StudyRoadmap({
       const sessions = distributeUnitsAcrossDates(aiUnits, studyDates, effectiveTotalPages, {
         audioFileNames,
         maxPagesPerUnit: 2,
+        pageOffset: detectedPageOffset,
       });
       const matchedListeningDays = sessions.filter(
         (s) => Array.isArray(s.matched_audio_files) && s.matched_audio_files.length > 0
@@ -1204,6 +1238,7 @@ export default function StudyRoadmap({
         usedAiSplit,
         isTrialSample: trialSampleMode,
         effectivePages: effectiveTotalPages,
+        pageOffset: detectedPageOffset,
         folderAudioCount: folderAudioFiles.length,
         audioFileNames,
         rawAiUnits: aiUnits,
@@ -1282,6 +1317,9 @@ export default function StudyRoadmap({
         fileName: pdfMeta.fileName,
         fileSize: pdfMeta.fileSize,
         totalPages: pdfMeta.numPages,
+        pageOffset: Number.isFinite(Number(draftPreview.pageOffset))
+          ? Math.round(Number(draftPreview.pageOffset))
+          : 0,
         coverThumb: pdfMeta.coverThumb || '',
         defaultAudioAttachment,
         folderAudioLibrary,
@@ -1881,11 +1919,20 @@ export default function StudyRoadmap({
     }
 
     const effectiveAudio = resolveSessionAudioAttachment(roadmap, session);
+    const pdfStart = Math.max(1, Number(session.pdfStartPage ?? session.startPage) || 1);
+    const pdfEnd = Math.max(pdfStart, Number(session.pdfEndPage ?? session.endPage) || pdfStart);
+    const bookStart = session.bookStartPage ?? null;
+    const bookEnd = session.bookEndPage ?? null;
+    const isListeningSession = isListeningLessonTitle(
+      session.unitTitle,
+      session.summary,
+      session.lessonType
+    );
 
     const run = (async () => {
       if (!silent) {
         setLoadingSessionMessage(
-          `Đang chuẩn bị nội dung Ngày ${session.sessionIndex} (Trang ${session.startPage}–${session.endPage})...`
+          `Đang chuẩn bị nội dung Ngày ${session.sessionIndex} (PDF tr. ${pdfStart}–${pdfEnd})...`
         );
       }
       const dbRecord = await getRoadmapByIdFromDB(roadmap.id).catch(() => null);
@@ -1897,20 +1944,29 @@ export default function StudyRoadmap({
       if (dbRecord?.pdfBlob) {
         if (!silent) {
           setLoadingSessionMessage(
-            `Đang lấy sách từ IndexedDB và cắt Trang ${session.startPage}–${session.endPage}...`
+            `Đang lấy sách từ IndexedDB và cắt PDF tr. ${pdfStart}–${pdfEnd}...`
           );
         }
         const { pdfDoc } = await loadPdfDocument(dbRecord.pdfBlob, roadmap.fileName);
         const dayPages = [];
-        for (let p = session.startPage; p <= session.endPage; p++) dayPages.push(p);
+        for (let p = pdfStart; p <= pdfEnd; p++) dayPages.push(p);
 
         const [pdfExtracted, pdfRagContext] = await Promise.all([
-          extractPdfPageRangeForExercise(pdfDoc, session.startPage, session.endPage),
+          extractPdfPageRangeForExercise(pdfDoc, pdfStart, pdfEnd),
           extractFullPdfRagContext(pdfDoc, dayPages),
         ]);
 
         extracted = pdfExtracted;
-        ragContext = pdfRagContext;
+        // STRICT PAGE ISOLATION: only pass Answer Key context into RAG (NEVER feed unrelated earlier Introduction/TOC pages!)
+        ragContext = pdfRagContext
+          ? {
+              totalPdfPages: pdfRagContext.totalPdfPages || roadmap.totalPages || null,
+              detectedAnswerKeyPages: pdfRagContext.detectedAnswerKeyPages || [],
+              passageContext: '',
+              answerKeyContext: pdfRagContext.answerKeyContext || '',
+              fullText: '',
+            }
+          : null;
         safeDayText = isTrialActive
           ? String(extracted.extractedText || '').slice(0, PLAN_CATALOG.trial.maxTrialChars)
           : String(extracted.extractedText || '');
@@ -1942,9 +1998,16 @@ export default function StudyRoadmap({
         safeDayText = isTrialActive
           ? cloudRawText.slice(0, PLAN_CATALOG.trial.maxTrialChars)
           : cloudRawText;
+        const resolvedStart = resolvedCloud?.startPage || pdfStart;
+        const resolvedEnd = resolvedCloud?.endPage || pdfEnd;
+        const resolvedPageNums = [];
+        for (let p = resolvedStart; p <= resolvedEnd; p++) resolvedPageNums.push(p);
         extracted = {
-          startPage: resolvedCloud?.startPage || session.startPage,
-          endPage: resolvedCloud?.endPage || session.endPage,
+          startPage: resolvedStart,
+          endPage: resolvedEnd,
+          pdfStartPage: resolvedStart,
+          pdfEndPage: resolvedEnd,
+          pageNumbers: resolvedPageNums,
           images: [],
           extractedText: safeDayText,
         };
@@ -1952,7 +2015,7 @@ export default function StudyRoadmap({
           ragContext = {
             totalPdfPages: roadmap.totalPages || null,
             detectedAnswerKeyPages: [],
-            passageContext: safeDayText.slice(0, 6000),
+            passageContext: '',
             answerKeyContext: resolvedCloud.answerKeyContext,
             fullText: '',
           };
@@ -1962,8 +2025,10 @@ export default function StudyRoadmap({
       if (!silent) {
         setLoadingSessionMessage(
           isCloudTextOnly
-            ? `☁️ Đã lấy văn bản từ mây — Mavis AI đang tạo bài tập Ngày ${session.sessionIndex} (Trang ${extracted.startPage}–${extracted.endPage})...`
-            : `Trợ lý Mavis AI đang đối chiếu mục lục/đáp án sách & dựng bài tập Trang ${extracted.startPage}–${extracted.endPage}...`
+            ? `☁️ Đã lấy văn bản từ mây — Mavis AI đang tạo bài tập Ngày ${session.sessionIndex} (PDF tr. ${extracted.startPage}–${extracted.endPage})...`
+            : isListeningSession
+              ? `🎧 Mavis AI đang phân tích ảnh trang Listening (PDF tr. ${extracted.startPage}–${extracted.endPage}) & đối chiếu đáp án...`
+              : `Trợ lý Mavis AI đang đối chiếu đáp án sách & dựng bài tập PDF tr. ${extracted.startPage}–${extracted.endPage}...`
         );
       }
       const coverageSegments = buildSequentialCoverageSegments(safeDayText, {
@@ -1975,20 +2040,32 @@ export default function StudyRoadmap({
         apiKey,
         model,
         images: extracted.images,
-        textContent: `Đơn vị bài học: "${session.unitTitle}" thuộc sách "${roadmap.title}" (Trang ${extracted.startPage}–${extracted.endPage}).\n\n${safeDayText}`,
+        textContent: `Đơn vị bài học: "${session.unitTitle}" thuộc sách "${roadmap.title}" (PDF tr. ${extracted.startPage}–${extracted.endPage}${
+          bookStart ? ` / sách in tr. ${bookStart}–${bookEnd || bookStart}` : ''
+        }).\n\n${safeDayText}`,
         ragContext,
-        coverageMode: true,
+        coverageMode: !isListeningSession,
         coverageSegments,
+        isListeningLesson: isListeningSession,
+        lockedLessonTitle: session.unitTitle,
+        pdfPageRangeLabel: `PDF tr. ${extracted.startPage}–${extracted.endPage}`,
       });
 
       onAiUsageConsumed?.();
 
+      // Prevent AI from mutating a Listening/Reading session title into "Introduction" or another unit!
+      const rawAiTitle = String(worksheet.title || '').trim();
+      const aiTitleDriftedToIntro =
+        /\b(introduction|overview|contents|mục lục|giới thiệu)\b/i.test(rawAiTitle) &&
+        !/\b(introduction|overview|contents|mục lục|giới thiệu)\b/i.test(session.unitTitle || '');
+      const lockedTitle =
+        isListeningSession || aiTitleDriftedToIntro || rawAiTitle.length <= 6
+          ? `Ngày ${session.sessionIndex}: ${session.unitTitle}`
+          : `Ngày ${session.sessionIndex}: ${rawAiTitle}`;
+
       const enrichedWorksheet = {
         ...worksheet,
-        title:
-          worksheet.title && worksheet.title.length > 6
-            ? `Ngày ${session.sessionIndex}: ${worksheet.title}`
-            : `Ngày ${session.sessionIndex}: ${session.unitTitle}`,
+        title: lockedTitle,
         subject: worksheet.subject || roadmap.subject || 'Tổng hợp',
       };
 
@@ -1997,13 +2074,20 @@ export default function StudyRoadmap({
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
         isRoadmapDay: true,
+        lessonType: isListeningSession ? 'listening' : session.lessonType || '',
+        sessionUnitTitle: session.unitTitle || '',
         ragContext,
         ragVerified: false,
         audioAttachment: effectiveAudio,
         sourcePreview: {
           type: 'pdf',
-          fileName: `${roadmap.fileName} (Trang ${extracted.startPage}–${extracted.endPage})`,
+          fileName: `${roadmap.fileName} (PDF tr. ${extracted.startPage}–${extracted.endPage})`,
           images: extracted.images,
+          pageNumbers: extracted.pageNumbers || [],
+          pdfStartPage: extracted.startPage,
+          pdfEndPage: extracted.endPage,
+          bookStartPage: bookStart,
+          bookEndPage: bookEnd,
           text: safeDayText,
           ...(isCloudTextOnly ? { cloudTextOnly: true } : {}),
         },
@@ -2421,6 +2505,7 @@ export default function StudyRoadmap({
       {
         audioFileNames: draftPreview.audioFileNames || [],
         maxPagesPerUnit: 2,
+        pageOffset: draftPreview.pageOffset || 0,
       }
     );
     const matchedListeningDays = nextSessions.filter(

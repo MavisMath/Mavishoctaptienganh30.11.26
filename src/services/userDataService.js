@@ -73,6 +73,8 @@ export function compactDayExerciseForCloud(docRecord) {
     createdAt: docRecord.createdAt || new Date().toISOString(),
     updatedAt: docRecord.updatedAt || new Date().toISOString(),
     isRoadmapDay: true,
+    lessonType: docRecord.lessonType || '',
+    sessionUnitTitle: docRecord.sessionUnitTitle || '',
     ragVerified: Boolean(docRecord.ragVerified),
     verifiedWithAnswerKey: Boolean(docRecord.verifiedWithAnswerKey),
     audioAttachment: docRecord.audioAttachment || null,
@@ -82,6 +84,13 @@ export function compactDayExerciseForCloud(docRecord) {
           fileName: src.fileName || '',
           text: String(src.text || '').slice(0, 30000),
           images: [], // Keep heavy page base64 images strictly local in IndexedDB
+          ...(Array.isArray(src.pageNumbers) && src.pageNumbers.length > 0
+            ? { pageNumbers: src.pageNumbers }
+            : {}),
+          ...(src.pdfStartPage != null ? { pdfStartPage: Number(src.pdfStartPage) } : {}),
+          ...(src.pdfEndPage != null ? { pdfEndPage: Number(src.pdfEndPage) } : {}),
+          ...(src.bookStartPage != null ? { bookStartPage: Number(src.bookStartPage) } : {}),
+          ...(src.bookEndPage != null ? { bookEndPage: Number(src.bookEndPage) } : {}),
           ...(src.cloudTextOnly ? { cloudTextOnly: true } : {}),
         }
       : null,
@@ -123,6 +132,7 @@ export function compactRoadmapForCloud(roadmap) {
     fileName: roadmap.fileName || 'Sach.pdf',
     fileSize: Number(roadmap.fileSize) || 0,
     totalPages: Number(roadmap.totalPages) || 1,
+    pageOffset: Number.isFinite(Number(roadmap.pageOffset)) ? Math.round(Number(roadmap.pageOffset)) : 0,
     coverThumb: safeThumb,
     defaultAudioAttachment: roadmap.defaultAudioAttachment || null,
     folderAudioLibrary: Array.isArray(roadmap.folderAudioLibrary)
@@ -329,6 +339,11 @@ export function mergeRoadmaps(remoteRoadmaps = [], guestRoadmaps = []) {
 
     byId.set(rm.id, {
       ...newer,
+      pageOffset: Number.isFinite(Number(newer.pageOffset))
+        ? Math.round(Number(newer.pageOffset))
+        : Number.isFinite(Number(prev.pageOffset))
+          ? Math.round(Number(prev.pageOffset))
+          : 0,
       coverThumb: newer.coverThumb || prev.coverThumb || rm.coverThumb || '',
       cloudTextReady: Boolean(prev.cloudTextReady || rm.cloudTextReady || newer.cloudTextReady),
       cloudSyncedDaysCount: Math.max(

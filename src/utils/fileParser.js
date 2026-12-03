@@ -232,13 +232,452 @@ async function extractPageTextLines(pdfDoc, pageNumber) {
 }
 
 /**
- * Quickly inspects the first 10 pages (Table of Contents), embedded PDF bookmarks,
- * and sampled page headers across a thick PDF book for AI roadmap splitting.
+ * Extracts plausible printed book page numbers from the top 2 / bottom 2 lines of a physical PDF page.
+ */
+function extractPrintedPageCandidates(pageText, pdfPage, totalPages) {
+  if (!pageText) return [];
+  const lines = pageText
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return [];
+
+  const edgeLines = [
+    ...lines.slice(0, 2),
+    ...(lines.length > 2 ? lines.slice(-2) : []),
+  ];
+
+  const candidates = new Set();
+  const addCandidate = (rawNum) => {
+    const n = Number(rawNum);
+    if (!Number.isInteger(n)) return;
+    if (n < 1 || n > Math.max(totalPages + 15, 500)) return;
+    // Ignore years like 1998, 2024 and implausible huge offsets
+    if (n >= 1900 && n <= 2100) return;
+    const offset = pdfPage - n;
+    if (offset >= -6 && offset <= 45) {
+      candidates.add(n);
+    }
+  };
+
+  for (const line of edgeLines) {
+    // 1. Standalone page number line: "12", "- 12 -", "— 12 —"
+    const standalone = line.match(/^(?:[-–—|•·]\s*)?(\d{1,3})(?:\s*[-–—|•·])?$/);
+    if (standalone) {
+      addCandidate(standalone[1]);
+      continue;
+    }
+
+    // 2. Explicit "Page 12" / "Trang 12" / "p. 12"
+    const explicit = line.match(/\b(?:page|trang|p\.)\s*(\d{1,3})\b/i);
+    if (explicit) {
+      addCandidate(explicit[1]);
+    }
+
+    // 3. Running header/footer with number at left or right edge: "12   Test 1" or "Listening   12"
+    // Skip lines like "Section 1", "Test 1", "Part 1", "Unit 1", "Passage 1" where trailing digit is a section number
+    const leftEdge = line.match(/^(\d{1,3})\s+[A-Za-zÀ-ỹ]/);
+    if (leftEdge && line.length <= 75) {
+      addCandidate(leftEdge[1]);
+    }
+    const rightEdge = line.match(/[A-Za-zÀ-ỹ]\s+(\d{1,3})$/);
+    if (
+      rightEdge &&
+      line.length <= 75 &&
+      !/\b(test|section|part|unit|passage|task|chapter|lesson|dossier|le[cç]on|module|exercise|question)\s+\d{1,3}$/i.test(
+        line
+      )
+    ) {
+      addCandidate(rightEdge[1]);
+    }
+  }
+
+  return Array.from(candidates);
+}
+
+function looksLikeTocPage(pageText, pdfPage) {
+  if (!pageText || pdfPage > 14) return false;
+  const lower = pageText.toLowerCase();
+  if (/\b(contents|table of contents|mục lục|sommaire|目录)\b/i.test(lower)) {
+    return true;
+  }
+  // Dense lines ending in numbers (typical TOC entries)
+  const lines = pageText.split('\n').map((l) => l.trim()).filter(Boolean);
+  const trailingNumLines = lines.filter((l) => /[A-Za-zÀ-ỹ].*\s+\d{1,3}\s*$/.test(l)).length;
+  return lines.length >= 6 && trailingNumLines >= 5;
+}
+
+/**
+ * Estimates `pageOffset = pdfPageIndex - printedBookPage` by scanning the first 25–35 pages
+ * for printed page numbers (strongly favoring monotonic consecutive runs) and cross-checking
+ * TOC entries against actual body pages.
+ */
+export function detectPdfPageOffset(pageTextMap, totalPages) {
+  const maxScan = Math.min(totalPages, 35);
+  const pageCandidates = new Map();
+
+  for (let p = 1; p <= maxScan; p++) {
+    const txt = pageTextMap.get(p) || '';
+    if (!txt) continue;
+    const cands = extractPrintedPageCandidates(txt, p, totalPages);
+    if (cands.length > 0) {
+      pageCandidates.set(p, cands);
+    }
+  }
+
+  const scores = new Map(); // offset -> score
+  const samples = new Map(); // offset -> [{ pdfPage, bookPage }]
+
+  for (let p = 1; p <= maxScan; p++) {
+    const cands = pageCandidates.get(p) || [];
+    for (const bookPage of cands) {
+      const offset = p - bookPage;
+      let weight = 1;
+      // Big boost when consecutive physical pages have consecutive printed page numbers!
+      const prevCands = pageCandidates.get(p - 1) || [];
+      const nextCands = pageCandidates.get(p + 1) || [];
+      if (prevCands.includes(bookPage - 1)) weight += 3;
+      if (nextCands.includes(bookPage + 1)) weight += 3;
+      // Extra boost if p+2 also continues the exact sequence
+      const next2Cands = pageCandidates.get(p + 2) || [];
+      if (next2Cands.includes(bookPage + 2)) weight += 2;
+
+      scores.set(offset, (scores.get(offset) || 0) + weight);
+      if (!samples.has(offset)) samples.set(offset, []);
+      if (samples.get(offset).length < 6) {
+        samples.get(offset).push({ pdfPage: p, bookPage });
+      }
+    }
+  }
+
+  // Secondary cross-check: match TOC lines ("Test 1 ... 12", "Unit 1 ... 6") against real body headings
+  const tocText = [];
+  for (let p = 1; p <= Math.min(10, totalPages); p++) {
+    const txt = pageTextMap.get(p) || '';
+    if (txt && looksLikeTocPage(txt, p)) {
+      tocText.push(txt);
+    }
+  }
+  if (tocText.length > 0) {
+    const anchorRegex =
+      /\b((?:practice\s+)?test\s*[1-4]|unit\s*[1-3]|module\s*[1-3]|dossier\s*[1-3]|introduction)\b[^\n]{0,40}?(\d{1,3})\s*$/gim;
+    const joinedToc = tocText.join('\n');
+    let m;
+    while ((m = anchorRegex.exec(joinedToc)) !== null) {
+      const headingPhrase = m[1].toLowerCase().replace(/\s+/g, ' ').trim();
+      const printedNum = Number(m[2]);
+      if (!Number.isInteger(printedNum) || printedNum < 1 || printedNum > totalPages) continue;
+
+      // Search body pages (after TOC) for this exact heading phrase near the top of a page
+      for (let p = Math.max(printedNum - 2, 4); p <= Math.min(totalPages, printedNum + 30); p++) {
+        const txt = pageTextMap.get(p) || '';
+        if (!txt || looksLikeTocPage(txt, p)) continue;
+        const topRegion = txt.slice(0, 450).toLowerCase().replace(/\s+/g, ' ');
+        if (topRegion.includes(headingPhrase)) {
+          const offset = p - printedNum;
+          if (offset >= -4 && offset <= 40) {
+            scores.set(offset, (scores.get(offset) || 0) + 4);
+            if (!samples.has(offset)) samples.set(offset, []);
+            samples.get(offset).push({ pdfPage: p, bookPage: printedNum, anchor: headingPhrase });
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  let bestOffset = 0;
+  let bestScore = 0;
+  for (const [offset, score] of scores.entries()) {
+    if (score > bestScore || (score === bestScore && offset > 0 && bestOffset <= 0)) {
+      bestScore = score;
+      bestOffset = offset;
+    }
+  }
+
+  // Require at least a clear signal (>= 4 points) before applying a non-zero offset
+  if (bestScore < 4) {
+    return {
+      pageOffset: 0,
+      confidence: 0,
+      sampleMatches: [],
+    };
+  }
+
+  return {
+    pageOffset: bestOffset,
+    confidence: bestScore,
+    sampleMatches: (samples.get(bestOffset) || []).slice(0, 5),
+  };
+}
+
+function normalizeMatchText(str) {
+  return String(str || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function extractTitleMatchSignals(unitTitle, lessonType = '') {
+  const norm = normalizeMatchText(unitTitle);
+  const testNum = norm.match(/\b(?:practice\s*)?test\s*(\d+)\b/)?.[1] || null;
+  const unitNum = norm.match(/\b(?:unit|chapter|module|dossier|lesson|lecon)\s*(\d+)\b/)?.[1] || null;
+  const sectionNum = norm.match(/\b(?:section|part)\s*(\d+)\b/)?.[1] || null;
+  const passageNum = norm.match(/\b(?:reading\s*)?passage\s*(\d+)\b/)?.[1] || null;
+
+  const skillKeywords = [];
+  if (lessonType === 'listening' || /\b(listening|nghe|ecoute|comprehension orale)\b/.test(norm)) {
+    skillKeywords.push('listening');
+  }
+  if (lessonType === 'reading' || /\b(reading|doc|comprehension ecrite)\b/.test(norm)) {
+    skillKeywords.push('reading');
+  }
+  if (lessonType === 'writing' || /\b(writing|viet|production ecrite)\b/.test(norm)) {
+    skillKeywords.push('writing');
+  }
+  if (lessonType === 'speaking' || /\b(speaking|noi)\b/.test(norm)) {
+    skillKeywords.push('speaking');
+  }
+  if (lessonType === 'intro' || /\b(introduction|overview|how to use)\b/.test(norm)) {
+    skillKeywords.push('introduction');
+  }
+  if (lessonType === 'answer_key' || /\b(answer key|tapescript|transcript|corriges)\b/.test(norm)) {
+    skillKeywords.push('answer key', 'tapescript');
+  }
+
+  const stopWords = new Set([
+    'phan',
+    'bai',
+    'hoc',
+    'ngay',
+    'test',
+    'practice',
+    'section',
+    'part',
+    'unit',
+    'passage',
+    'the',
+    'and',
+    'for',
+    'with',
+    'from',
+    'trang',
+  ]);
+  const distinctiveWords = norm
+    .split(' ')
+    .filter((w) => w.length >= 4 && !stopWords.has(w) && !/^\d+$/.test(w))
+    .slice(0, 6);
+
+  return {
+    norm,
+    testNum,
+    unitNum,
+    sectionNum,
+    passageNum,
+    skillKeywords,
+    distinctiveWords,
+  };
+}
+
+function scorePageForUnit(pageText, pdfPage, signals, { allowToc = false } = {}) {
+  if (!pageText) return -1;
+  if (!allowToc && looksLikeTocPage(pageText, pdfPage)) return -10;
+
+  const fullNorm = normalizeMatchText(pageText);
+  const topNorm = normalizeMatchText(pageText.slice(0, 600));
+  let score = 0;
+
+  // Test number match (e.g. "Test 1" / "Practice Test 1")
+  if (signals.testNum) {
+    const testRe = new RegExp(`\\btest\\s*${signals.testNum}\\b`);
+    if (testRe.test(topNorm)) score += 6;
+    else if (testRe.test(fullNorm)) score += 3;
+    else {
+      // Penalize if the page header clearly belongs to a DIFFERENT test number!
+      const otherTest = topNorm.match(/\btest\s*(\d+)\b/);
+      if (otherTest && otherTest[1] !== signals.testNum) score -= 6;
+    }
+  }
+
+  // Unit / Chapter number match
+  if (signals.unitNum) {
+    const unitRe = new RegExp(`\\b(?:unit|chapter|module|dossier|lesson|lecon)\\s*${signals.unitNum}\\b`);
+    if (unitRe.test(topNorm)) score += 6;
+    else if (unitRe.test(fullNorm)) score += 3;
+  }
+
+  // Section / Part number match
+  if (signals.sectionNum) {
+    const secRe = new RegExp(`\\b(?:section|part)\\s*${signals.sectionNum}\\b`);
+    if (secRe.test(topNorm)) score += 6;
+    else if (secRe.test(fullNorm)) score += 4;
+  }
+
+  // Reading Passage number match
+  if (signals.passageNum) {
+    const pasRe = new RegExp(`\\b(?:reading\\s*)?passage\\s*${signals.passageNum}\\b`);
+    if (pasRe.test(topNorm)) score += 6;
+    else if (pasRe.test(fullNorm)) score += 4;
+  }
+
+  // Skill keyword match (listening / reading / writing / speaking / introduction)
+  for (const kw of signals.skillKeywords) {
+    if (topNorm.includes(kw)) score += 4;
+    else if (fullNorm.includes(kw)) score += 2;
+  }
+
+  // Penalize mismatch: looking for Listening/Reading/Writing but page is Introduction/Contents
+  if (
+    (signals.skillKeywords.includes('listening') ||
+      signals.skillKeywords.includes('reading') ||
+      signals.skillKeywords.includes('writing')) &&
+    /\b(introduction|contents|about this book|how to use)\b/.test(topNorm) &&
+    !topNorm.includes('section 1') &&
+    !topNorm.includes('questions 1')
+  ) {
+    score -= 8;
+  }
+
+  // Distinctive content words
+  for (const w of signals.distinctiveWords) {
+    if (topNorm.includes(w)) score += 2;
+    else if (fullNorm.includes(w)) score += 1;
+  }
+
+  return score;
+}
+
+/**
+ * Deterministically verifies and corrects every AI-generated unit's physical PDF page range
+ * (`pdf_start_page`, `pdf_end_page`) against the real extracted text of each PDF page,
+ * preserving printed reference pages (`book_start_page`, `book_end_page`).
+ */
+export function verifyAndCorrectUnitsPdfPages(
+  units = [],
+  pageTextMap = null,
+  { totalPages = 1, pageOffset = 0 } = {}
+) {
+  if (!Array.isArray(units) || units.length === 0) return [];
+  const safeTotal = Math.max(1, Number(totalPages) || 1);
+  const safeOffset = Number.isFinite(Number(pageOffset)) ? Math.round(Number(pageOffset)) : 0;
+  const hasMap = pageTextMap instanceof Map && pageTextMap.size > 0;
+
+  let prevPdfStart = 1;
+
+  return units.map((rawUnit) => {
+    const rawPdfStart = Math.max(
+      1,
+      Math.min(safeTotal, Math.round(Number(rawUnit.pdf_start_page ?? rawUnit.start_page) || 1))
+    );
+    const rawPdfEnd = Math.max(
+      rawPdfStart,
+      Math.min(safeTotal, Math.round(Number(rawUnit.pdf_end_page ?? rawUnit.end_page) || rawPdfStart))
+    );
+    const span = Math.max(0, rawPdfEnd - rawPdfStart);
+
+    const rawBookStart =
+      rawUnit.book_start_page != null
+        ? Math.max(1, Math.round(Number(rawUnit.book_start_page) || 1))
+        : Math.max(1, rawPdfStart - safeOffset);
+    const rawBookEnd =
+      rawUnit.book_end_page != null
+        ? Math.max(rawBookStart, Math.round(Number(rawUnit.book_end_page) || rawBookStart))
+        : Math.max(rawBookStart, rawPdfEnd - safeOffset);
+
+    let chosenPdfStart = rawPdfStart;
+    const signals = extractTitleMatchSignals(rawUnit.unit_title, rawUnit.lesson_type);
+    const isIntroUnit = signals.skillKeywords.includes('introduction');
+
+    if (hasMap && !isIntroUnit) {
+      const currentScore = scorePageForUnit(
+        pageTextMap.get(chosenPdfStart) || '',
+        chosenPdfStart,
+        signals
+      );
+
+      // 1. Check if AI returned unshifted printed page (e.g. pdf_start === book_start while offset !== 0)
+      if (safeOffset !== 0) {
+        const shiftedCandidate = Math.max(1, Math.min(safeTotal, rawBookStart + safeOffset));
+        if (shiftedCandidate !== chosenPdfStart) {
+          const shiftedScore = scorePageForUnit(
+            pageTextMap.get(shiftedCandidate) || '',
+            shiftedCandidate,
+            signals
+          );
+          if (shiftedScore > currentScore + 1 || (currentScore <= 0 && shiftedScore >= 2)) {
+            chosenPdfStart = shiftedCandidate;
+          }
+        }
+      }
+
+      // 2. Verify heading match at chosenPdfStart; if weak/mismatched, search nearby window for the exact page
+      const verifiedScore = scorePageForUnit(
+        pageTextMap.get(chosenPdfStart) || '',
+        chosenPdfStart,
+        signals
+      );
+      const needsSearch =
+        verifiedScore < 4 &&
+        (Boolean(signals.testNum) ||
+          Boolean(signals.unitNum) ||
+          Boolean(signals.sectionNum) ||
+          Boolean(signals.passageNum) ||
+          signals.skillKeywords.length > 0);
+
+      if (needsSearch) {
+        const minSearch = Math.max(1, Math.min(chosenPdfStart, prevPdfStart) - 2);
+        const maxSearch = Math.min(safeTotal, Math.max(chosenPdfStart, rawBookStart + safeOffset) + 18);
+        let bestPage = chosenPdfStart;
+        let bestScore = verifiedScore;
+
+        for (let p = minSearch; p <= maxSearch; p++) {
+          const s = scorePageForUnit(pageTextMap.get(p) || '', p, signals);
+          // Prefer closer page on tie, and require clear improvement (>= 4 and at least +2 over current)
+          if (s > bestScore) {
+            bestScore = s;
+            bestPage = p;
+          }
+        }
+
+        if (bestScore >= 4 && bestScore >= verifiedScore + 2) {
+          chosenPdfStart = bestPage;
+        }
+      }
+    }
+
+    const finalPdfStart = Math.max(1, Math.min(safeTotal, chosenPdfStart));
+    const finalPdfEnd = Math.max(finalPdfStart, Math.min(safeTotal, finalPdfStart + span));
+    const finalBookStart =
+      rawUnit.book_start_page != null && Math.abs(finalPdfStart - rawBookStart - safeOffset) <= 2
+        ? rawBookStart
+        : Math.max(1, finalPdfStart - safeOffset);
+    const finalBookEnd = Math.max(finalBookStart, finalBookStart + (finalPdfEnd - finalPdfStart));
+
+    prevPdfStart = Math.max(prevPdfStart, finalPdfStart);
+
+    return {
+      ...rawUnit,
+      start_page: finalPdfStart,
+      end_page: finalPdfEnd,
+      pdf_start_page: finalPdfStart,
+      pdf_end_page: finalPdfEnd,
+      book_start_page: finalBookStart,
+      book_end_page: finalBookEnd,
+    };
+  });
+}
+
+/**
+ * Inspects Table of Contents, embedded PDF bookmarks, first 25–35 pages for automatic `pageOffset`
+ * calculation (`pdfPageIndex - printedBookPage`), and page headings across the entire book for accurate AI splitting.
  */
 export async function extractPdfTocAndHeaders(pdfDoc) {
   const numPages = pdfDoc.numPages;
 
-  // 1. Check native PDF outline/bookmarks if available
+  // 1. Check native PDF outline/bookmarks if available (already physical 1-based PDF pages!)
   const outlineLines = [];
   try {
     const outline = await pdfDoc.getOutline();
@@ -261,7 +700,7 @@ export async function extractPdfTocAndHeaders(pdfDoc) {
           }
           const prefix = '  '.repeat(Math.min(depth, 2));
           outlineLines.push(
-            `${prefix}- ${item.title}${pageNum ? ` (Trang ${pageNum})` : ''}`
+            `${prefix}- ${item.title}${pageNum ? ` (PDF tr. ${pageNum})` : ''}`
           );
           if (Array.isArray(item.items) && item.items.length > 0) {
             await flatten(item.items, depth + 1);
@@ -274,40 +713,87 @@ export async function extractPdfTocAndHeaders(pdfDoc) {
     // outline is optional
   }
 
-  // 2. Read text of the first 10 pages (Table of Contents / Introduction)
+  // 2. Read text of all pages up to 240 pages (fast with pdfjs text layer!) to compute exact pageOffset & verify every unit
+  const pageTextMap = new Map();
+  const fullScanLimit = Math.min(numPages, 240);
+  for (let p = 1; p <= fullScanLimit; p++) {
+    const text = await extractPageTextLines(pdfDoc, p);
+    if (text) {
+      pageTextMap.set(p, text);
+    }
+  }
+
+  // 3. Automatically calculate `pageOffset = pdfPageIndex - printedBookPage`
+  const offsetResult = detectPdfPageOffset(pageTextMap, numPages);
+  const { pageOffset, confidence: pageOffsetConfidence, sampleMatches: pageOffsetSamples } =
+    offsetResult;
+
+  // 4. First 10 pages for Table of Contents / Introduction
   const firstPagesLimit = Math.min(10, numPages);
   const tocChunks = [];
   for (let p = 1; p <= firstPagesLimit; p++) {
-    const text = await extractPageTextLines(pdfDoc, p);
+    const text = pageTextMap.get(p) || '';
     if (text) {
-      tocChunks.push(`[Trang ${p}]\n${text.slice(0, 900)}`);
+      tocChunks.push(`[PDF tr. ${p}]\n${text.slice(0, 900)}`);
     }
   }
 
-  // 3. Scan page headers/headings across the rest of the book (sampled if very thick)
+  // 5. Build rich physical-page heading index (prioritizing structural heading pages like Test/Section/Unit/Listening/Reading!)
+  const headingPriorityRegex =
+    /\b((?:practice\s+)?test\s*\d+|section\s*[1-4]|part\s*[1-4]|reading\s+passage\s*\d+|listening|writing\s+task|speaking|unit\s*\d+|chapter\s*\d+|dossier\s*\d+|answer\s+key|tapescript)\b/i;
+
   const headerChunks = [];
-  if (numPages > firstPagesLimit) {
+  const addedPages = new Set();
+  const pushHeader = (p) => {
+    if (addedPages.has(p)) return;
+    const text = pageTextMap.get(p) || '';
+    if (!text) return;
+    addedPages.add(p);
+    const headingSnippet = text.split('\n').slice(0, 3).join(' | ').slice(0, 150);
+    const approxBook = p - pageOffset;
+    const bookLabel = approxBook >= 1 ? ` / sách in ~tr.${approxBook}` : '';
+    headerChunks.push(`PDF tr. ${p}${bookLabel}: ${headingSnippet}`);
+  };
+
+  // First pass: capture ALL structural heading pages across the book (up to 70 entries)
+  for (let p = firstPagesLimit + 1; p <= fullScanLimit && headerChunks.length < 70; p++) {
+    const text = pageTextMap.get(p) || '';
+    if (!text) continue;
+    const topSlice = text.slice(0, 260);
+    if (headingPriorityRegex.test(topSlice)) {
+      pushHeader(p);
+    }
+  }
+
+  // Second pass: ensure evenly spaced coverage if fewer than 40 headings were captured
+  if (numPages > firstPagesLimit && headerChunks.length < 40) {
     const remaining = numPages - firstPagesLimit;
     const step = remaining <= 35 ? 1 : Math.ceil(remaining / 35);
     for (let p = firstPagesLimit + 1; p <= numPages; p += step) {
-      const text = await extractPageTextLines(pdfDoc, p);
-      if (text) {
-        const headingSnippet = text.split('\n').slice(0, 3).join(' | ').slice(0, 180);
-        headerChunks.push(`Trang ${p}: ${headingSnippet}`);
+      if (!pageTextMap.has(p)) {
+        const text = await extractPageTextLines(pdfDoc, p);
+        if (text) pageTextMap.set(p, text);
       }
+      pushHeader(p);
     }
   }
 
+  headerChunks.sort((a, b) => {
+    const pa = Number(a.match(/PDF tr\.\s*(\d+)/)?.[1] || 0);
+    const pb = Number(b.match(/PDF tr\.\s*(\d+)/)?.[1] || 0);
+    return pa - pb;
+  });
+
   const tocText = [
-    outlineLines.length > 0 ? `=== MỤC LỤC BOOKMARK CỦA FILE PDF ===\n${outlineLines.join('\n')}` : '',
-    tocChunks.length > 0 ? `=== NỘI DUNG 10 TRANG ĐẦU ===\n${tocChunks.join('\n\n')}` : '',
+    outlineLines.length > 0 ? `=== MỤC LỤC BOOKMARK CỦA FILE PDF (TRANG PDF VẬT LÝ) ===\n${outlineLines.join('\n')}` : '',
+    tocChunks.length > 0 ? `=== NỘI DUNG 10 TRANG PDF ĐẦU TIÊN ===\n${tocChunks.join('\n\n')}` : '',
   ]
     .filter(Boolean)
     .join('\n\n');
 
   const pageHeadersText = headerChunks.join('\n');
 
-  // 4. If PDF is scanned (very little selectable text in first 10 pages), render 3 likely TOC pages as images
+  // 6. If PDF is scanned (very little selectable text in first 10 pages), render 3 likely TOC pages as images
   const tocImages = [];
   if (tocText.trim().length < 250) {
     const candidatePages =
@@ -327,12 +813,16 @@ export async function extractPdfTocAndHeaders(pdfDoc) {
     tocText,
     pageHeadersText,
     tocImages,
+    pageOffset,
+    pageOffsetConfidence,
+    pageOffsetSamples,
+    pageTextMap,
   };
 }
 
 /**
- * Extracts a specific page range [startPage..endPage] from a PDF for lazy-loading a roadmap day's exercise.
- * Keeps visual payload lightweight for Vercel serverless limits while extracting full text of every page.
+ * Extracts a specific physical PDF page range [startPage..endPage] for lazy-loading a roadmap day's exercise.
+ * Returns exact 1-based physical `pageNumbers` matching `images` 1-to-1 so UI displays real PDF page numbers.
  */
 export async function extractPdfPageRangeForExercise(pdfDoc, startPage, endPage) {
   const safeStart = Math.max(1, Math.min(pdfDoc.numPages, Number(startPage) || 1));
@@ -346,7 +836,7 @@ export async function extractPdfPageRangeForExercise(pdfDoc, startPage, endPage)
   for (const p of pageNumbers) {
     const txt = await extractPageTextLines(pdfDoc, p);
     if (txt) {
-      extractedTexts.push(`[Trang ${p}]\n${txt}`);
+      extractedTexts.push(`[PDF tr. ${p}]\n${txt}`);
     }
   }
 
@@ -362,6 +852,10 @@ export async function extractPdfPageRangeForExercise(pdfDoc, startPage, endPage)
   return {
     startPage: safeStart,
     endPage: safeEnd,
+    pdfStartPage: safeStart,
+    pdfEndPage: safeEnd,
+    pageNumbers: pagesToRender,
+    allPageNumbers: pageNumbers,
     images,
     extractedText: extractedTexts.join('\n\n'),
   };
