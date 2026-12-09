@@ -17,9 +17,15 @@ import {
   Loader2,
   Cloud,
   Maximize2,
+  Share2,
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import StudyJournalPanel from './StudyJournalPanel';
+import ShareCommunityModal from './ShareCommunityModal';
 import Tooltip, { InfoTooltip } from './Tooltip';
+import { publishCommunityPost } from '../services/userDataService';
 import { useLanguage } from '../context/LanguageContext';
 import {
   MUSIC_CATEGORIES,
@@ -251,6 +257,12 @@ export default function SelfStudyHub({
   onEnterZenMode,
   miniPlayerDismissed = false,
   onShowMiniPlayer,
+  authUserId = null,
+  authUserEmail = '',
+  authUserName = '',
+  isAdminUser = false,
+  onOpenAuth,
+  onCommunityPostsChanged,
   onNotify,
 }) {
   const { t } = useLanguage();
@@ -258,6 +270,10 @@ export default function SelfStudyHub({
   const [customUrl, setCustomUrl] = useState('');
   const [customTitle, setCustomTitle] = useState('');
   const [addingCustom, setAddingCustom] = useState(false);
+  const [shareSongTarget, setShareSongTarget] = useState(null);
+  const [sharingSong, setSharingSong] = useState(false);
+  const [showSongStudyPanel, setShowSongStudyPanel] = useState(false);
+  const [songBlankAnswers, setSongBlankAnswers] = useState({});
 
   const visibleTracks = playlists?.[viewingCategory] || [];
 
@@ -310,6 +326,71 @@ export default function SelfStudyHub({
       setAddingCustom(false);
     }
   };
+
+  const handleOpenShareSong = (track) => {
+    if (!track) return;
+    if (!authUserId) {
+      onNotify?.('Vui lòng đăng nhập để chia sẻ bài hát lên Thư viện Cộng đồng nhé!', 'info');
+      onOpenAuth?.();
+      return;
+    }
+    setShareSongTarget(track);
+  };
+
+  const handleSubmitShareSong = async ({ title, description, tags, songExtras }) => {
+    if (!shareSongTarget) return;
+    setSharingSong(true);
+    try {
+      const published = await publishCommunityPost({
+        type: 'song',
+        title,
+        description,
+        tags,
+        rawPayload: {
+          title,
+          artist: shareSongTarget.artist || 'YouTube',
+          category: shareSongTarget.category || viewingCategory || 'motivation',
+          videoId: shareSongTarget.videoId || '',
+          externalUrl:
+            shareSongTarget.externalUrl ||
+            (shareSongTarget.videoId
+              ? `https://www.youtube.com/watch?v=${shareSongTarget.videoId}`
+              : ''),
+          startSeconds: shareSongTarget.startSeconds || 0,
+          lyrics: songExtras?.lyrics || shareSongTarget.lyrics || '',
+          translation: songExtras?.translation || shareSongTarget.translation || '',
+          vocab:
+            (songExtras?.vocab || []).length > 0
+              ? songExtras.vocab
+              : shareSongTarget.vocab || [],
+          fillBlanks:
+            (songExtras?.fillBlanks || []).length > 0
+              ? songExtras.fillBlanks
+              : shareSongTarget.fillBlanks || [],
+        },
+        authorUid: authUserId,
+        authorName: authUserName,
+        authorEmail: authUserEmail,
+        isAdminUser,
+        isDefaultTemplate: false,
+      });
+      onCommunityPostsChanged?.();
+      setShareSongTarget(null);
+      onNotify?.(`Đã chia sẻ bài hát "${published.title}" lên Thư viện Cộng đồng! 🎵`, 'success');
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể chia sẻ bài hát lên Cộng đồng.', 'error');
+    } finally {
+      setSharingSong(false);
+    }
+  };
+
+  const currentTrackHasStudyNotes = Boolean(
+    currentTrack &&
+      (currentTrack.lyrics ||
+        currentTrack.translation ||
+        (currentTrack.vocab || []).length > 0 ||
+        (currentTrack.fillBlanks || []).length > 0)
+  );
 
   return (
     <div data-no-vocab-highlight="true" className="w-[calc(100%-24px)] sm:w-full max-w-6xl mx-auto sm:px-4 pb-8 md:pb-24 pt-3 sm:pt-4">
@@ -484,26 +565,151 @@ export default function SelfStudyHub({
               </div>
             </div>
 
-            {/* 3 Repeat Mode Selector Pills */}
-            <div className="pt-3 border-t border-black/[0.06] flex flex-wrap items-center gap-1.5">
-              {repeatOptions.map((opt) => {
-                const active = repeatMode === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => onChangeRepeatMode?.(opt.id)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                      active
-                        ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
-                        : 'glass-inset text-[#7D5D4E] hover:bg-black/[0.06] hover:text-[#5C4033]'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                );
-              })}
+            {/* 3 Repeat Mode Selector Pills + Share Current Song */}
+            <div className="pt-3 border-t border-black/[0.06] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {repeatOptions.map((opt) => {
+                  const active = repeatMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onChangeRepeatMode?.(opt.id)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
+                        active
+                          ? 'bg-[#5C4033] text-[#FFFDF5] shadow-sm'
+                          : 'glass-inset text-[#7D5D4E] hover:bg-black/[0.06] hover:text-[#5C4033]'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {currentTrack && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenShareSong(currentTrack)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold border border-[#EAB8BF] dark:border-rose-400/35 bg-[#FFF5F7] hover:bg-[#FCE8EA] dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-[#5C4033] dark:text-rose-100 transition-colors"
+                  title="Chia sẻ bài hát đang phát lên Thư viện Cộng đồng"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-[#D97A87]" strokeWidth={1.75} />
+                  <span>Chia sẻ bài hát lên Cộng đồng</span>
+                </button>
+              )}
             </div>
+
+            {/* Study Drawer for Community Songs with Lyrics / Translation / Vocab / Fill-in-the-blanks */}
+            {currentTrackHasStudyNotes && (
+              <div className="rounded-2xl border border-[#EFE0B9] dark:border-amber-400/30 bg-[#FFFDF5]/80 dark:bg-slate-900/50 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowSongStudyPanel((prev) => !prev)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-extrabold text-[#5C4033] dark:text-amber-100 hover:bg-black/[0.03] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <BookOpen className="w-3.5 h-3.5 text-[#D97A87]" />
+                    Lời bài hát, Bản dịch, Từ vựng &amp; Điền từ
+                  </span>
+                  {showSongStudyPanel ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </button>
+
+                {showSongStudyPanel && (
+                  <div className="p-3.5 pt-2 border-t border-black/[0.06] space-y-3 text-xs">
+                    {currentTrack.lyrics && (
+                      <div>
+                        <div className="font-extrabold text-[#5C4033] dark:text-amber-200 mb-1">
+                          🎵 Lời bài hát
+                        </div>
+                        <pre className="whitespace-pre-wrap font-sans leading-relaxed text-[#5C4033] dark:text-slate-200 bg-white/70 dark:bg-slate-800/70 p-3 rounded-xl max-h-44 overflow-y-auto">
+                          {currentTrack.lyrics}
+                        </pre>
+                      </div>
+                    )}
+                    {currentTrack.translation && (
+                      <div>
+                        <div className="font-extrabold text-[#5C4033] dark:text-amber-200 mb-1">
+                          🇻🇳 Bản dịch
+                        </div>
+                        <pre className="whitespace-pre-wrap font-sans leading-relaxed text-[#7D5D4E] dark:text-slate-300 bg-white/70 dark:bg-slate-800/70 p-3 rounded-xl max-h-40 overflow-y-auto">
+                          {currentTrack.translation}
+                        </pre>
+                      </div>
+                    )}
+                    {(currentTrack.vocab || []).length > 0 && (
+                      <div>
+                        <div className="font-extrabold text-[#5C4033] dark:text-amber-200 mb-1.5">
+                          ✨ Từ vựng nổi bật ({currentTrack.vocab.length})
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          {currentTrack.vocab.map((v, vIdx) => (
+                            <div
+                              key={`${v.word}_${vIdx}`}
+                              className="px-2.5 py-1.5 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-black/[0.05] flex items-baseline justify-between gap-2"
+                            >
+                              <span className="font-black text-[#5C4033] dark:text-rose-200">
+                                {v.word}
+                              </span>
+                              <span className="text-[#7D5D4E] dark:text-slate-300 text-right">
+                                {v.meaning}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(currentTrack.fillBlanks || []).length > 0 && (
+                      <div className="space-y-2">
+                        <div className="font-extrabold text-[#5C4033] dark:text-amber-200">
+                          ✍️ Luyện nghe điền từ ({currentTrack.fillBlanks.length} câu)
+                        </div>
+                        {currentTrack.fillBlanks.map((fb, qIdx) => {
+                          const key = `${currentTrack.id}_${qIdx}`;
+                          const val = songBlankAnswers[key] || '';
+                          const isCorrect =
+                            val.trim().length > 0 &&
+                            val.trim().toLowerCase() === String(fb.answer || '').trim().toLowerCase();
+                          return (
+                            <div
+                              key={key}
+                              className="p-2.5 rounded-xl bg-white/80 dark:bg-slate-800/80 border border-black/[0.05] space-y-1.5"
+                            >
+                              <div className="font-semibold text-[#5C4033] dark:text-slate-200">
+                                {qIdx + 1}. {fb.sentence}
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="text"
+                                  value={val}
+                                  onChange={(e) =>
+                                    setSongBlankAnswers((prev) => ({
+                                      ...prev,
+                                      [key]: e.target.value,
+                                    }))
+                                  }
+                                  placeholder="Gõ từ còn thiếu..."
+                                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold text-slate-900 dark:text-white focus:outline-none focus:border-[#E07A8B]"
+                                />
+                                {isCorrect && (
+                                  <span className="text-[11px] font-black text-emerald-600 dark:text-emerald-400">
+                                    ✓ Chính xác!
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 3 Category Tabs + Tracklist + Add Custom YouTube Link */}
@@ -606,16 +812,28 @@ export default function SelfStudyHub({
                       </div>
                     </button>
 
-                    {tr.isCustom && (
+                    <div className="flex items-center gap-1 shrink-0">
                       <button
                         type="button"
-                        onClick={() => onRemoveCustomTrack?.(tr.id)}
-                        className="p-2 rounded-xl hover:bg-rose-500/15 text-[#B93440] shrink-0 transition-colors"
-                        title="Remove"
+                        onClick={() => handleOpenShareSong(tr)}
+                        className="p-2 rounded-xl hover:bg-[#FCE8EA] dark:hover:bg-rose-500/20 text-[#C96477] dark:text-rose-300 transition-colors"
+                        title="Chia sẻ bài hát lên Cộng đồng"
+                        aria-label="Chia sẻ bài hát lên Cộng đồng"
                       >
-                        <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        <Share2 className="w-3.5 h-3.5" strokeWidth={1.75} />
                       </button>
-                    )}
+
+                      {tr.isCustom && (
+                        <button
+                          type="button"
+                          onClick={() => onRemoveCustomTrack?.(tr.id)}
+                          className="p-2 rounded-xl hover:bg-rose-500/15 text-[#B93440] transition-colors"
+                          title="Xóa bài hát này"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" strokeWidth={1.75} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 );
               })}
@@ -674,6 +892,33 @@ export default function SelfStudyHub({
         onSaveStudyLog={onSaveStudyLog}
         onApplyRescheduledRoadmap={onApplyRescheduledRoadmap}
         onNotify={onNotify}
+      />
+
+      {/* Modal: Chia sẻ bài hát lên Thư viện Cộng đồng */}
+      <ShareCommunityModal
+        open={Boolean(shareSongTarget)}
+        type="song"
+        initialTitle={shareSongTarget?.title || ''}
+        initialDescription={
+          shareSongTarget
+            ? `Nhạc tự học bởi ${shareSongTarget.artist || 'YouTube'} (${getCategoryLabel(
+                shareSongTarget.category || viewingCategory
+              )}).`
+            : ''
+        }
+        initialTags={[
+          shareSongTarget?.category === 'instrumental'
+            ? 'Không lời'
+            : shareSongTarget?.category === 'whitenoise'
+              ? 'Chill'
+              : 'Động lực',
+          'Nhạc tập trung',
+        ]}
+        initialSongMeta={shareSongTarget}
+        isAdminUser={isAdminUser}
+        submitting={sharingSong}
+        onClose={() => setShareSongTarget(null)}
+        onSubmit={handleSubmitShareSong}
       />
     </div>
   );

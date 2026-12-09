@@ -28,6 +28,7 @@ import {
   Globe,
   ExternalLink,
   ChevronRight,
+  MessageSquarePlus,
 } from 'lucide-react';
 import { UserAvatar } from './UserAvatar';
 import PinkButterflyIcon from './PinkButterflyIcon';
@@ -82,6 +83,7 @@ export default function MobileSettingsSheet({
   hasUserApiKey,
   serverKeyConfigured,
   onOpenApiModal,
+  onOpenFeedback,
   onGoHome,
 }) {
   // Lock body scroll cleanly while the bottom sheet is visible + close on Escape
@@ -735,6 +737,32 @@ export default function MobileSettingsSheet({
               </span>
               <ChevronRight className="w-4 h-4 text-amber-700 dark:text-amber-300 shrink-0" />
             </button>
+
+            {onOpenFeedback && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose?.();
+                  onOpenFeedback();
+                }}
+                className="w-full min-h-[52px] px-3.5 py-2.5 rounded-2xl bg-rose-50/90 hover:bg-rose-100/90 dark:bg-rose-950/40 dark:hover:bg-rose-900/50 border border-rose-200/90 dark:border-rose-400/30 flex items-center justify-between gap-3 text-left transition-colors"
+              >
+                <span className="inline-flex items-center gap-3 min-w-0">
+                  <span className="w-9 h-9 rounded-xl bg-rose-200/70 dark:bg-rose-500/20 text-rose-700 dark:text-rose-300 flex items-center justify-center shrink-0">
+                    <MessageSquarePlus className="w-4 h-4" strokeWidth={2} />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white truncate">
+                      Góp ý / Báo lỗi Thamie Study
+                    </span>
+                    <span className="block text-[11px] font-semibold text-rose-700 dark:text-rose-300 truncate">
+                      Gửi phản hồi nhanh tới Quản trị viên
+                    </span>
+                  </span>
+                </span>
+                <ChevronRight className="w-4 h-4 text-rose-600 dark:text-rose-300 shrink-0" />
+              </button>
+            )}
           </section>
         </div>
       </div>

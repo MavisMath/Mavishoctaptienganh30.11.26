@@ -1,5 +1,7 @@
 import { detectCardLang } from './speechHelper.js';
 
+import { sanitizeWorksheetFillInBlanks } from './fillBlankValidator';
+
 const KEYS = {
   API_KEY: 'mavis_gemini_api_key',
   MODEL: 'mavis_gemini_model',
@@ -16,6 +18,7 @@ const KEYS = {
   GUEST_FOCUS_ID: 'mavis_guest_focus_id_v1',
   SELF_STUDY: 'mavis_self_study_v1',
   STUDY_LOGS: 'mavis_study_logs_v1',
+  DISMISSED_TEMPLATE_IDS: 'mavis_dismissed_template_ids_v1',
 };
 
 export const DEFAULT_DECK_ID = 'daily';
@@ -196,7 +199,7 @@ export function normalizeStoredWorksheet(ws) {
     }
   }
 
-  return {
+  const normalized = {
     ...ws,
     title: String(ws.title || 'Bài học tương tác'),
     subject: String(ws.subject || 'Tổng hợp'),
@@ -208,6 +211,9 @@ export function normalizeStoredWorksheet(ws) {
     key_vocabulary: Array.isArray(ws.key_vocabulary) ? ws.key_vocabulary : [],
     sections: normalizedSections,
   };
+
+  // Auto-heal any stored/cached fill_in_blanks numbering or ghost orphan items while preserving saved userAnswers IDs
+  return sanitizeWorksheetFillInBlanks(normalized, { preserveItemIds: true });
 }
 
 export function normalizeStoredDocument(doc) {
@@ -454,11 +460,13 @@ export function readGuestWorkspaceForMerge() {
 
   const selfStudy = getSelfStudyState();
   const studyLogs = getStudyLogsMap();
+  const dismissedTemplateIds = getDismissedTemplateIds();
   const hasAnyData =
     flashcards.length > 0 ||
     flashcardDecks.length > 0 ||
     mistakes.length > 0 ||
     roadmaps.length > 0 ||
+    dismissedTemplateIds.length > 0 ||
     (stats.xp || 0) > 0 ||
     (selfStudy.actualStudySeconds || 0) >= 60 ||
     (selfStudy.customTracks?.length || 0) > 0 ||
@@ -474,6 +482,7 @@ export function readGuestWorkspaceForMerge() {
     flashcardDecks,
     mistakes,
     roadmaps,
+    dismissedTemplateIds,
     selfStudy,
     studyLogs,
   };
@@ -551,19 +560,29 @@ export function normalizeSelfStudyState(raw) {
 
   const customTracks = Array.isArray(raw?.customTracks)
     ? raw.customTracks
-        .filter((tr) => tr && typeof tr === 'object' && tr.videoId && tr.category)
+        .filter((tr) => tr && typeof tr === 'object' && (tr.videoId || tr.externalUrl) && tr.category)
         .map((tr) => ({
-          id: String(tr.id || `custom_${tr.videoId}`),
-          videoId: String(tr.videoId).trim(),
+          id: String(tr.id || `custom_${tr.videoId || Date.now()}`),
+          videoId: String(tr.videoId || '').trim(),
+          externalUrl: String(tr.externalUrl || '').trim(),
           startSeconds: Math.max(0, Math.floor(Number(tr.startSeconds) || 0)),
-          title: String(tr.title || `YouTube (${tr.videoId})`).trim(),
+          title: String(tr.title || `YouTube (${tr.videoId || 'Audio'})`).trim(),
           artist: String(tr.artist || 'YouTube').trim(),
           category: ['motivation', 'instrumental', 'whitenoise'].includes(tr.category)
             ? tr.category
             : 'motivation',
           isCustom: true,
+          ...(typeof tr.lyrics === 'string' && tr.lyrics.trim() ? { lyrics: tr.lyrics.slice(0, 12000) } : {}),
+          ...(typeof tr.translation === 'string' && tr.translation.trim()
+            ? { translation: tr.translation.slice(0, 12000) }
+            : {}),
+          ...(Array.isArray(tr.vocab) && tr.vocab.length > 0 ? { vocab: tr.vocab.slice(0, 40) } : {}),
+          ...(Array.isArray(tr.fillBlanks) && tr.fillBlanks.length > 0
+            ? { fillBlanks: tr.fillBlanks.slice(0, 25) }
+            : {}),
+          ...(tr.sourceCommunityPostId ? { sourceCommunityPostId: String(tr.sourceCommunityPostId).trim() } : {}),
         }))
-        .slice(0, 40)
+        .slice(0, 60)
     : [];
 
   return {
@@ -660,6 +679,20 @@ export function getRecentStudyLogs(logsMap, days = 7) {
   return entries.slice(0, Math.max(1, days));
 }
 
+export function getDismissedTemplateIds() {
+  const raw = safeRead(KEYS.DISMISSED_TEMPLATE_IDS, []);
+  if (!Array.isArray(raw)) return [];
+  return Array.from(new Set(raw.map((id) => String(id || '').trim()).filter(Boolean)));
+}
+
+export function saveDismissedTemplateIds(ids = []) {
+  const clean = Array.from(
+    new Set((Array.isArray(ids) ? ids : []).map((id) => String(id || '').trim()).filter(Boolean))
+  );
+  safeWrite(KEYS.DISMISSED_TEMPLATE_IDS, clean);
+  return clean;
+}
+
 export function resetLocalUserWorkspaceToGuest() {
   const defaultStats = {
     xp: 0,
@@ -677,6 +710,7 @@ export function resetLocalUserWorkspaceToGuest() {
   saveFlashcardDecks([]);
   saveMistakes([]);
   saveRoadmapSchedules([]);
+  saveDismissedTemplateIds([]);
   saveUserStats(defaultStats);
   saveLocalUserProfile(defaultProfile);
   saveDailyVocabGoal(10);

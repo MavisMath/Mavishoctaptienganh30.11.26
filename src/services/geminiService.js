@@ -1,5 +1,6 @@
 import { smartMatchAudioFilesToSessions } from '../utils/audioHelper';
 import { verifyAndCorrectUnitsPdfPages } from '../utils/fileParser';
+import { sanitizeWorksheetFillInBlanks } from '../utils/fillBlankValidator';
 
 const DEFAULT_MODEL = 'gemini-3.5-flash-lite';
 const API_ENDPOINT = '/api/gemini';
@@ -296,11 +297,28 @@ const WORKSHEET_SCHEMA = {
               properties: {
                 item_id: { type: SCHEMA_TYPE.STRING },
                 question_text: { type: SCHEMA_TYPE.STRING },
+                questionTranslation: {
+                  type: SCHEMA_TYPE.STRING,
+                  description:
+                    'Accurate, natural Vietnamese translation of question_text (empty string only if fill_in_blanks has no standalone question).',
+                },
                 options: {
                   type: SCHEMA_TYPE.ARRAY,
+                  description:
+                    'For multiple_choice: MUST contain EXACTLY 4 non-empty distinct options (A, B, C, D) without redundant "A. " prefixes (or exact 3 options for True/False/Not Given). Empty array [] for fill_in_blanks/translation/short_answer.',
+                  items: { type: SCHEMA_TYPE.STRING },
+                },
+                optionsTranslation: {
+                  type: SCHEMA_TYPE.ARRAY,
+                  description:
+                    'For multiple_choice: Vietnamese translations matching options 1-to-1 in exact order [A_vi, B_vi, C_vi, D_vi]. Empty array [] for non-MCQ.',
                   items: { type: SCHEMA_TYPE.STRING },
                 },
                 correct_answer: { type: SCHEMA_TYPE.STRING },
+                correctAnswerTranslation: {
+                  type: SCHEMA_TYPE.STRING,
+                  description: 'Clear Vietnamese translation of correct_answer.',
+                },
                 acceptable_variants: {
                   type: SCHEMA_TYPE.ARRAY,
                   items: { type: SCHEMA_TYPE.STRING },
@@ -328,8 +346,11 @@ const WORKSHEET_SCHEMA = {
               required: [
                 'item_id',
                 'question_text',
+                'questionTranslation',
                 'options',
+                'optionsTranslation',
                 'correct_answer',
+                'correctAnswerTranslation',
                 'acceptable_variants',
                 'hints',
                 'explanation_vi',
@@ -375,6 +396,84 @@ function buildFallbackHints(item) {
   return [h1, h2];
 }
 
+const MCQ_LETTER_INDEX = { a: 0, b: 1, c: 2, d: 3 };
+
+function stripOptionLetterPrefix(str) {
+  return String(str || '')
+    .trim()
+    .replace(/^[A-Da-d][\.\)\:\-]\s*/, '')
+    .trim();
+}
+
+export function isTrueFalseNotGivenOptions(options = []) {
+  if (!Array.isArray(options) || options.length !== 3) return false;
+  const joined = options.map((o) => stripOptionLetterPrefix(o).toLowerCase()).join('|');
+  return (
+    (joined.includes('true') && joined.includes('false')) ||
+    (joined.includes('yes') && joined.includes('no')) ||
+    (joined.includes('vrai') && joined.includes('faux')) ||
+    (joined.includes('对') && joined.includes('错'))
+  );
+}
+
+export function findMatchingOptionIndex(options = [], correctAnswer = '') {
+  if (!Array.isArray(options) || options.length === 0) return -1;
+  const rawAns = String(correctAnswer || '').trim();
+  if (!rawAns) return -1;
+  const normAns = stripOptionLetterPrefix(rawAns).toLowerCase();
+
+  // 1. Exact or prefix-stripped text match
+  const exactIdx = options.findIndex(
+    (opt) =>
+      String(opt || '').trim().toLowerCase() === rawAns.toLowerCase() ||
+      stripOptionLetterPrefix(opt).toLowerCase() === normAns
+  );
+  if (exactIdx !== -1) return exactIdx;
+
+  // 2. Standalone letter match ("A", "B", "C", "D")
+  const letterMatch = rawAns.match(/^([A-Da-d])[\.\)\:\-]?$/);
+  if (letterMatch) {
+    const idx = MCQ_LETTER_INDEX[letterMatch[1].toLowerCase()];
+    if (idx != null && idx < options.length) return idx;
+  }
+  return -1;
+}
+
+/**
+ * Inspects a normalized worksheet and returns all multiple_choice items that violate strict MCQ integrity:
+ * - missing/empty options (< 2 choices), OR
+ * - standard MCQ (non-TFNG) having fewer than 4 options, OR
+ * - correct_answer not matching any of the options.
+ */
+export function findInvalidMcqItems(worksheet) {
+  const broken = [];
+  for (const sec of worksheet?.sections || []) {
+    if (sec?.exercise_type !== 'multiple_choice') continue;
+    for (const item of sec.items || []) {
+      const opts = Array.isArray(item.options)
+        ? item.options.map((o) => String(o || '').trim()).filter(Boolean)
+        : [];
+      const isTfng = isTrueFalseNotGivenOptions(opts);
+      const minRequired = isTfng ? 3 : 4;
+      const matchIdx = findMatchingOptionIndex(opts, item.correct_answer);
+      const reasons = [];
+      if (opts.length < 2) reasons.push('missing_options');
+      else if (opts.length < minRequired) reasons.push(`only_${opts.length}_options`);
+      if (opts.length >= 2 && matchIdx === -1) reasons.push('answer_not_in_options');
+
+      if (reasons.length > 0) {
+        broken.push({
+          sectionId: sec.section_id,
+          itemId: item.item_id,
+          item,
+          reasons,
+        });
+      }
+    }
+  }
+  return broken;
+}
+
 export function normalizeWorksheet(raw) {
   const sections = Array.isArray(raw?.sections) ? raw.sections : [];
   let blankGlobalCounter = 1;
@@ -398,13 +497,57 @@ export function normalizeWorksheet(raw) {
               : `${sectionId}_item_${iIdx + 1}`;
         }
 
-        const correctAnswer = String(it?.correct_answer ?? '').trim();
+        let correctAnswer = String(it?.correct_answer ?? '').trim();
         const acceptableVariants = Array.isArray(it?.acceptable_variants)
           ? it.acceptable_variants.map((v) => String(v).trim()).filter(Boolean)
           : [];
-        const options = Array.isArray(it?.options)
-          ? it.options.map((o) => String(o).trim()).filter(Boolean)
+        const rawOptions = Array.isArray(it?.options)
+          ? it.options.map((o) => String(o || '').trim()).filter(Boolean)
           : [];
+        const rawOptionsTrans = Array.isArray(
+          it?.optionsTranslation ?? it?.options_translation ?? it?.options_translation_vi
+        )
+          ? (it?.optionsTranslation ?? it?.options_translation ?? it?.options_translation_vi).map(
+              (t) => String(t || '').trim()
+            )
+          : [];
+
+        // Deduplicate options cleanly while preserving index alignment with optionsTranslation
+        const options = [];
+        const optionsTranslation = [];
+        const seenOpt = new Set();
+        rawOptions.forEach((opt, oIdx) => {
+          const key = stripOptionLetterPrefix(opt).toLowerCase() || opt.toLowerCase();
+          if (seenOpt.has(key)) return;
+          seenOpt.add(key);
+          options.push(opt);
+          if (rawOptionsTrans.length > 0) {
+            optionsTranslation.push(rawOptionsTrans[oIdx] || '');
+          }
+        });
+
+        // Align single-letter correct_answer ("A" / "B" / "C" / "D") to exact option text for MCQ
+        let matchedOptIdx = -1;
+        if (exerciseType === 'multiple_choice' && options.length >= 2) {
+          matchedOptIdx = findMatchingOptionIndex(options, correctAnswer);
+          if (matchedOptIdx !== -1) {
+            correctAnswer = options[matchedOptIdx];
+          }
+        }
+
+        const questionTranslation = String(
+          it?.questionTranslation ?? it?.question_translation ?? it?.question_translation_vi ?? ''
+        ).trim();
+        const correctAnswerTranslation =
+          String(
+            it?.correctAnswerTranslation ??
+              it?.correct_answer_translation ??
+              it?.correct_answer_translation_vi ??
+              ''
+          ).trim() ||
+          (matchedOptIdx !== -1 && optionsTranslation[matchedOptIdx]
+            ? optionsTranslation[matchedOptIdx]
+            : '');
 
         const rawHints = Array.isArray(it?.hints)
           ? it.hints.map((h) => String(h).trim()).filter(Boolean)
@@ -429,8 +572,12 @@ export function normalizeWorksheet(raw) {
         return {
           item_id: itemId,
           question_text: String(it?.question_text || '').trim(),
+          questionTranslation,
           options,
+          optionsTranslation:
+            optionsTranslation.some(Boolean) ? optionsTranslation.slice(0, options.length) : [],
           correct_answer: correctAnswer,
+          correctAnswerTranslation,
           acceptable_variants: acceptableVariants,
           hints,
           explanation_vi: explanationVi,
@@ -533,7 +680,7 @@ export function normalizeWorksheet(raw) {
     .filter((v) => v.term && v.meaning_vi)
     .slice(0, 10);
 
-  return {
+  const baseWorksheet = {
     title: String(raw?.title || 'Bài học tương tác mới').trim(),
     subject: String(raw?.subject || 'Tổng hợp').trim(),
     detected_language: inferredDocLang,
@@ -542,6 +689,10 @@ export function normalizeWorksheet(raw) {
     key_vocabulary: keyVocabulary,
     sections: normalizedSections,
   };
+
+  // Strict post-API validation: enforce 1-to-1 placeholder <-> item mapping, sequential 1..N ordering,
+  // and eliminate any duplicate/ghost orphan fill_in_blanks items before returning!
+  return sanitizeWorksheetFillInBlanks(baseWorksheet, { preserveItemIds: false });
 }
 
 // ============================================================================
@@ -732,24 +883,28 @@ NHIỆM VỤ:
 1. Quét toàn bộ hình ảnh / nội dung bài tập người dùng cung cấp và trích xuất ĐẦY ĐỦ cấu trúc bài tập gốc (đoạn văn, đánh số câu, thứ tự phần, từ gợi ý trong ngoặc nếu có).
 2. Phân loại từng phần vào đúng 1 trong 4 dạng exercise_type:
    - "fill_in_blanks": điền từ vào đoạn văn hoặc điền vào chỗ trống trong danh sách câu. BẮT BUỘC đặt toàn bộ đoạn văn / danh sách câu vào trường "passage_or_content" và thay chính xác từng vị trí chỗ trống bằng thẻ {{blank_1}}, {{blank_2}}, {{blank_3}}... (khớp tuyệt đối 100% với item_id của từng mục trong mảng items!). Giữ nguyên từ gợi ý trong ngoặc bên cạnh chỗ trống nếu đề gốc có.
-   - "multiple_choice": câu hỏi trắc nghiệm. Đưa 2–4 lựa chọn sạch vào mảng "options", và đặt đúng nội dung đáp án vào "correct_answer".
+   - "multiple_choice": câu hỏi trắc nghiệm. BẮT BUỘC MỌI câu trắc nghiệm A/B/C/D phải có mảng "options" chứa ĐÚNG 4 phương án khác rỗng, khác nhau hoàn toàn (KHÔNG ghi lặp tiền tố "A. ", "B. " ở đầu), và "correct_answer" KHỚP CHÍNH XÁC 100% với 1 trong 4 phương án đó (riêng True/False/Not Given dùng đúng 3 lựa chọn ["True", "False", "Not Given"]). TUYỆT ĐỐI KHÔNG BAO GIỜ trả về câu multiple_choice có options rỗng [] hoặc thiếu đáp án!
    - "translation": bài dịch thuật hoặc viết câu dài.
    - "short_answer": trả lời ngắn, chia câu, bài toán điền kết quả số/biểu thức.
 3. ĐỐI CHIẾU RAG & ANSWER KEY (QUAN TRỌNG NHẤT):
    - Nếu trong NGỮ CẢNH RAG TOÀN FILE (PDF/Word) hoặc tài liệu ĐÁP ÁN ĐÍNH KÈM có phần Answer Key / Đáp án gốc, BẮT BUỘC đối chiếu và lấy chính xác 100% đáp án từ đó, TUYỆT ĐỐI không tự đoán sai lệch so với đáp án gốc!
    - Nếu trong RAG có đoạn văn bài đọc gốc (Reading Passage), hãy đối chiếu chính xác từ khóa/từ đồng nghĩa trong đoạn văn đó.
-4. ĐỊNH DẠNG GIẢI THÍCH CHUYÊN SÂU CHO TỪNG CÂU (items):
+4. ĐỊNH DẠNG GIẢI THÍCH & DỊCH NGHĨA CHUYÊN SÂU CHO TỪNG CÂU (items):
+   - questionTranslation: Bản dịch tiếng Việt chuẩn xác, tự nhiên của CÂU HỎI (question_text).
+   - optionsTranslation: Với mọi câu "multiple_choice", BẮT BUỘC cung cấp mảng bản dịch tiếng Việt tương ứng 1-1 với TẤT CẢ 4 đáp án A, B, C, D theo đúng thứ tự (hoặc 3 dòng cho True/False/Not Given).
+   - correctAnswerTranslation: Bản dịch tiếng Việt rõ ràng của ĐÁP ÁN ĐÚNG (correct_answer).
    - hints[0]: Gợi ý nấc 1 — chỉ ra từ loại, thì, giống đực/cái (nếu là Tiếng Pháp), bộ thủ/ngữ cảnh (nếu là Tiếng Trung), hoặc từ nối/quy tắc tư duy (KHÔNG lộ đáp án).
    - hints[1]: Gợi ý nấc 2 — tiết lộ chữ cái đầu (hoặc âm đầu Pinyin) + nghĩa tiếng Việt thân thiện.
-   - context_en: Viết lại CÂU HOÀN CHỈNH sau khi đã điền đáp án đúng, dùng dấu **...** để in đậm đúng từ/cụm từ đáp án.
-   - context_vi: Dịch nghĩa tiếng Việt tự nhiên, mượt mà của câu context_en đó.
-   - analysis: Phân tích chi tiết tư duy làm bài bằng tiếng Việt gần gũi theo đúng chuẩn ngôn ngữ ở mục 0 (Tiếng Pháp có phân tích chia thì/giống đực-cái + IPA; Tiếng Trung có Pinyin bên cạnh chữ Hán; Tiếng Anh chỉ rõ từ nối & bẫy đáp án) và trích dẫn trực tiếp câu/từ đồng nghĩa trong bài đọc gốc/PDF (nếu có).
+   - context_en: Trích dẫn NGUYÊN VĂN câu/đoạn chứa chứng cứ trong bài đọc (hoặc câu hoàn chỉnh sau khi điền đáp án), dùng dấu **...** để in đậm đúng từ/cụm từ đáp án.
+   - context_vi: Dịch nghĩa tiếng Việt tự nhiên, mượt mà của câu trích dẫn/câu hoàn chỉnh context_en đó.
+   - analysis: Giải thích chi tiết bằng tiếng Việt vì sao đáp án đúng là chính xác (dẫn chứng cụ thể từ câu gốc trong bài đọc + tư duy chọn đáp án) VÀ phân tích ngắn gọn vì sao các đáp án còn lại sai / bẫy thường gặp.
    - explanation_vi: Tóm gọn ngắn 1–2 câu chuẩn theo ngôn ngữ đó để dùng cho Sổ tay lỗi sai.
 5. BẢN DỊCH TOÀN BỘ ĐOẠN VĂN (passage_translation_vi):
    - Nếu section có đoạn văn/danh sách câu trong passage_or_content, BẮT BUỘC cung cấp bản dịch tiếng Việt hoàn chỉnh vào "passage_translation_vi", trong đó bôi đậm các từ vựng đáp án kèm từ gốc trong ngoặc theo mẫu: **nghĩa tiếng Việt** (từ gốc; nếu Tiếng Trung kèm Pinyin).
 6. BÓC TÁCH BÀI ĐỌC GỐC, HỘP TỪ VỰNG CHO SẴN (WORD BANK) & TỪ VỰNG TRỌNG TÂM:
    - word_bank: Nếu tài liệu có khung "List of Words", "Word Bank", bảng/hộp danh sách từ cho sẵn để chọn điền vào chỗ trống, BẮT BUỘC trích xuất ĐẦY ĐỦ từng từ/cụm từ trong khung đó vào mảng "word_bank" (cả ở cấp worksheet lẫn cấp section tương ứng, giữ nguyên cả từ nhiễu không dùng đến!). Nếu bài không có hộp từ cho sẵn thì trả mảng rỗng [].
-   - reading_passage_text: Trích xuất NGUYÊN VĂN toàn bộ bài đọc (Reading Passage / Texte / 阅读) dạng chữ sạch đẹp từ ảnh/PDF/ngữ cảnh RAG (nếu bài có bài đọc hoặc đoạn văn dài), GIỮ NGUYÊN tiêu đề, ký hiệu đoạn (A, B, C...) và xuống dòng rõ ràng giữa các đoạn (\\n\\n).
+   - reading_passage_text: Trích xuất NGUYÊN VĂN toàn bộ bài đọc (Reading Passage / Texte / 阅读) dạng chữ sạch đẹp CHỈ TỪ ĐÚNG các trang/văn bản đang học được gửi ở mục "NỘI DUNG TRANG BÀI TẬP ĐANG CHỌN" và ảnh trang đính kèm (TUYỆT ĐỐI KHÔNG lấy nội dung trang giới thiệu/Introduction hay trang khác từ phần đối chiếu đáp án RAG), GIỮ NGUYÊN tiêu đề, ký hiệu đoạn (A, B, C...) và xuống dòng rõ ràng giữa các đoạn (\\n\\n).
+   - Quy tắc 1-1 cho fill_in_blanks: MỖI thẻ {{blank_1}}, {{blank_2}}... xuất hiện theo đúng thứ tự 1, 2, 3... trong passage_or_content PHẢI khớp 1-1 với đúng 1 phần tử trong mảng items (KHÔNG tạo thêm item thừa không có trong đoạn văn, KHÔNG nhảy số kiểu blank_5 đứng đầu).
    - key_vocabulary: Chọn lọc 5–8 từ vựng / cụm từ quan trọng nhất trong bài đọc/bài tập kèm lang ("en" | "zh" | "fr"), phiên âm chuẩn (IPA cho Anh/Pháp, Pinyin có dấu thanh cho Trung), sino_vietnamese (âm Hán Việt cho Trung), loại từ, nghĩa tiếng Việt sát ngữ cảnh và 1 câu ví dụ kèm dịch tiếng Việt.
 7. Bảo toàn đầy đủ số lượng câu trong tài liệu, không bỏ sót câu nào.`;
 
@@ -798,18 +953,19 @@ NHIỆM VỤ:
     }
   });
 
-  // Attach extracted PDF/Word RAG context (Original Passage + Answer Key at end of document)
+  // Attach extracted PDF/Word RAG context STRICTLY for Answer Key verification (never inject unrelated Introduction/Page 1 pages into content!)
+  const hasDirectContent = Boolean((textContent && textContent.trim()) || (Array.isArray(images) && images.length > 0));
   if (ragContext) {
-    if (ragContext.passageContext && ragContext.passageContext.trim()) {
+    if (!hasDirectContent && ragContext.passageContext && ragContext.passageContext.trim()) {
       parts.push({
         text: `--- NGỮ CẢNH RAG: ĐOẠN VĂN BÀI ĐỌC GỐC LÂN CẬN TRONG TÀI LIỆU ---\n${ragContext.passageContext.slice(0, 14000)}`,
       });
     }
     if (ragContext.answerKeyContext && ragContext.answerKeyContext.trim()) {
       parts.push({
-        text: `--- NGỮ CẢNH RAG: PHẦN ĐÁP ÁN (ANSWER KEY) TÌM THẤY TRONG TÀI LIỆU PDF (ƯU TIÊN ĐỐI CHIẾU CHÍNH XÁC 100%) ---\n${ragContext.answerKeyContext.slice(0, 16000)}`,
+        text: `--- NGỮ CẢNH RAG: PHẦN ĐÁP ÁN (ANSWER KEY) TÌM THẤY TRONG TÀI LIỆU PDF (CHỈ DÙNG ĐỂ ĐỐI CHIẾU ĐÁP ÁN 100%, KHÔNG ĐƯỢC CHÉP SANG reading_passage_text) ---\n${ragContext.answerKeyContext.slice(0, 16000)}`,
       });
-    } else if (ragContext.fullText && ragContext.fullText.trim()) {
+    } else if (!hasDirectContent && ragContext.fullText && ragContext.fullText.trim()) {
       parts.push({
         text: `--- NGỮ CẢNH RAG TOÀN BỘ TÀI LIỆU (ĐỌC ĐỂ ĐỐI CHIẾU ĐOẠN VĂN GỐC & ĐÁP ÁN NẾU CÓ) ---\n${ragContext.fullText.slice(0, 26000)}`,
       });
@@ -842,18 +998,341 @@ NHIỆM VỤ:
       responseMimeType: 'application/json',
       responseSchema: WORKSHEET_SCHEMA,
       temperature: 0.2,
-      ...(useCoverage ? { maxOutputTokens: 16384 } : {}),
+      maxOutputTokens: useCoverage ? 24576 : 16384,
     },
   });
 
   const parsed = parseJsonSafely(response.text);
-  const normalized = ensureUniqueWorksheetItemIds(normalizeWorksheet(parsed));
+  let normalized = ensureUniqueWorksheetItemIds(normalizeWorksheet(parsed));
+  normalized = await validateAndRepairWorksheetMcqs(normalized, {
+    apiKey,
+    model,
+    sourceText: textContent || normalized.reading_passage_text || '',
+  });
   if (!normalized.sections.length) {
     throw new Error(
       'Trợ lý Mavis AI không tìm thấy câu hỏi bài tập rõ ràng trong tài liệu này. Bạn thử chụp rõ nét hơn hoặc dán thêm văn bản nhé!'
     );
   }
   return normalized;
+}
+
+// ============================================================================
+// MCQ POST-PARSE VALIDATOR + AUTO-REPAIR + ON-DEMAND LEGACY TRANSLATION
+// ============================================================================
+
+const MCQ_REPAIR_SCHEMA = {
+  type: SCHEMA_TYPE.OBJECT,
+  properties: {
+    repaired_items: {
+      type: SCHEMA_TYPE.ARRAY,
+      items: {
+        type: SCHEMA_TYPE.OBJECT,
+        properties: {
+          item_id: { type: SCHEMA_TYPE.STRING },
+          options: {
+            type: SCHEMA_TYPE.ARRAY,
+            items: { type: SCHEMA_TYPE.STRING },
+          },
+          optionsTranslation: {
+            type: SCHEMA_TYPE.ARRAY,
+            items: { type: SCHEMA_TYPE.STRING },
+          },
+          correct_answer: { type: SCHEMA_TYPE.STRING },
+          correctAnswerTranslation: { type: SCHEMA_TYPE.STRING },
+          questionTranslation: { type: SCHEMA_TYPE.STRING },
+          analysis: { type: SCHEMA_TYPE.STRING },
+        },
+        required: [
+          'item_id',
+          'options',
+          'optionsTranslation',
+          'correct_answer',
+          'correctAnswerTranslation',
+          'questionTranslation',
+          'analysis',
+        ],
+      },
+    },
+  },
+  required: ['repaired_items'],
+};
+
+/**
+ * Automatically repairs any multiple_choice items whose options were missing/incomplete or mismatched
+ * with `correct_answer`. If repair still leaves an item with < 2 options, filters that broken item out
+ * so an empty optionless MCQ NEVER reaches the UI.
+ */
+export async function validateAndRepairWorksheetMcqs(
+  worksheet,
+  { apiKey = '', model = DEFAULT_MODEL, sourceText = '' } = {}
+) {
+  const broken = findInvalidMcqItems(worksheet);
+  if (broken.length === 0) return worksheet;
+
+  const repairedById = new Map();
+  try {
+    const promptItems = broken.map((b) => ({
+      item_id: b.itemId,
+      question_text: b.item.question_text,
+      existing_options: b.item.options || [],
+      correct_answer: b.item.correct_answer || '',
+      context_en: b.item.context_en || '',
+    }));
+
+    const res = await callGeminiProxy({
+      apiKey,
+      model,
+      taskType: 'light',
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            {
+              text: `--- VĂN BẢN THAM CHIẾU ---\n${String(sourceText || '').slice(0, 8000)}\n\n--- CÁC CÂU TRẮC NGHIỆM CẦN BỔ SUNG ĐỦ 4 ĐÁP ÁN A, B, C, D ---\n${JSON.stringify(
+                promptItems,
+                null,
+                2
+              )}`,
+            },
+          ],
+        },
+      ],
+      generationConfig: {
+        systemInstruction: `Bạn là chuyên gia biên soạn đề trắc nghiệm. Nhiệm vụ: bổ sung đầy đủ ĐÚNG 4 phương án khác rỗng, hợp lý (không ghi lặp "A. ", "B. ") vào mảng options cho mỗi câu trắc nghiệm bị thiếu, đảm bảo correct_answer khớp 100% với 1 trong 4 phương án đó (giữ nguyên ý nghĩa đáp án gốc nếu đã có). Đồng thời trả về questionTranslation (dịch câu hỏi), optionsTranslation (4 bản dịch tiếng Việt đúng thứ tự), correctAnswerTranslation (dịch đáp án đúng) và analysis giải thích ngắn gọn lý do đúng/sai.`,
+        responseMimeType: 'application/json',
+        responseSchema: MCQ_REPAIR_SCHEMA,
+        temperature: 0.25,
+        maxOutputTokens: 4096,
+      },
+    });
+
+    const parsed = parseJsonSafely(res.text);
+    for (const rep of parsed?.repaired_items || []) {
+      const id = String(rep?.item_id || '').trim();
+      const opts = Array.isArray(rep?.options)
+        ? rep.options.map((o) => String(o || '').trim()).filter(Boolean)
+        : [];
+      if (!id || opts.length < 2) continue;
+      let ans = String(rep?.correct_answer || '').trim();
+      const matchIdx = findMatchingOptionIndex(opts, ans);
+      if (matchIdx !== -1) ans = opts[matchIdx];
+      else ans = opts[0];
+      const optTrans = Array.isArray(rep?.optionsTranslation)
+        ? rep.optionsTranslation.map((t) => String(t || '').trim())
+        : [];
+      repairedById.set(id, {
+        options: opts.slice(0, 4),
+        optionsTranslation: optTrans.slice(0, Math.min(4, opts.length)),
+        correct_answer: ans,
+        correctAnswerTranslation:
+          String(rep?.correctAnswerTranslation || '').trim() ||
+          (matchIdx !== -1 ? optTrans[matchIdx] || '' : ''),
+        questionTranslation: String(rep?.questionTranslation || '').trim(),
+        analysis: String(rep?.analysis || '').trim(),
+      });
+    }
+  } catch (err) {
+    console.warn('[geminiService] Auto-repair MCQ gặp lỗi, sẽ lọc bỏ câu lỗi không có đáp án:', err);
+  }
+
+  const nextSections = (worksheet.sections || [])
+    .map((sec) => {
+      if (sec.exercise_type !== 'multiple_choice') return sec;
+      const fixedItems = (sec.items || [])
+        .map((it) => {
+          const rep = repairedById.get(it.item_id);
+          if (!rep) return it;
+          return {
+            ...it,
+            options: rep.options,
+            optionsTranslation:
+              rep.optionsTranslation.some(Boolean) ? rep.optionsTranslation : it.optionsTranslation || [],
+            correct_answer: rep.correct_answer,
+            correctAnswerTranslation: rep.correctAnswerTranslation || it.correctAnswerTranslation || '',
+            questionTranslation: rep.questionTranslation || it.questionTranslation || '',
+            analysis: rep.analysis || it.analysis || it.explanation_vi || '',
+          };
+        })
+        // Final safety guarantee: never leak a newly generated MCQ with < 2 options into UI
+        .filter((it) => Array.isArray(it.options) && it.options.length >= 2);
+      return { ...sec, items: fixedItems };
+    })
+    .filter((sec) => sec.items.length > 0);
+
+  return { ...worksheet, sections: nextSections };
+}
+
+/**
+ * On-demand repair for a SINGLE legacy cached MCQ item that is missing its 4 options A, B, C, D.
+ */
+export async function generateMcqOptionsForLegacyItem({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  item,
+  passageText = '',
+  language = 'en',
+}) {
+  if (!item?.question_text) {
+    throw new Error('Không tìm thấy nội dung câu hỏi để tạo 4 đáp án.');
+  }
+  const singleSchema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      options: { type: SCHEMA_TYPE.ARRAY, items: { type: SCHEMA_TYPE.STRING } },
+      optionsTranslation: { type: SCHEMA_TYPE.ARRAY, items: { type: SCHEMA_TYPE.STRING } },
+      correct_answer: { type: SCHEMA_TYPE.STRING },
+      correctAnswerTranslation: { type: SCHEMA_TYPE.STRING },
+      questionTranslation: { type: SCHEMA_TYPE.STRING },
+      analysis: { type: SCHEMA_TYPE.STRING },
+    },
+    required: [
+      'options',
+      'optionsTranslation',
+      'correct_answer',
+      'correctAnswerTranslation',
+      'questionTranslation',
+      'analysis',
+    ],
+  };
+
+  const res = await callGeminiProxy({
+    apiKey,
+    model,
+    taskType: 'light',
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: `Ngôn ngữ bài học: ${language}\nCâu hỏi: ${item.question_text}\nĐáp án gốc (nếu có): ${
+              item.correct_answer || '(chưa rõ — đối chiếu bài đọc)'
+            }\nCâu trích dẫn (nếu có): ${item.context_en || ''}\n\n--- BÀI ĐỌC THAM CHIẾU ---\n${String(
+              passageText || ''
+            ).slice(0, 7000)}`,
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      systemInstruction: `Hãy tạo ĐÚNG 4 đáp án trắc nghiệm A, B, C, D khác nhau, sạch (không ghi tiền tố "A. ", "B. ") cho câu hỏi trên, đảm bảo đúng 1 đáp án chính xác khớp với bài đọc/đáp án gốc và 3 phương án nhiễu hợp lý. Trả về kèm questionTranslation, optionsTranslation (4 bản dịch tiếng Việt theo đúng thứ tự), correct_answer (khớp chính xác 1 trong 4 options), correctAnswerTranslation và analysis giải thích chi tiết (trích dẫn câu gốc + lý do 3 phương án kia sai).`,
+      responseMimeType: 'application/json',
+      responseSchema: singleSchema,
+      temperature: 0.25,
+      maxOutputTokens: 2048,
+    },
+  });
+
+  const parsed = parseJsonSafely(res.text);
+  const opts = Array.isArray(parsed?.options)
+    ? parsed.options.map((o) => String(o || '').trim()).filter(Boolean).slice(0, 4)
+    : [];
+  if (opts.length < 2) {
+    throw new Error('AI chưa sinh đủ 4 đáp án. Bạn thử bấm lại nhé!');
+  }
+  let ans = String(parsed?.correct_answer || '').trim();
+  const matchIdx = findMatchingOptionIndex(opts, ans);
+  if (matchIdx !== -1) ans = opts[matchIdx];
+  else ans = opts[0];
+  const optTrans = Array.isArray(parsed?.optionsTranslation)
+    ? parsed.optionsTranslation.map((t) => String(t || '').trim()).slice(0, opts.length)
+    : [];
+
+  return {
+    options: opts,
+    optionsTranslation: optTrans,
+    correct_answer: ans,
+    correctAnswerTranslation:
+      String(parsed?.correctAnswerTranslation || '').trim() ||
+      (matchIdx !== -1 ? optTrans[matchIdx] || '' : ''),
+    questionTranslation: String(parsed?.questionTranslation || '').trim(),
+    analysis: String(parsed?.analysis || '').trim(),
+  };
+}
+
+/**
+ * On-demand full translation for a legacy cached MCQ item inside "Phân tích chi tiết & Dịch nghĩa":
+ * translates the question, all 4 options A/B/C/D, the correct answer, and enriches explanation with passage quote.
+ */
+export async function translateMcqExplanationOnDemand({
+  apiKey = '',
+  model = DEFAULT_MODEL,
+  item,
+  passageText = '',
+  userSelected = '',
+}) {
+  if (!item) throw new Error('Thiếu dữ liệu câu hỏi cần dịch.');
+  const transSchema = {
+    type: SCHEMA_TYPE.OBJECT,
+    properties: {
+      questionTranslation: { type: SCHEMA_TYPE.STRING },
+      optionsTranslation: { type: SCHEMA_TYPE.ARRAY, items: { type: SCHEMA_TYPE.STRING } },
+      correctAnswerTranslation: { type: SCHEMA_TYPE.STRING },
+      context_en: { type: SCHEMA_TYPE.STRING },
+      context_vi: { type: SCHEMA_TYPE.STRING },
+      analysis: { type: SCHEMA_TYPE.STRING },
+    },
+    required: [
+      'questionTranslation',
+      'optionsTranslation',
+      'correctAnswerTranslation',
+      'context_en',
+      'context_vi',
+      'analysis',
+    ],
+  };
+
+  const opts = Array.isArray(item.options) ? item.options : [];
+  const res = await callGeminiProxy({
+    apiKey,
+    model,
+    taskType: 'light',
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          {
+            text: `Câu hỏi: ${item.question_text || ''}\nCác đáp án (${opts.length}):\n${opts
+              .map((o, i) => `${['A', 'B', 'C', 'D'][i] || i + 1}. ${o}`)
+              .join('\n')}\nĐáp án đúng: ${item.correct_answer || ''}${
+              userSelected ? `\nĐáp án học viên đã chọn: ${userSelected}` : ''
+            }\nGiải thích hiện có: ${item.analysis || item.explanation_vi || ''}\n\n--- BÀI ĐỌC THAM CHIẾU ---\n${String(
+              passageText || ''
+            ).slice(0, 7000)}`,
+          },
+        ],
+      },
+    ],
+    generationConfig: {
+      systemInstruction: `Bạn là giáo viên ngôn ngữ tận tâm. Hãy dịch chuẩn xác, tự nhiên sang tiếng Việt:
+1. questionTranslation: Bản dịch đầy đủ của câu hỏi.
+2. optionsTranslation: Mảng bản dịch tiếng Việt tương ứng ĐÚNG THỨ TỰ với từng phương án trong danh sách đáp án (cùng số lượng phần tử).
+3. correctAnswerTranslation: Bản dịch rõ ràng của đáp án đúng.
+4. context_en: Câu trích dẫn nguyên văn trong bài đọc chứa đáp án (bôi đậm **từ khóa**).
+5. context_vi: Bản dịch tiếng Việt của câu trích dẫn context_en.
+6. analysis: Giải thích chi tiết vì sao đáp án đúng là chính xác và phân tích ngắn gọn vì sao các đáp án còn lại sai (đặc biệt chỉ rõ bẫy nếu học viên chọn nhầm).`,
+      responseMimeType: 'application/json',
+      responseSchema: transSchema,
+      temperature: 0.2,
+      maxOutputTokens: 2500,
+    },
+  });
+
+  const parsed = parseJsonSafely(res.text);
+  const optTrans = Array.isArray(parsed?.optionsTranslation)
+    ? parsed.optionsTranslation.map((t) => String(t || '').trim())
+    : [];
+  const matchIdx = findMatchingOptionIndex(opts, item.correct_answer);
+  return {
+    questionTranslation: String(parsed?.questionTranslation || '').trim(),
+    optionsTranslation: optTrans.slice(0, opts.length),
+    correctAnswerTranslation:
+      String(parsed?.correctAnswerTranslation || '').trim() ||
+      (matchIdx !== -1 ? optTrans[matchIdx] || '' : ''),
+    context_en: String(parsed?.context_en || '').trim() || item.context_en || '',
+    context_vi: String(parsed?.context_vi || '').trim() || item.context_vi || '',
+    analysis: String(parsed?.analysis || '').trim() || item.analysis || item.explanation_vi || '',
+  };
 }
 
 /**
@@ -900,8 +1379,8 @@ QUY TẮC BẮT BUỘC:
 1. Đọc danh sách CÂU HỎI ĐÃ CÓ và xác định những phần/đoạn văn/chi tiết (số liệu, tên riêng, nguyên nhân–kết quả, quan điểm, từ vựng/ngữ pháp khó, ý chính từng đoạn) CHƯA ĐƯỢC KHAI THÁC. Ưu tiên mạnh các phần giữa và cuối bài.
 2. TUYỆT ĐỐI KHÔNG lặp lại hoặc diễn đạt lại câu đã có, không hỏi lại cùng một đáp án.
 3. Mọi đáp án phải kiểm chứng được 100% từ văn bản đã cho (không bịa kiến thức ngoài).
-4. Dùng các dạng: "multiple_choice" A/B/C/D (4 lựa chọn "A. ..."), "multiple_choice" True/False/Not Given (options ["True","False","Not Given"]; Pháp ["Vrai","Faux","Non mentionné"]; Trung ["对","错","未提及"]), "fill_in_blanks" (passage_or_content chứa {{blank_1}}...), hoặc "short_answer" (tối đa 3 từ).
-5. Mỗi câu có đủ hints (2 nấc), context_en (in đậm **đáp án**), context_vi, analysis (trích dẫn câu gốc chứa đáp án, ghi rõ thuộc Phần/đoạn nào) và explanation_vi ngắn gọn bằng tiếng Việt.
+4. Dùng các dạng: "multiple_choice" A/B/C/D (BẮT BUỘC ĐÚNG 4 phương án sạch không lặp "A. ", "correct_answer" khớp 100% 1 phương án), "multiple_choice" True/False/Not Given (options ["True","False","Not Given"]; Pháp ["Vrai","Faux","Non mentionné"]; Trung ["对","错","未提及"]), "fill_in_blanks" (passage_or_content chứa {{blank_1}}...), hoặc "short_answer" (tối đa 3 từ).
+5. Mỗi câu BẮT BUỘC có đủ questionTranslation (dịch câu hỏi), optionsTranslation (mảng 4 bản dịch tiếng Việt đúng thứ tự A/B/C/D cho trắc nghiệm), correctAnswerTranslation (dịch đáp án đúng), hints (2 nấc), context_en (trích dẫn câu gốc in đậm **đáp án**), context_vi (dịch câu trích dẫn), analysis (giải thích vì sao đúng + chỉ rõ vì sao các phương án còn lại sai) và explanation_vi ngắn gọn bằng tiếng Việt.
 6. instruction mỗi section bắt đầu bằng "Đào sâu: " và nêu rõ khối đó tập trung vào phần/đoạn nào.
 7. item_id duy nhất (deep_mc_1, deep_tf_1, blank_1, deep_sa_1...). reading_passage_text để chuỗi rỗng "", word_bank [] nếu không cần, key_vocabulary có thể chọn 0–4 từ mới chưa xuất hiện.`;
 
@@ -927,12 +1406,17 @@ QUY TẮC BẮT BUỘC:
       responseMimeType: 'application/json',
       responseSchema: WORKSHEET_SCHEMA,
       temperature: 0.45,
-      maxOutputTokens: 9000,
+      maxOutputTokens: 16384,
     },
   });
 
   const parsed = parseJsonSafely(response.text);
-  const normalized = normalizeWorksheet(parsed);
+  let normalized = normalizeWorksheet(parsed);
+  normalized = await validateAndRepairWorksheetMcqs(normalized, {
+    apiKey,
+    model,
+    sourceText,
+  });
   const prefixed = ensureUniqueWorksheetItemIds(normalized, `deep${Math.max(1, batchIndex)}_`);
 
   // Drop accidental duplicates of existing questions (same normalized question text + answer)

@@ -33,6 +33,11 @@ export function computeWorksheetContentHash({
   if (sourcePreview?.fileName) {
     parts.push(`fn:${sourcePreview.fileName}`);
   }
+  if (Array.isArray(sourcePreview?.pageNumbers) && sourcePreview.pageNumbers.length > 0) {
+    parts.push(`pages:${sourcePreview.pageNumbers.join(',')}`);
+  } else if (sourcePreview?.pdfStartPage != null) {
+    parts.push(`pages:${sourcePreview.pdfStartPage}-${sourcePreview.pdfEndPage ?? sourcePreview.pdfStartPage}`);
+  }
   if (parts.length === 0) return '';
 
   const joined = parts.join('|');

@@ -180,6 +180,8 @@ export function splitThickUnits(units = [], maxPagesPerUnit = 2, pageOffset = 0)
         pdf_end_page: partEnd,
         book_start_page: partBookStart,
         book_end_page: partBookEnd,
+        part_index: p + 1,
+        total_parts: parts,
         matched_audio_files: partAudio,
       });
     }
@@ -310,6 +312,7 @@ export function distributeUnitsAcrossDates(
           pdfEndPage: u.pdf_end_page,
           bookStartPage: u.book_start_page,
           bookEndPage: u.book_end_page,
+          ...(u.total_parts > 1 ? { partIndex: u.part_index, totalParts: u.total_parts } : {}),
           matched_audio_files: dedupeStrings(u.matched_audio_files),
           completed: false,
           cached: false,
@@ -429,6 +432,8 @@ export function distributeUnitsAcrossDates(
         pdf_end_page: partEnd,
         book_start_page: partBookStart,
         book_end_page: partBookEnd,
+        part_index: parts > 1 ? p + 1 : u.part_index || 1,
+        total_parts: parts > 1 ? parts : u.total_parts || 1,
         matched_audio_files: partAudio,
       });
     }
@@ -560,4 +565,91 @@ export function rescheduleSessionsFromStartDate(sessions, newStartDate, studyWee
       lastScore: null,
     };
   });
+}
+
+/**
+ * Checks whether a Public Sample Roadmap (`template`) should be automatically cloned
+ * into a user's personal roadmap list (skipping Admin's own source roadmap, existing clones,
+ * and any template the user explicitly dismissed).
+ */
+export function shouldAutoCloneTemplate(template, existingRoadmaps = [], dismissedTemplateIds = []) {
+  if (!template || !template.templateId || !template.data) return false;
+  const tplId = String(template.templateId).trim();
+  const srcId = String(template.sourceRoadmapId || template.data?.id || '').trim();
+  const dismissedSet = new Set(
+    (Array.isArray(dismissedTemplateIds) ? dismissedTemplateIds : [])
+      .map((id) => String(id || '').trim())
+      .filter(Boolean)
+  );
+  if (dismissedSet.has(tplId)) return false;
+
+  const list = Array.isArray(existingRoadmaps) ? existingRoadmaps : [];
+  const alreadyHas = list.some((rm) => {
+    if (!rm || typeof rm !== 'object') return false;
+    if (srcId && rm.id === srcId) return true; // Original roadmap owned by Admin — never duplicate
+    if (rm.sourceTemplateId === tplId || rm.templateId === tplId) return true;
+    return false;
+  });
+
+  return !alreadyHas;
+}
+
+/**
+ * Clones a sanitized Public Sample Roadmap into a fresh, independent 0%-progress roadmap
+ * scheduled starting from today (or `startDateStr`).
+ */
+export function buildClonedSampleRoadmap(template, startDateStr = null) {
+  if (!template || !template.templateId || !template.data) return null;
+  const tplId = String(template.templateId).trim();
+  const base = template.data;
+  const today = startDateStr || getTodayDateString();
+  const weekdays =
+    Array.isArray(base.studyWeekdays) && base.studyWeekdays.length > 0
+      ? base.studyWeekdays
+      : [1, 2, 3, 4, 5];
+  const rawSessions = Array.isArray(base.sessions) ? base.sessions : [];
+  const rescheduledSessions = rescheduleSessionsFromStartDate(rawSessions, today, weekdays).map(
+    (s, idx) => ({
+      ...s,
+      sessionIndex: Number(rawSessions[idx]?.sessionIndex) || idx + 1,
+      completed: false,
+      completedAt: null,
+      lastScore: null,
+      attempts: 0,
+      cached: false,
+      isMakeup: false,
+      makeupDate: null,
+      missed: false,
+      audioAttachment: null,
+      audioCleared: false,
+      manualAudioAssigned: false,
+      matched_audio_files: [],
+    })
+  );
+
+  const nowIso = new Date().toISOString();
+  const cloneId = `rm_tpl_${tplId
+    .replace(/^tpl_/, '')
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 44)}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+
+  return {
+    ...base,
+    id: cloneId,
+    title: template.title || base.title || 'Lộ trình mẫu',
+    subject: template.subject || base.subject || 'Tổng hợp',
+    startDate: today,
+    studyWeekdays: weekdays,
+    totalDays: Math.max(Number(base.totalDays) || 14, rescheduledSessions.length),
+    defaultAudioAttachment: null,
+    folderAudioLibrary: [],
+    cloudTextReady: true,
+    isSampleTemplate: true,
+    sourceTemplateId: tplId,
+    templateId: tplId,
+    templateUpdatedAt: template.updatedAt || nowIso,
+    sessions: rescheduledSessions,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
 }

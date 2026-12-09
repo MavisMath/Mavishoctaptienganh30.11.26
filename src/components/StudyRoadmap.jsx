@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Map as MapIcon,
   UploadCloud,
@@ -31,7 +32,12 @@ import {
   Lock,
   Crown,
   Gem,
+  Library,
+  RefreshCw,
+  Globe,
+  Share2,
 } from 'lucide-react';
+import ShareCommunityModal from './ShareCommunityModal';
 import {
   PLAN_CATALOG,
   checkAiQuota,
@@ -54,6 +60,8 @@ import {
   extractPdfPageRangeForExercise,
   extractFullPdfRagContext,
   extractAllRoadmapDaysRawText,
+  sliceTextForSubPart,
+  compressImageDataUrlForCloud,
 } from '../utils/fileParser';
 import {
   saveRoadmapToDB,
@@ -74,11 +82,25 @@ import {
 } from '../utils/indexedDbHelper';
 import {
   saveUserRoadmapToCloud,
+  saveUserRoadmapsBatchToCloud,
   deleteUserRoadmapFromCloud,
   saveRoadmapDayExerciseToCloud,
   loadRoadmapDayExerciseFromCloud,
   saveRoadmapDayContentsBatchToCloud,
   loadRoadmapDayContentFromCloud,
+  loadAllUserRoadmapDayContentsFromCloud,
+  makeTemplateIdFromRoadmap,
+  fetchCommunityPosts,
+  fetchDefaultRoadmapTemplatesFromCommunity,
+  loadCommunityRoadmapDayContent,
+  publishCommunityPost,
+  setCommunityPostDefaultTemplate,
+  communityPostToRoadmapTemplate,
+  saveDismissedTemplateIdsToCloud,
+  detectWorksheetRequiresVisualImages,
+  saveLessonPageImagesToCloud,
+  loadLessonPageImagesFromCloud,
+  markLessonPageImagesPublic,
 } from '../services/userDataService';
 import {
   ACCEPTED_AUDIO_EXTENSIONS,
@@ -90,6 +112,8 @@ import {
 import {
   getRoadmapSchedules,
   saveRoadmapSchedules,
+  getDismissedTemplateIds,
+  saveDismissedTemplateIds,
   normalizeStoredDocument,
 } from '../utils/storage';
 import {
@@ -107,6 +131,8 @@ import {
   distributeUnitsAcrossDates,
   shiftUncompletedSessionsByOneSlot,
   rescheduleSessionsFromStartDate,
+  shouldAutoCloneTemplate,
+  buildClonedSampleRoadmap,
 } from '../utils/roadmapScheduler';
 
 const DAY_PRESETS = [14, 30, 45, 60, 90];
@@ -173,6 +199,9 @@ function ensureValidRoadmapSchedule(rawRecord) {
         pdfEndPage: pdfEnd,
         bookStartPage: bookStart,
         bookEndPage: bookEnd,
+        ...(Number(s.totalParts) > 1
+          ? { partIndex: Number(s.partIndex) || 1, totalParts: Number(s.totalParts) }
+          : {}),
         completed: Boolean(s.completed),
         cached: Boolean(s.cached),
         lastScore: s.lastScore ?? null,
@@ -225,6 +254,10 @@ function ensureValidRoadmapSchedule(rawRecord) {
     cloudTextReady: Boolean(rawRecord.cloudTextReady),
     cloudSyncedDaysCount: Number(rawRecord.cloudSyncedDaysCount) || 0,
     cloudSyncedAt: rawRecord.cloudSyncedAt || '',
+    isSampleTemplate: Boolean(rawRecord.isSampleTemplate),
+    sourceTemplateId: rawRecord.sourceTemplateId || '',
+    templateId: rawRecord.templateId || '',
+    templateUpdatedAt: rawRecord.templateUpdatedAt || '',
     sessions: normalizedSessions,
     createdAt: rawRecord.createdAt || new Date().toISOString(),
     updatedAt: rawRecord.updatedAt || rawRecord.createdAt || new Date().toISOString(),
@@ -240,12 +273,29 @@ function ensureValidRoadmapSchedule(rawRecord) {
 function resolveSessionAudioAttachment(roadmap, session) {
   if (!session) return null;
 
+  const lessonId =
+    roadmap?.id && session.sessionIndex != null
+      ? `rm_${roadmap.id}_day_${session.sessionIndex}`
+      : undefined;
+
+  const isEligibleListening =
+    Boolean(session.manualAudioAssigned) ||
+    isListeningLessonTitle(session.unitTitle, session.summary, session.lessonType);
+
   if (
     session.audioAttachment &&
     session.audioAttachment.sourceType !== 'gdrive' &&
     session.audioAttachment.sourceType !== 'youtube'
   ) {
-    return session.audioAttachment;
+    // Only honor per-session attachment on non-listening days if explicitly manually assigned to this session
+    if (isEligibleListening || session.manualAudioAssigned || session.audioAttachment.manualAssigned) {
+      return {
+        ...session.audioAttachment,
+        ...(lessonId ? { lessonId } : {}),
+        ...(session.manualAudioAssigned ? { manualAssigned: true } : {}),
+      };
+    }
+    return null;
   }
 
   // Respect explicit user detach so cleared audio never resurrects on reopen
@@ -253,9 +303,9 @@ function resolveSessionAudioAttachment(roadmap, session) {
     return null;
   }
 
-  const isEligibleListening =
-    Boolean(session.manualAudioAssigned) ||
-    isListeningLessonTitle(session.unitTitle, session.summary, session.lessonType);
+  if (!isEligibleListening) {
+    return null;
+  }
 
   const matchedNames = Array.isArray(session.matched_audio_files)
     ? session.matched_audio_files.filter(Boolean)
@@ -304,6 +354,7 @@ function resolveSessionAudioAttachment(roadmap, session) {
         fileName: tracks[0].fileName,
         fileSize: tracks[0].fileSize,
         tracks,
+        ...(lessonId ? { lessonId } : {}),
       };
     }
   }
@@ -320,7 +371,10 @@ function resolveSessionAudioAttachment(roadmap, session) {
     roadmap.defaultAudioAttachment.sourceType !== 'gdrive' &&
     roadmap.defaultAudioAttachment.sourceType !== 'youtube'
   ) {
-    return roadmap.defaultAudioAttachment;
+    return {
+      ...roadmap.defaultAudioAttachment,
+      ...(lessonId ? { lessonId } : {}),
+    };
   }
 
   return null;
@@ -384,25 +438,21 @@ function syncCachedDocAudio(roadmap, session, cachedDoc) {
       return { ...cachedDoc, audioAttachment: effectiveAudio };
     }
     const cachedId = cachedDoc.audioAttachment?.audioId;
-    if (cachedId && (libraryIds.has(cachedId) || cachedId === defaultId)) {
+    if (
+      (cachedId && (libraryIds.has(cachedId) || cachedId === defaultId)) ||
+      (cachedDoc.audioAttachment?.lessonId && cachedDoc.audioAttachment.lessonId !== cachedDoc.id)
+    ) {
       return { ...cachedDoc, audioAttachment: effectiveAudio };
     }
     return cachedDoc;
   }
-  // Effective audio is null (e.g. non-listening Introduction/Reading/Writing day):
-  // strip stale auto-matched folder/default/legacy audio from cached docs while keeping explicit manual per-day uploads!
-  const cachedId = cachedDoc.audioAttachment?.audioId;
-  const isListening = isListeningLessonTitle(
-    session?.unitTitle,
-    session?.summary,
-    session?.lessonType
+  // Effective audio is null (e.g. Reading/Writing/Introduction/Speaking day):
+  // strictly keep audio ONLY if the user explicitly manually attached it to THIS exact lesson_id!
+  const isManualForThisLesson = Boolean(
+    cachedDoc.audioAttachment?.manualAssigned &&
+      cachedDoc.audioAttachment?.lessonId === cachedDoc.id
   );
-  if (
-    cachedId &&
-    (libraryIds.has(cachedId) ||
-      cachedId === defaultId ||
-      (!isListening && !session?.audioAttachment))
-  ) {
+  if (cachedDoc.audioAttachment && !isManualForThisLesson) {
     return { ...cachedDoc, audioAttachment: null };
   }
   return cachedDoc;
@@ -461,6 +511,10 @@ function getTodayOrNextMission(roadmap, todayStr) {
 export default function StudyRoadmap({
   isTabActive = true,
   authUserId = null,
+  authUserEmail = '',
+  authUserName = '',
+  isAdminUser = false,
+  isWorkspaceReady = true,
   syncVersion = 0,
   apiKey,
   model,
@@ -477,7 +531,11 @@ export default function StudyRoadmap({
   onSaveFlashcard,
   onSaveVocabBatch,
   onOpenApiKeyModal,
+  onOpenAuth,
+  onStartTrial,
   onOpenPricing,
+  onOpenCommunity,
+  onCommunityPostsChanged,
   onActiveRoadmapDocChange,
   onNotify,
 }) {
@@ -505,13 +563,19 @@ export default function StudyRoadmap({
         ? saved.activeLessonId
         : null;
     const hasInProgress = roadmaps.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
+    const canCreateNew = Boolean(checkRoadmapCreateQuota(userAccess)?.allowed);
     const defaultSubTab = hasInProgress
       ? 'active'
       : roadmaps.length > 0
         ? 'completed'
-        : 'create';
+        : canCreateNew
+          ? 'create'
+          : 'active';
     return {
-      subTab: saved.roadmapSubTab || defaultSubTab,
+      subTab:
+        saved.roadmapSubTab && (saved.roadmapSubTab !== 'create' || canCreateNew)
+          ? saved.roadmapSubTab
+          : defaultSubTab,
       viewingTimelineId: validRoadmap || validLesson?.roadmapId || null,
       pendingLessonToRestore: validLesson,
     };
@@ -571,6 +635,22 @@ export default function StudyRoadmap({
   const [relinkBusy, setRelinkBusy] = useState(false);
   // Firestore dayContents cloud sync state (extracts rawText + cached lessons for all days -> Firestore)
   const [cloudSyncingState, setCloudSyncingState] = useState(null); // { roadmapId, message, completed, total }
+
+  // Public Sample Roadmaps & Community Posts (`community_posts`) state
+  const [publicTemplates, setPublicTemplates] = useState([]);
+  const [communityRoadmapPosts, setCommunityRoadmapPosts] = useState([]);
+  const [loadingTemplates, setLoadingTemplates] = useState(false);
+  const [publishingTemplateState, setPublishingTemplateState] = useState(null); // { roadmapId, message }
+  const [unpublishingTemplateId, setUnpublishingTemplateId] = useState(null);
+  const [showTemplateLibrary, setShowTemplateLibrary] = useState(false);
+  const [shareModalTarget, setShareModalTarget] = useState(null); // { roadmap, existingPost, defaultTemplateChecked }
+  const [shareSubmitting, setShareSubmitting] = useState(false);
+  const [shareProgressMsg, setShareProgressMsg] = useState('');
+  const [dismissedTemplateIds, setDismissedTemplateIds] = useState(() => getDismissedTemplateIds());
+  const roadmapsRef = useRef(roadmaps);
+  roadmapsRef.current = roadmaps;
+  const dismissedTemplateIdsRef = useRef(dismissedTemplateIds);
+  dismissedTemplateIdsRef.current = dismissedTemplateIds;
 
   const fileInputRef = useRef(null);
   const folderInputRef = useRef(null);
@@ -648,6 +728,18 @@ export default function StudyRoadmap({
             );
           }
         }
+        if (!cachedDoc && targetRoadmap.sourceTemplateId) {
+          const tplContent = await loadCommunityRoadmapDayContent(
+            targetRoadmap.sourceTemplateId,
+            pending.sessionIndex
+          );
+          if (tplContent?.generatedLesson) {
+            cachedDoc = tplContent.generatedLesson;
+            saveRoadmapDayExerciseToDB(pending.roadmapId, pending.sessionIndex, cachedDoc).catch(
+              () => {}
+            );
+          }
+        }
 
         if (!cancelled && cachedDoc) {
           const syncedDoc = syncCachedDocAudio(targetRoadmap, targetSession, cachedDoc);
@@ -695,6 +787,7 @@ export default function StudyRoadmap({
     if (syncVersion === 0) return;
     const syncedList = readSafeRoadmaps();
     setRoadmaps(syncedList);
+    setDismissedTemplateIds(getDismissedTemplateIds());
     setActiveMistakeReview(null);
     setRelinkingRoadmapId(null);
 
@@ -734,6 +827,15 @@ export default function StudyRoadmap({
                   savedLesson.sessionIndex
                 );
               }
+              if (!cachedDoc && targetRoadmap.sourceTemplateId) {
+                const tplContent = await loadCommunityRoadmapDayContent(
+                  targetRoadmap.sourceTemplateId,
+                  savedLesson.sessionIndex
+                );
+                if (tplContent?.generatedLesson) {
+                  cachedDoc = tplContent.generatedLesson;
+                }
+              }
               if (cachedDoc) {
                 setActiveSessionContext({
                   roadmapId: targetRoadmap.id,
@@ -759,9 +861,349 @@ export default function StudyRoadmap({
     const hasInProgress = syncedList.some((rm) => !getRoadmapStats(rm).isFullyCompleted);
     if (hasInProgress) setSubTab('active');
     else if (syncedList.length > 0) setSubTab('completed');
-    else setSubTab('create');
+    else setSubTab(createQuota.allowed ? 'create' : 'active');
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [syncVersion]);
+
+  // Auto-fetch Default Sample Roadmaps (`community_posts` where `isDefaultTemplate === true`) & clone missing non-dismissed templates
+  const refreshPublicTemplates = useCallback(
+    async ({ autoClone = true } = {}) => {
+      setLoadingTemplates(true);
+      try {
+        const [allPosts, templates] = await Promise.all([
+          fetchCommunityPosts(),
+          fetchDefaultRoadmapTemplatesFromCommunity(),
+        ]);
+        setCommunityRoadmapPosts(allPosts.filter((p) => p.type === 'roadmap'));
+        setPublicTemplates(templates);
+
+        if (!autoClone || !isWorkspaceReady || templates.length === 0) {
+          return templates;
+        }
+
+        const currentRoadmaps = roadmapsRef.current || [];
+        const currentDismissed = getDismissedTemplateIds();
+        setDismissedTemplateIds(currentDismissed);
+
+        const newlyCloned = [];
+        for (const tpl of templates) {
+          if (shouldAutoCloneTemplate(tpl, [...currentRoadmaps, ...newlyCloned], currentDismissed)) {
+            const cloned = buildClonedSampleRoadmap(tpl);
+            if (cloned) newlyCloned.push(cloned);
+          }
+        }
+
+        if (newlyCloned.length > 0) {
+          const nextList = [...newlyCloned, ...currentRoadmaps];
+          saveRoadmapSchedules(nextList);
+          setRoadmaps(nextList);
+          if (currentRoadmaps.length === 0) {
+            setSubTab('active');
+          }
+          if (authUserId) {
+            saveUserRoadmapsBatchToCloud(authUserId, newlyCloned).catch(() => {});
+          }
+        }
+
+        return templates;
+      } catch {
+        return [];
+      } finally {
+        setLoadingTemplates(false);
+      }
+    },
+    [authUserId, isWorkspaceReady]
+  );
+
+  useEffect(() => {
+    if (!isTabActive || !isWorkspaceReady) return;
+    refreshPublicTemplates({ autoClone: true });
+  }, [isTabActive, isWorkspaceReady, syncVersion, authUserId, refreshPublicTemplates]);
+
+  const getCommunityPostForRoadmap = useCallback(
+    (roadmap) => {
+      if (!roadmap?.id) return null;
+      return (
+        communityRoadmapPosts.find(
+          (p) =>
+            p.sourceRoadmapId === roadmap.id &&
+            (!authUserId || p.authorUid === authUserId || isAdminUser)
+        ) || null
+      );
+    },
+    [communityRoadmapPosts, authUserId, isAdminUser]
+  );
+
+  const getPublishedTemplateForRoadmap = useCallback(
+    (roadmap) => {
+      if (!roadmap?.id) return null;
+      const post = getCommunityPostForRoadmap(roadmap);
+      if (post && post.isDefaultTemplate) return post;
+      const expectedId = makeTemplateIdFromRoadmap(roadmap.id);
+      return (
+        publicTemplates.find(
+          (tpl) => tpl.sourceRoadmapId === roadmap.id || tpl.templateId === expectedId
+        ) || null
+      );
+    },
+    [getCommunityPostForRoadmap, publicTemplates]
+  );
+
+  // Collect per-day rawText & cached lessons cleanly before sanitizing & publishing to `community_posts`
+  const collectSanitizedDayContentsForRoadmap = async (roadmap, onStepMessage) => {
+    const sessions = Array.isArray(roadmap?.sessions) ? roadmap.sessions : [];
+    const pdfBlob = (await getRoadmapByIdFromDB(roadmap.id).catch(() => null))?.pdfBlob || null;
+    const rawTextByDay = {};
+    if (pdfBlob) {
+      onStepMessage?.('Đang trích xuất văn bản các ngày từ PDF...');
+      const { pdfDoc } = await loadPdfDocument(pdfBlob, roadmap.fileName);
+      const { dayItems } = await extractAllRoadmapDaysRawText(
+        pdfDoc,
+        sessions,
+        ({ completed, total }) => {
+          onStepMessage?.(`Trích xuất văn bản (${completed}/${total})...`);
+        }
+      );
+      dayItems.forEach((item) => {
+        rawTextByDay[Number(item.dayNumber)] = item;
+      });
+    }
+
+    const cloudDayMap = authUserId
+      ? await loadAllUserRoadmapDayContentsFromCloud(authUserId, roadmap.id)
+      : {};
+
+    return Promise.all(
+      sessions.map(async (s) => {
+        const dayNum = Number(s.sessionIndex);
+        const localItem = rawTextByDay[dayNum] || null;
+        const cloudItem = cloudDayMap[dayNum] || null;
+        const localCached = await getRoadmapDayExerciseFromDB(roadmap.id, dayNum).catch(() => null);
+        const generatedLesson = localCached
+          ? normalizeStoredDocument(localCached)
+          : cloudItem?.generatedLesson || null;
+        const rawText =
+          localItem?.rawText ||
+          cloudItem?.rawText ||
+          generatedLesson?.sourcePreview?.text ||
+          '';
+        const answerKeyContext =
+          cloudItem?.answerKeyContext || generatedLesson?.ragContext?.answerKeyContext || '';
+
+        return {
+          dayNumber: dayNum,
+          startPage: Number(s.pdfStartPage ?? s.startPage) || 1,
+          endPage: Number(s.pdfEndPage ?? s.endPage ?? s.startPage) || 1,
+          unitTitle: s.unitTitle || '',
+          rawText,
+          answerKeyContext,
+          generatedLesson,
+        };
+      })
+    );
+  };
+
+  // Opens "Chia sẻ lên Cộng đồng" modal (or prompts sign-in if Guest)
+  const handleOpenShareRoadmapModal = (roadmap, { defaultTemplateChecked = false } = {}) => {
+    if (!authUserId) {
+      onNotify?.('Vui lòng đăng nhập để chia sẻ lộ trình lên Thư viện Cộng đồng nhé!', 'info');
+      onOpenAuth?.();
+      return;
+    }
+    const existingPost = getCommunityPostForRoadmap(roadmap);
+    setShareModalTarget({
+      roadmap,
+      existingPost,
+      defaultTemplateChecked: Boolean(
+        isAdminUser && (defaultTemplateChecked || existingPost?.isDefaultTemplate)
+      ),
+    });
+  };
+
+  // Submits sanitized roadmap to `community_posts`
+  const handleSubmitShareRoadmap = async ({ title, description, tags, isDefaultTemplate }) => {
+    if (!shareModalTarget?.roadmap) return;
+    const { roadmap, existingPost } = shareModalTarget;
+    setShareSubmitting(true);
+    setShareProgressMsg('Đang thu thập & làm sạch dữ liệu lộ trình...');
+
+    try {
+      const dayContents = await collectSanitizedDayContentsForRoadmap(roadmap, setShareProgressMsg);
+
+      // Smart visual image sharing: ensure every visual-dependent day has public compressed page images in `lesson_page_images`
+      const pdfBlobForShare = (await getRoadmapByIdFromDB(roadmap.id).catch(() => null))?.pdfBlob || null;
+      let loadedSharePdf = null;
+      for (const dc of dayContents) {
+        const lesson = dc?.generatedLesson;
+        if (!lesson) continue;
+        const existingRefs = lesson.sourcePreview?.cloudPageImages || [];
+        if (existingRefs.length > 0) {
+          await markLessonPageImagesPublic(existingRefs);
+          continue;
+        }
+        const needsVisual = detectWorksheetRequiresVisualImages(lesson.worksheet, lesson.lessonType);
+        if (!needsVisual) continue;
+
+        let localImgs = Array.isArray(lesson.sourcePreview?.images) ? lesson.sourcePreview.images : [];
+        let localPageNums = Array.isArray(lesson.sourcePreview?.pageNumbers)
+          ? lesson.sourcePreview.pageNumbers
+          : [];
+        if (localImgs.length === 0 && pdfBlobForShare) {
+          try {
+            if (!loadedSharePdf) {
+              loadedSharePdf = (await loadPdfDocument(pdfBlobForShare, roadmap.fileName)).pdfDoc;
+            }
+            const slice = await extractPdfPageRangeForExercise(
+              loadedSharePdf,
+              dc.startPage || 1,
+              dc.endPage || dc.startPage || 1
+            );
+            localImgs = slice.images || [];
+            localPageNums = slice.pageNumbers || [];
+          } catch {
+            // ignore PDF slice failure
+          }
+        }
+        if (localImgs.length > 0) {
+          setShareProgressMsg(`Đang nén & đồng bộ ảnh trang minh họa Ngày ${dc.dayNumber}...`);
+          const compressedPages = await Promise.all(
+            localImgs.map(async (imgUrl, idx) => ({
+              pageNumber: localPageNums[idx] || (dc.startPage || 1) + idx,
+              imageData: await compressImageDataUrlForCloud(imgUrl, { maxWidth: 1000, quality: 0.72 }),
+            }))
+          );
+          const refs = await saveLessonPageImagesToCloud({
+            lessonKey: `rm_${roadmap.id}_day_${dc.dayNumber}`,
+            ownerUid: authUserId,
+            pages: compressedPages,
+            isPublic: true,
+          });
+          if (refs.length > 0) {
+            lesson.sourcePreview = {
+              ...(lesson.sourcePreview || { type: 'pdf', fileName: roadmap.fileName, images: [] }),
+              cloudPageImages: refs,
+              pageNumbers: refs.map((r) => r.pageNumber),
+            };
+            saveRoadmapDayExerciseToDB(roadmap.id, dc.dayNumber, lesson).catch(() => {});
+          }
+        }
+      }
+
+      setShareProgressMsg('Đang làm sạch tiến độ cá nhân & đăng lên Cộng đồng...');
+
+      const published = await publishCommunityPost({
+        postId: existingPost?.id || '',
+        type: 'roadmap',
+        title,
+        description,
+        tags,
+        rawPayload: { roadmap, dayContents },
+        authorUid: authUserId,
+        authorName: authUserName,
+        authorEmail: authUserEmail,
+        isAdminUser,
+        isDefaultTemplate: Boolean(isAdminUser && isDefaultTemplate),
+        sourceRoadmapId: roadmap.id,
+      });
+
+      setCommunityRoadmapPosts((prev) => [published, ...prev.filter((p) => p.id !== published.id)]);
+      if (published.isDefaultTemplate) {
+        const asTpl = communityPostToRoadmapTemplate(published);
+        if (asTpl) {
+          setPublicTemplates((prev) => [asTpl, ...prev.filter((t) => t.templateId !== asTpl.templateId)]);
+        }
+      } else {
+        setPublicTemplates((prev) => prev.filter((t) => t.templateId !== published.id));
+      }
+
+      onCommunityPostsChanged?.();
+      setShareModalTarget(null);
+      onNotify?.(
+        published.isDefaultTemplate
+          ? `Đã đăng & đặt "${published.title}" làm ⭐ Lộ trình mẫu mặc định (0% tiến độ cá nhân)!`
+          : `Đã chia sẻ "${published.title}" lên Thư viện Cộng đồng (đã xóa sạch tiến độ cá nhân)! ✨`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể đăng lộ trình lên Thư viện Cộng đồng.', 'error');
+    } finally {
+      setShareSubmitting(false);
+      setShareProgressMsg('');
+    }
+  };
+
+  // Admin quick toggle: turn off `isDefaultTemplate` without deleting Admin's roadmap or users' clones
+  const handleUnpublishTemplate = async (tpl) => {
+    const postId = tpl?.id || tpl?.templateId;
+    if (!isAdminUser || !postId) return;
+    if (unpublishingTemplateId === postId) return;
+    const confirmed = window.confirm(
+      `Tắt trạng thái "Lộ trình mẫu mặc định" cho "${tpl.title}"?\n\n• Lộ trình gốc trên máy bạn vẫn giữ nguyên.\n• Các học viên đã nhận trước đó vẫn học bình thường.\n• Người dùng mới sẽ không tự động được nạp lộ trình này (vẫn có thể tự lưu từ tab Cộng đồng).`
+    );
+    if (!confirmed) return;
+
+    setUnpublishingTemplateId(postId);
+    try {
+      await setCommunityPostDefaultTemplate(postId, false);
+      setCommunityRoadmapPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, isDefaultTemplate: false } : p))
+      );
+      setPublicTemplates((prev) => prev.filter((t) => t.templateId !== postId));
+      onCommunityPostsChanged?.();
+      onNotify?.(`Đã tắt Lộ trình mẫu mặc định cho "${tpl.title}".`, 'info');
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể cập nhật trạng thái Lộ trình mẫu.', 'error');
+    } finally {
+      setUnpublishingTemplateId(null);
+    }
+  };
+
+  // User (Guest or Signed-in): Manually add or re-add a Public Sample Roadmap from "Thư viện Lộ trình mẫu"
+  const handleManualAddTemplate = async (tpl) => {
+    if (!tpl?.templateId || !tpl?.data) return;
+
+    // If user already has this roadmap (or Admin owns the original), jump straight to it!
+    const existingMatch = roadmaps.find(
+      (rm) =>
+        (tpl.sourceRoadmapId && rm.id === tpl.sourceRoadmapId) ||
+        rm.sourceTemplateId === tpl.templateId ||
+        rm.templateId === tpl.templateId
+    );
+    if (existingMatch) {
+      setShowTemplateLibrary(false);
+      handleOpenTimelineForRoadmap(existingMatch);
+      return;
+    }
+
+    // Remove from dismissedTemplateIds so user can re-add cleanly
+    const nextDismissed = dismissedTemplateIds.filter((id) => id !== tpl.templateId);
+    if (nextDismissed.length !== dismissedTemplateIds.length) {
+      setDismissedTemplateIds(nextDismissed);
+      saveDismissedTemplateIds(nextDismissed);
+      if (authUserId) {
+        saveDismissedTemplateIdsToCloud(authUserId, nextDismissed).catch(() => {});
+      }
+    }
+
+    const cloned = buildClonedSampleRoadmap(tpl);
+    if (!cloned) return;
+
+    setRoadmaps((prev) => {
+      const next = [cloned, ...prev];
+      saveRoadmapSchedules(next);
+      return next;
+    });
+    if (authUserId) {
+      saveUserRoadmapToCloud(authUserId, cloned).catch(() => {});
+    }
+
+    setShowTemplateLibrary(false);
+    setSubTab('active');
+    onNotify?.(
+      `Đã thêm Lộ trình mẫu "${cloned.title}" vào danh sách học của bạn (bắt đầu từ 0%)! ✨`,
+      'success'
+    );
+  };
 
   // Sync any IndexedDB-only roadmaps ONLY in Guest mode (never leaks another user's IndexedDB books into signed-in account!)
   useEffect(() => {
@@ -1672,7 +2114,27 @@ export default function StudyRoadmap({
       if (viewingTimelineId === roadmap.id) setViewingTimelineId(null);
       if (activeSessionContext?.roadmapId === roadmap.id) setActiveSessionContext(null);
       if (activeMistakeReview?.roadmapId === roadmap.id) setActiveMistakeReview(null);
-      onNotify?.(`Đã xóa lộ trình "${roadmap.title}" khỏi máy.`, 'info');
+
+      // If this was a cloned Public Sample Roadmap, remember its templateId in `dismissedTemplateIds`
+      // so F5 / re-login NEVER auto-adds it back (user can always re-add manually from "Thư viện Lộ trình mẫu")
+      const dismissedTplId =
+        roadmap.isSampleTemplate || roadmap.sourceTemplateId
+          ? String(roadmap.sourceTemplateId || roadmap.templateId || '').trim()
+          : '';
+      if (dismissedTplId) {
+        const nextDismissed = Array.from(new Set([...dismissedTemplateIdsRef.current, dismissedTplId]));
+        setDismissedTemplateIds(nextDismissed);
+        saveDismissedTemplateIds(nextDismissed);
+        if (authUserId) {
+          saveDismissedTemplateIdsToCloud(authUserId, nextDismissed).catch(() => {});
+        }
+        onNotify?.(
+          `Đã xóa lộ trình mẫu "${roadmap.title}". Bạn có thể thêm lại bất kỳ lúc nào trong "Thư viện Lộ trình mẫu".`,
+          'info'
+        );
+      } else {
+        onNotify?.(`Đã xóa lộ trình "${roadmap.title}" khỏi máy.`, 'info');
+      }
     } catch (err) {
       onNotify?.(err.message || 'Không thể xóa lộ trình.', 'error');
     }
@@ -1970,8 +2432,12 @@ export default function StudyRoadmap({
         safeDayText = isTrialActive
           ? String(extracted.extractedText || '').slice(0, PLAN_CATALOG.trial.maxTrialChars)
           : String(extracted.extractedText || '');
+        // When a single page is divided into Phần 1/3, 2/3, 3/3, bind each part strictly to its own slice!
+        if (pdfStart === pdfEnd && Number(session.totalParts) > 1 && Number(session.partIndex) >= 1) {
+          safeDayText = sliceTextForSubPart(safeDayText, session.partIndex, session.totalParts);
+        }
       } else {
-        // Mobile / secondary device WITHOUT local PDF: read pre-synced `rawText` from Firestore `dayContents/{dayNumber}`!
+        // Mobile / secondary device WITHOUT local PDF: read pre-synced `rawText` from user Firestore OR shared `roadmap_templates`!
         let resolvedCloud = cloudDayContent;
         if (!resolvedCloud && authUserId) {
           if (!silent) {
@@ -1985,12 +2451,26 @@ export default function StudyRoadmap({
             session.sessionIndex
           );
         }
+        if ((!resolvedCloud || !String(resolvedCloud.rawText || '').trim()) && roadmap.sourceTemplateId) {
+          if (!silent) {
+            setLoadingSessionMessage(
+              `Đang tải nội dung Ngày ${session.sessionIndex} từ kho Lộ trình mẫu...`
+            );
+          }
+          const tplDay = await loadCommunityRoadmapDayContent(
+            roadmap.sourceTemplateId,
+            session.sessionIndex
+          );
+          if (tplDay) resolvedCloud = tplDay;
+        }
 
         const cloudRawText = String(resolvedCloud?.rawText || fallbackText || '').trim();
         if (!cloudRawText) {
-          if (!silent) setRelinkingRoadmapId(roadmap.id);
+          if (!silent && !roadmap.isSampleTemplate) setRelinkingRoadmapId(roadmap.id);
           throw new Error(
-            'Nội dung chữ ngày học này chưa được đồng bộ lên mây và file PDF gốc chưa có trên máy này. Hãy bấm "☁️ Đồng bộ bài học lên mây" trên máy đã tải sách, hoặc chọn lại file PDF gốc tại đây!'
+            roadmap.isSampleTemplate
+              ? 'Nội dung văn bản cho ngày học mẫu này chưa được Quản trị viên đồng bộ lên mây. Vui lòng thử lại sau!'
+              : 'Nội dung chữ ngày học này chưa được đồng bộ lên mây và file PDF gốc chưa có trên máy này. Hãy bấm "☁️ Đồng bộ bài học lên mây" trên máy đã tải sách, hoặc chọn lại file PDF gốc tại đây!'
           );
         }
 
@@ -2063,11 +2543,64 @@ export default function StudyRoadmap({
           ? `Ngày ${session.sessionIndex}: ${session.unitTitle}`
           : `Ngày ${session.sessionIndex}: ${rawAiTitle}`;
 
+      const chunkMeta = {
+        chunkId: `${roadmap.id}::day_${session.sessionIndex}::p${extracted.startPage}_${extracted.endPage}`,
+        pdfStartPage: extracted.startPage,
+        pdfEndPage: extracted.endPage,
+        pageNumbers: extracted.pageNumbers || [],
+        bookStartPage: bookStart,
+        bookEndPage: bookEnd,
+        ...(Number(session.totalParts) > 1
+          ? { partIndex: Number(session.partIndex) || 1, totalParts: Number(session.totalParts) }
+          : {}),
+      };
+
       const enrichedWorksheet = {
         ...worksheet,
         title: lockedTitle,
         subject: worksheet.subject || roadmap.subject || 'Tổng hợp',
+        source_chunk: chunkMeta,
       };
+
+      // Smart Cloud Sync for Visual-Dependent Lessons (diagrams, maps, pictures, charts, "Xem hình ở Ảnh PDF gốc"):
+      // Compress ONLY this lesson's visual pages (<= 1000px, ~50–120KB) into `lesson_page_images/{lessonKey}_p{page}`!
+      let cloudPageImages = [];
+      const needsVisualCloudImages =
+        Array.isArray(extracted.images) &&
+        extracted.images.length > 0 &&
+        detectWorksheetRequiresVisualImages(
+          enrichedWorksheet,
+          isListeningSession ? 'listening' : session.lessonType
+        );
+      if (needsVisualCloudImages && authUserId) {
+        try {
+          if (!silent) {
+            setLoadingSessionMessage(
+              `🖼️ Phát hiện câu hỏi cần hình minh họa — đang nén nhẹ & đồng bộ trang PDF lên mây...`
+            );
+          }
+          const compressedPages = await Promise.all(
+            extracted.images.map(async (imgUrl, idx) => ({
+              pageNumber:
+                Array.isArray(extracted.pageNumbers) && extracted.pageNumbers[idx] != null
+                  ? extracted.pageNumbers[idx]
+                  : extracted.startPage + idx,
+              imageData: await compressImageDataUrlForCloud(imgUrl, {
+                maxWidth: 1000,
+                quality: 0.72,
+              }),
+            }))
+          );
+          cloudPageImages = await saveLessonPageImagesToCloud({
+            lessonKey: `rm_${roadmap.id}_day_${session.sessionIndex}`,
+            ownerUid: authUserId,
+            pages: compressedPages,
+            isPublic: false,
+          });
+        } catch {
+          // Non-fatal: local images remain fully available in IndexedDB
+        }
+      }
 
       const docRecord = {
         id: `rm_${roadmap.id}_day_${session.sessionIndex}`,
@@ -2076,6 +2609,7 @@ export default function StudyRoadmap({
         isRoadmapDay: true,
         lessonType: isListeningSession ? 'listening' : session.lessonType || '',
         sessionUnitTitle: session.unitTitle || '',
+        chunkMeta,
         ragContext,
         ragVerified: false,
         audioAttachment: effectiveAudio,
@@ -2084,6 +2618,7 @@ export default function StudyRoadmap({
           fileName: `${roadmap.fileName} (PDF tr. ${extracted.startPage}–${extracted.endPage})`,
           images: extracted.images,
           pageNumbers: extracted.pageNumbers || [],
+          ...(cloudPageImages.length > 0 ? { cloudPageImages } : {}),
           pdfStartPage: extracted.startPage,
           pdfEndPage: extracted.endPage,
           bookStartPage: bookStart,
@@ -2146,7 +2681,7 @@ export default function StudyRoadmap({
       let cachedDoc = rawCachedDoc ? normalizeStoredDocument(rawCachedDoc) : null;
       let cloudContent = null;
 
-      // Cross-device sync: check Firestore `dayContents/{dayNumber}` for generatedLesson AND rawText!
+      // Cross-device sync: check user's Firestore `dayContents/{dayNumber}` for generatedLesson AND rawText!
       if (!cachedDoc && authUserId) {
         setLoadingSessionMessage(
           `Đang kiểm tra bài học Ngày ${session.sessionIndex} trên Firestore...`
@@ -2162,20 +2697,129 @@ export default function StudyRoadmap({
         }
       }
 
+      // Public Sample Roadmap fallback: read pre-generated sanitized lesson & rawText directly from `roadmap_templates/{sourceTemplateId}/dayContents/{dayNumber}`!
+      if (!cachedDoc && roadmap.sourceTemplateId) {
+        setLoadingSessionMessage(
+          `Đang tải bài học Ngày ${session.sessionIndex} từ kho Lộ trình mẫu...`
+        );
+        const tplDayContent = await loadCommunityRoadmapDayContent(
+          roadmap.sourceTemplateId,
+          session.sessionIndex
+        );
+        if (tplDayContent) {
+          if (!cloudContent || !cloudContent.rawText) {
+            cloudContent = tplDayContent;
+          }
+          if (tplDayContent.generatedLesson) {
+            cachedDoc = {
+              ...tplDayContent.generatedLesson,
+              id: `rm_${roadmap.id}_day_${session.sessionIndex}`,
+              userAnswers: {},
+              hintLevels: {},
+              assistedItems: {},
+              gradedResult: null,
+            };
+            saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, cachedDoc).catch(() => {});
+          }
+        }
+      }
+
       // CACHE HIT: Always opens instantly with 0 AI tokens & 0 quota deducted (even when Trial Soft-Locked!)
       if (cachedDoc) {
-        const syncedDoc = syncCachedDocAudio(roadmap, session, cachedDoc);
+        let hydratedDoc = syncCachedDocAudio(roadmap, session, cachedDoc);
+        // Ensure sourcePreview (images + pageNumbers + text) matches THIS exact session's pdfStartPage..pdfEndPage
+        // (heals cloud-synced docs that have images: [] or stale pageNumbers when local PDF is available!)
+        const expectedStart = Math.max(1, Number(session.pdfStartPage ?? session.startPage) || 1);
+        const expectedEnd = Math.max(expectedStart, Number(session.pdfEndPage ?? session.endPage) || expectedStart);
+        const cachedImgs = hydratedDoc?.sourcePreview?.images || [];
+        const cachedStart = hydratedDoc?.sourcePreview?.pdfStartPage ?? null;
+        const cachedEnd = hydratedDoc?.sourcePreview?.pdfEndPage ?? null;
+        const needsLocalPageHydration =
+          cachedImgs.length === 0 ||
+          (cachedStart !== null && (cachedStart !== expectedStart || cachedEnd !== expectedEnd));
+
+        if (needsLocalPageHydration) {
+          try {
+            const dbRec = await getRoadmapByIdFromDB(roadmap.id);
+            if (dbRec?.pdfBlob) {
+              const { pdfDoc } = await loadPdfDocument(dbRec.pdfBlob, roadmap.fileName);
+              const freshSlice = await extractPdfPageRangeForExercise(pdfDoc, expectedStart, expectedEnd);
+              let sliceText = freshSlice.extractedText || hydratedDoc?.sourcePreview?.text || '';
+              if (expectedStart === expectedEnd && Number(session.totalParts) > 1 && Number(session.partIndex) >= 1) {
+                sliceText = sliceTextForSubPart(sliceText, session.partIndex, session.totalParts);
+              }
+              hydratedDoc = {
+                ...hydratedDoc,
+                lessonType:
+                  hydratedDoc.lessonType ||
+                  (isListeningLessonTitle(session.unitTitle, session.summary, session.lessonType)
+                    ? 'listening'
+                    : session.lessonType || ''),
+                sessionUnitTitle: hydratedDoc.sessionUnitTitle || session.unitTitle || '',
+                sourcePreview: {
+                  ...(hydratedDoc.sourcePreview || { type: 'pdf' }),
+                  fileName: `${roadmap.fileName} (PDF tr. ${expectedStart}–${expectedEnd})`,
+                  images: freshSlice.images,
+                  pageNumbers: freshSlice.pageNumbers,
+                  pdfStartPage: expectedStart,
+                  pdfEndPage: expectedEnd,
+                  bookStartPage: session.bookStartPage ?? hydratedDoc?.sourcePreview?.bookStartPage ?? null,
+                  bookEndPage: session.bookEndPage ?? hydratedDoc?.sourcePreview?.bookEndPage ?? null,
+                  text: sliceText || hydratedDoc?.sourcePreview?.text || '',
+                  cloudTextOnly: false,
+                },
+              };
+              saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, hydratedDoc).catch(() => {});
+            }
+          } catch {
+            // Keep cachedDoc gracefully if local PDF cannot be opened
+          }
+        }
+
+        // If local PDF isn't on this device (mobile or Sample Roadmap) but visual pages were synced to `lesson_page_images`, hydrate them automatically!
+        if (
+          (hydratedDoc?.sourcePreview?.images || []).length === 0 &&
+          Array.isArray(hydratedDoc?.sourcePreview?.cloudPageImages) &&
+          hydratedDoc.sourcePreview.cloudPageImages.length > 0
+        ) {
+          try {
+            setLoadingSessionMessage('🖼️ Đang tải ảnh trang minh họa từ đám mây...');
+            const cloudImgs = await loadLessonPageImagesFromCloud(
+              hydratedDoc.sourcePreview.cloudPageImages
+            );
+            if (cloudImgs.images.length > 0) {
+              hydratedDoc = {
+                ...hydratedDoc,
+                sourcePreview: {
+                  ...hydratedDoc.sourcePreview,
+                  images: cloudImgs.images,
+                  pageNumbers:
+                    cloudImgs.pageNumbers.length > 0
+                      ? cloudImgs.pageNumbers
+                      : hydratedDoc.sourcePreview.pageNumbers || [],
+                  cloudTextOnly: false,
+                },
+              };
+              saveRoadmapDayExerciseToDB(roadmap.id, session.sessionIndex, hydratedDoc).catch(
+                () => {}
+              );
+            }
+          } catch {
+            // Keep graceful cloudTextOnly fallback if offline
+          }
+        }
+
         setActiveSessionContext({
           roadmapId: roadmap.id,
           sessionIndex: session.sessionIndex,
-          documentRecord: syncedDoc,
+          documentRecord: hydratedDoc,
         });
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
 
-      // CACHE MISS: Enforce Soft-Lock, Trial 3-day cap, and Daily AI Quota before invoking AI
-      if (isSoftLocked) {
+      // CACHE MISS: Enforce Soft-Lock & Trial 3-day cap on personal roadmaps (Sample Roadmaps remain accessible within daily AI quota)
+      if (!roadmap.isSampleTemplate && isSoftLocked) {
         const msg =
           'Gói Dùng thử 24h đã hết hạn. Bạn vẫn xem lại được các ngày học đã tạo; hãy nâng cấp Pro hoặc Premium để mở khóa ngày học tiếp theo!';
         onNotify?.(msg, 'info');
@@ -2183,7 +2827,7 @@ export default function StudyRoadmap({
         return;
       }
 
-      if (isTrialActive && session.sessionIndex > PLAN_CATALOG.trial.maxTrialDays) {
+      if (!roadmap.isSampleTemplate && isTrialActive && session.sessionIndex > PLAN_CATALOG.trial.maxTrialDays) {
         const msg = `Gói Dùng thử 24h cho phép tạo trước ${PLAN_CATALOG.trial.maxTrialDays} ngày học mẫu. Nâng cấp Pro hoặc Premium để mở khóa toàn bộ các ngày tiếp theo!`;
         onNotify?.(msg, 'info');
         onOpenPricing?.('pro', msg);
@@ -2223,15 +2867,26 @@ export default function StudyRoadmap({
 
   const handleUpdateActiveDayDoc = async (_docId, patch) => {
     if (!activeSessionContext) return;
+    const nextAudioAttachment =
+      'audioAttachment' in patch
+        ? patch.audioAttachment
+          ? {
+              ...patch.audioAttachment,
+              lessonId: `rm_${activeSessionContext.roadmapId}_day_${activeSessionContext.sessionIndex}`,
+              manualAssigned: true,
+            }
+          : null
+        : undefined;
     const updatedDoc = {
       ...activeSessionContext.documentRecord,
       ...patch,
+      ...(nextAudioAttachment !== undefined ? { audioAttachment: nextAudioAttachment } : {}),
     };
     setActiveSessionContext((prev) =>
       prev ? { ...prev, documentRecord: updatedDoc } : prev
     );
     if ('audioAttachment' in patch) {
-      const nextAttachment = patch.audioAttachment || null;
+      const nextAttachment = nextAudioAttachment;
       setRoadmaps((prev) =>
         prev.map((r) => {
           if (r.id !== activeSessionContext.roadmapId) return r;
@@ -2315,8 +2970,22 @@ export default function StudyRoadmap({
     );
     const nextTargetTracks = [...existingTargetTracks, ...movingTracks];
 
-    const nextSourceAttachment = buildAttachmentFromTracks(remainingSourceTracks);
-    const nextTargetAttachment = buildAttachmentFromTracks(nextTargetTracks);
+    const rawSourceAttachment = buildAttachmentFromTracks(remainingSourceTracks);
+    const rawTargetAttachment = buildAttachmentFromTracks(nextTargetTracks);
+    const nextSourceAttachment = rawSourceAttachment
+      ? {
+          ...rawSourceAttachment,
+          lessonId: `rm_${roadmapId}_day_${sourceIdx}`,
+          manualAssigned: true,
+        }
+      : null;
+    const nextTargetAttachment = rawTargetAttachment
+      ? {
+          ...rawTargetAttachment,
+          lessonId: `rm_${roadmapId}_day_${targetSession.sessionIndex}`,
+          manualAssigned: true,
+        }
+      : null;
 
     const libraryByName = new Set(
       (roadmap.folderAudioLibrary || []).map((e) => String(e.fileName || '').trim().toLowerCase())
@@ -2659,8 +3328,92 @@ export default function StudyRoadmap({
     onExerciseGraded?.(payload);
   };
 
+  // In-place Community Share button (for all users) + Admin "Đặt làm Lộ trình mẫu mặc định" controls
+  const renderAdminTemplateControls = (rm, { alignEnd = false } = {}) => {
+    if (!rm?.id || rm.isSampleTemplate) return null;
+    const existingPost = getCommunityPostForRoadmap(rm);
+    const publishedTpl = getPublishedTemplateForRoadmap(rm);
+    const isDefaultTpl = Boolean(existingPost?.isDefaultTemplate || publishedTpl);
+    const isUnpublishing = Boolean(
+      (existingPost?.id && unpublishingTemplateId === existingPost.id) ||
+        (publishedTpl?.templateId && unpublishingTemplateId === publishedTpl.templateId)
+    );
+
+    return (
+      <div className={`space-y-1.5 ${alignEnd ? 'w-full md:w-auto' : 'w-full'}`}>
+        {/* Compact "Chia sẻ lên Cộng đồng" button for EVERY user */}
+        {!isDefaultTpl && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleOpenShareRoadmapModal(rm, { defaultTemplateChecked: false })}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-extrabold border-2 border-[#EAB8BF] dark:border-rose-400/40 bg-[#FFF5F7] hover:bg-[#FCE8EA] dark:bg-rose-500/15 dark:hover:bg-rose-500/25 text-[#5C4033] dark:text-rose-100 transition-all active:scale-[0.98]"
+              title="Chia sẻ lộ trình này (đã xóa tiến độ cá nhân) lên Thư viện Cộng đồng"
+            >
+              <Share2 className="w-3.5 h-3.5 text-[#D97A87] shrink-0" />
+              <span>{existingPost ? 'Cập nhật bài Cộng đồng' : 'Chia sẻ lên Cộng đồng'}</span>
+            </button>
+
+            {isAdminUser && (
+              <button
+                type="button"
+                onClick={() => handleOpenShareRoadmapModal(rm, { defaultTemplateChecked: true })}
+                className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-2xl text-xs font-extrabold border-2 border-amber-300 dark:border-amber-400/45 bg-amber-50 hover:bg-amber-100 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-900 dark:text-amber-100 transition-all active:scale-[0.98]"
+                title="Đặt làm Lộ trình mẫu mặc định cho mọi tài khoản & khách"
+              >
+                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500 shrink-0" />
+                <span>Đặt làm Lộ trình mẫu mặc định</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Admin active Default Sample Roadmap status card */}
+        {isAdminUser && isDefaultTpl && (
+          <div className="rounded-2xl border-2 border-emerald-300/90 dark:border-emerald-400/40 bg-emerald-50/90 dark:bg-emerald-950/40 px-2.5 py-2 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1 text-[11px] font-black text-emerald-800 dark:text-emerald-200">
+                <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500 shrink-0" />
+                Đang là Lộ trình mẫu mặc định
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={isUnpublishing}
+                onClick={() => handleOpenShareRoadmapModal(rm, { defaultTemplateChecked: true })}
+                className="flex-1 inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-white hover:bg-emerald-100/70 dark:bg-slate-800 dark:hover:bg-slate-700 text-emerald-900 dark:text-emerald-100 border border-emerald-300 dark:border-emerald-400/40 transition-colors disabled:opacity-60"
+                title="Cập nhật lại nội dung & bài tập mới nhất lên bản mẫu (vẫn reset tiến độ về 0%)"
+              >
+                <RefreshCw className="w-3 h-3 shrink-0" />
+                <span>Cập nhật bản mẫu</span>
+              </button>
+              <button
+                type="button"
+                disabled={isUnpublishing}
+                onClick={() => handleUnpublishTemplate(existingPost || publishedTpl)}
+                className="inline-flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-extrabold bg-rose-50 hover:bg-rose-100 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-400/35 transition-colors disabled:opacity-60"
+                title="Tắt trạng thái Lộ trình mẫu mặc định (không xóa lộ trình gốc của bạn)"
+              >
+                {isUnpublishing ? (
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                ) : (
+                  <X className="w-3 h-3 shrink-0" />
+                )}
+                <span>Tắt mẫu</span>
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    );
+  };
+
   // Reusable cross-device relink banner: shown when a Firestore-synced roadmap's heavy PDF/MP3 isn't in this device's IndexedDB
   const renderRelinkAssetsBanner = (rm) => {
+    // Public Sample Roadmaps run directly from Firestore `roadmap_templates` without requiring a local PDF file
+    if (rm?.isSampleTemplate) return null;
     const assets = localAssetsMap[rm.id];
     if (!assets || (assets.hasPdfBlob && assets.hasAllAudio)) return null;
 
@@ -2839,6 +3592,7 @@ export default function StudyRoadmap({
         </div>
 
         <InteractiveExercise
+          key={`rm_mistake_${activeMistakeReview.roadmapId}`}
           documentRecord={activeMistakeReview.documentRecord}
           isTabActive={isTabActive}
           apiKey={apiKey}
@@ -2885,13 +3639,11 @@ export default function StudyRoadmap({
 
     const currentIsListening = Boolean(
       parentSession &&
-        (isListeningLessonTitle(
+        isListeningLessonTitle(
           parentSession.unitTitle,
           parentSession.summary,
           parentSession.lessonType
-        ) ||
-          parentSession.manualAudioAssigned ||
-          parentSession.audioAttachment)
+        )
     );
 
     return (
@@ -2926,6 +3678,7 @@ export default function StudyRoadmap({
         </div>
 
         <InteractiveExercise
+          key={`rm_${activeSessionContext.roadmapId}_day_${activeSessionContext.sessionIndex}_${activeSessionContext.documentRecord?.regeneratedAt || 0}`}
           documentRecord={activeSessionContext.documentRecord}
           isTabActive={isTabActive}
           apiKey={apiKey}
@@ -2936,6 +3689,73 @@ export default function StudyRoadmap({
           flashcardDecks={flashcardDecks}
           isStudentMode={false}
           isListeningLesson={currentIsListening}
+          authUserId={authUserId}
+          onRelinkPdfFile={async (pdfFile) => {
+            if (!parentRoadmap || !parentSession || !pdfFile) return;
+            await relinkRoadmapPdfInDB(parentRoadmap, pdfFile);
+            setLocalAssetsMap((prev) => ({
+              ...prev,
+              [parentRoadmap.id]: {
+                ...(prev[parentRoadmap.id] || { hasAllAudio: true, missingAudioCount: 0 }),
+                hasPdfBlob: true,
+              },
+            }));
+            const expectedStart = Math.max(
+              1,
+              Number(parentSession.pdfStartPage ?? parentSession.startPage) || 1
+            );
+            const expectedEnd = Math.max(
+              expectedStart,
+              Number(parentSession.pdfEndPage ?? parentSession.endPage) || expectedStart
+            );
+            const { pdfDoc } = await loadPdfDocument(pdfFile, parentRoadmap.fileName);
+            const freshSlice = await extractPdfPageRangeForExercise(
+              pdfDoc,
+              expectedStart,
+              expectedEnd
+            );
+            const curDoc = activeSessionContext.documentRecord;
+            let cloudRefs = curDoc?.sourcePreview?.cloudPageImages || [];
+            if (
+              authUserId &&
+              freshSlice.images.length > 0 &&
+              detectWorksheetRequiresVisualImages(curDoc?.worksheet, curDoc?.lessonType)
+            ) {
+              const compressedPages = await Promise.all(
+                freshSlice.images.map(async (imgUrl, idx) => ({
+                  pageNumber: freshSlice.pageNumbers[idx] || expectedStart + idx,
+                  imageData: await compressImageDataUrlForCloud(imgUrl, {
+                    maxWidth: 1000,
+                    quality: 0.72,
+                  }),
+                }))
+              );
+              const uploaded = await saveLessonPageImagesToCloud({
+                lessonKey: `rm_${parentRoadmap.id}_day_${parentSession.sessionIndex}`,
+                ownerUid: authUserId,
+                pages: compressedPages,
+                isPublic: false,
+              });
+              if (uploaded.length > 0) cloudRefs = uploaded;
+            }
+            await handleUpdateActiveDayDoc(curDoc.id, {
+              sourcePreview: {
+                ...(curDoc.sourcePreview || { type: 'pdf' }),
+                fileName: `${parentRoadmap.fileName} (PDF tr. ${expectedStart}–${expectedEnd})`,
+                images: freshSlice.images,
+                pageNumbers: freshSlice.pageNumbers,
+                ...(cloudRefs.length > 0 ? { cloudPageImages: cloudRefs } : {}),
+                pdfStartPage: expectedStart,
+                pdfEndPage: expectedEnd,
+                cloudTextOnly: false,
+              },
+              updatedAt: new Date().toISOString(),
+            });
+            onNotify?.(
+              `📂 Đã nạp lại file PDF "${pdfFile.name}" vào máy và khôi phục ${freshSlice.images.length} trang ảnh gốc!`,
+              'success'
+            );
+          }}
           onUpdateDocument={handleUpdateActiveDayDoc}
           onExerciseGraded={handleDayExerciseGraded}
           onSaveFlashcard={onSaveFlashcard}
@@ -3034,13 +3854,20 @@ export default function StudyRoadmap({
 
             <div className="flex-1 min-w-0">
               <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                {viewingRoadmap.isSampleTemplate && (
+                  <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-500 text-white inline-flex items-center gap-1 shadow-sm">
+                    <Sparkles className="w-3 h-3" /> Lộ trình mẫu
+                  </span>
+                )}
                 <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
                   {viewingRoadmap.subject || 'Tổng hợp'}
                 </span>
-                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] inline-flex items-center gap-1">
-                  <HardDrive className="w-3 h-3" /> IndexedDB ·{' '}
-                  {formatFileSize(viewingRoadmap.fileSize)}
-                </span>
+                {!viewingRoadmap.isSampleTemplate && (
+                  <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] inline-flex items-center gap-1">
+                    <HardDrive className="w-3 h-3" /> IndexedDB ·{' '}
+                    {formatFileSize(viewingRoadmap.fileSize)}
+                  </span>
+                )}
                 <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
                   {viewingRoadmap.totalPages} trang · {totalCount} buổi học
                 </span>
@@ -3117,15 +3944,19 @@ export default function StudyRoadmap({
                 </button>
               )}
 
+              {renderAdminTemplateControls(viewingRoadmap, { alignEnd: true })}
+
               <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => handleOpenStoredPdf(viewingRoadmap)}
-                  className="btn-cream px-3 py-2 text-xs"
-                >
-                  <ExternalLink className="w-3.5 h-3.5" />
-                  Mở PDF gốc
-                </button>
+                {(!viewingRoadmap.isSampleTemplate || localAssetsMap[viewingRoadmap.id]?.hasPdfBlob) && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenStoredPdf(viewingRoadmap)}
+                    className="btn-cream px-3 py-2 text-xs"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Mở PDF gốc
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleDeleteRoadmap(viewingRoadmap)}
@@ -3463,6 +4294,11 @@ export default function StudyRoadmap({
           {/* Info + Progress + Today's Mission / Completion Stats */}
           <div className="flex-1 min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+              {rm.isSampleTemplate && (
+                <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-500 text-white inline-flex items-center gap-1 shadow-sm">
+                  <Sparkles className="w-3 h-3" /> Lộ trình mẫu
+                </span>
+              )}
               {isCompletedList && (
                 <span className="text-[11px] font-black px-2.5 py-0.5 rounded-full bg-[#5CC49E] text-white inline-flex items-center gap-1 shadow-sm">
                   <Trophy className="w-3 h-3" /> Huy hiệu Hoàn thành 100%
@@ -3471,9 +4307,11 @@ export default function StudyRoadmap({
               <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FADADD] text-[#5C4033]">
                 {rm.subject || 'Tổng hợp'}
               </span>
-              <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] inline-flex items-center gap-1">
-                <HardDrive className="w-3 h-3" /> IndexedDB · {formatFileSize(rm.fileSize)}
-              </span>
+              {!rm.isSampleTemplate && (
+                <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#D4F5E6] text-[#265C46] inline-flex items-center gap-1">
+                  <HardDrive className="w-3 h-3" /> IndexedDB · {formatFileSize(rm.fileSize)}
+                </span>
+              )}
               <span className="text-[11px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF3CC] text-[#8F6500]">
                 {rm.totalPages} trang · {totalCount} ngày học
               </span>
@@ -3586,7 +4424,8 @@ export default function StudyRoadmap({
           </div>
 
           {/* Card Actions */}
-          <div className="flex flex-col justify-between gap-2 shrink-0 md:w-56">
+          <div className="flex flex-col justify-between gap-2 shrink-0 md:w-60">
+            {renderAdminTemplateControls(rm)}
             {localAssetsMap[rm.id]?.hasPdfBlob && (
               <button
                 type="button"
@@ -3643,15 +4482,17 @@ export default function StudyRoadmap({
                   >
                     Timeline
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => handleOpenStoredPdf(rm)}
-                    className="btn-cream px-2.5 py-2 text-[11px] flex-1"
-                    title="Mở file PDF gốc từ IndexedDB"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    PDF gốc
-                  </button>
+                  {(!rm.isSampleTemplate || localAssetsMap[rm.id]?.hasPdfBlob) && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenStoredPdf(rm)}
+                      className="btn-cream px-2.5 py-2 text-[11px] flex-1"
+                      title="Mở file PDF gốc từ IndexedDB"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      PDF gốc
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleDeleteRoadmap(rm)}
@@ -3683,15 +4524,17 @@ export default function StudyRoadmap({
                     Học bù / Dời lịch
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => handleOpenStoredPdf(rm)}
-                    className="btn-cream px-2.5 py-2 text-[11px]"
-                    title="Mở file PDF gốc từ IndexedDB"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Mở PDF gốc
-                  </button>
+                  {(!rm.isSampleTemplate || localAssetsMap[rm.id]?.hasPdfBlob) && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenStoredPdf(rm)}
+                      className="btn-cream px-2.5 py-2 text-[11px]"
+                      title="Mở file PDF gốc từ IndexedDB"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Mở PDF gốc
+                    </button>
+                  )}
 
                   <button
                     type="button"
@@ -3763,46 +4606,71 @@ export default function StudyRoadmap({
             />
           </div>
 
-          {/* Active Plan / Trial Countdown / Quota Pill */}
-          {userAccess && (
+          {/* Template Library Trigger + Active Plan / Trial Countdown / Quota Pill */}
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={() => onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro')}
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold border transition-transform hover:scale-[1.02] shrink-0 ${
-                userAccess?.isPremium
-                  ? 'bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-500/20 dark:text-violet-200 dark:border-violet-400/40'
-                  : userAccess?.isPro
-                    ? 'bg-amber-100/90 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40'
-                    : userAccess?.isTrialActive
-                      ? 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/40'
-                      : 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40'
-              }`}
+              onClick={() => {
+                setShowTemplateLibrary(true);
+                refreshPublicTemplates({ autoClone: false });
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[11px] font-extrabold border-2 border-violet-300 dark:border-violet-400/45 bg-violet-50 hover:bg-violet-100 dark:bg-violet-500/20 dark:hover:bg-violet-500/30 text-violet-900 dark:text-violet-100 transition-all hover:scale-[1.02] shrink-0"
+              title="Xem kho Lộ trình mẫu công khai và thêm lại bất kỳ lộ trình nào bạn từng xóa"
             >
-              {userAccess?.isPremium ? (
-                <>
-                  <Gem className="w-3.5 h-3.5" />
-                  <span>PREMIUM · Không giới hạn</span>
-                </>
-              ) : userAccess?.isPro ? (
-                <>
-                  <Crown className="w-3.5 h-3.5" />
-                  <span>
-                    PRO · {userAccess?.monthlyBooksCount ?? 0}/{userAccess?.monthlyBooksLimit ?? 12} cuốn/tháng
-                  </span>
-                </>
-              ) : userAccess?.isTrialActive ? (
-                <>
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>{userAccess?.trialBadgeText || 'Trial 24h'}</span>
-                </>
-              ) : (
-                <>
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Dùng thử đã hết · Nâng cấp</span>
-                </>
+              <Library className="w-3.5 h-3.5 text-violet-600 dark:text-violet-300 shrink-0" />
+              <span>Thư viện Lộ trình mẫu</span>
+              {publicTemplates.length > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-violet-600 text-white text-[10px] leading-none font-black">
+                  {publicTemplates.length}
+                </span>
               )}
             </button>
-          )}
+
+            {userAccess && (
+              <button
+                type="button"
+                onClick={() => onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro')}
+                className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-extrabold border transition-transform hover:scale-[1.02] shrink-0 ${
+                  userAccess?.isPremium
+                    ? 'bg-violet-100 text-violet-800 border-violet-300 dark:bg-violet-500/20 dark:text-violet-200 dark:border-violet-400/40'
+                    : userAccess?.isPro
+                      ? 'bg-amber-100/90 text-amber-800 border-amber-300 dark:bg-amber-500/20 dark:text-amber-200 dark:border-amber-400/40'
+                      : userAccess?.isTrialActive
+                        ? 'bg-sky-100 text-sky-800 border-sky-300 dark:bg-sky-500/20 dark:text-sky-200 dark:border-sky-400/40'
+                        : 'bg-rose-100 text-rose-800 border-rose-300 dark:bg-rose-500/20 dark:text-rose-200 dark:border-rose-400/40'
+                }`}
+              >
+                {userAccess?.isPremium ? (
+                  <>
+                    <Gem className="w-3.5 h-3.5" />
+                    <span>PREMIUM · Không giới hạn</span>
+                  </>
+                ) : userAccess?.isPro ? (
+                  <>
+                    <Crown className="w-3.5 h-3.5" />
+                    <span>
+                      PRO · {userAccess?.monthlyBooksCount ?? 0}/{userAccess?.monthlyBooksLimit ?? 12} cuốn/tháng
+                    </span>
+                  </>
+                ) : userAccess?.isTrialActive ? (
+                  <>
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>{userAccess?.trialBadgeText || 'Trial 24h'}</span>
+                  </>
+                ) : isSoftLocked ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Dùng thử đã hết · Nâng cấp</span>
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Miễn phí · Nâng cấp Pro</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Soft-Lock or Active Trial Notice */}
@@ -3915,16 +4783,42 @@ export default function StudyRoadmap({
                 Bạn chưa có lộ trình nào đang học!
               </h3>
               <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto leading-relaxed">
-                Hãy tải lên một cuốn sách PDF mới để Trợ lý Mavis AI tự đọc mục lục và chia lịch học theo ngày cho bạn nhé.
+                {createQuota.allowed
+                  ? 'Hãy tải lên một cuốn sách PDF mới hoặc mở Thư viện Lộ trình mẫu để bắt đầu học ngay nhé.'
+                  : 'Bạn có thể mở Thư viện Lộ trình mẫu miễn phí để học ngay, hoặc nâng cấp Pro / Dùng thử 24h để tự tải sách PDF của riêng bạn.'}
               </p>
-              <button
-                type="button"
-                onClick={() => setSubTab('create')}
-                className="btn-primary-cta min-h-[48px] px-6 py-3 text-sm mt-5 w-full sm:w-auto"
-              >
-                <PlusCircle className="w-4 h-4" />
-                Tạo lộ trình mới ngay
-              </button>
+              <div className="mt-5 flex flex-col sm:flex-row items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTemplateLibrary(true);
+                    refreshPublicTemplates({ autoClone: false });
+                  }}
+                  className="inline-flex items-center justify-center gap-2 min-h-[48px] px-5 py-3 rounded-2xl text-sm font-extrabold border-2 border-violet-300 dark:border-violet-400/45 bg-violet-50 hover:bg-violet-100 dark:bg-violet-500/20 dark:hover:bg-violet-500/30 text-violet-900 dark:text-violet-100 transition-all w-full sm:w-auto"
+                >
+                  <Library className="w-4 h-4" />
+                  Thư viện Lộ trình mẫu{publicTemplates.length > 0 ? ` (${publicTemplates.length})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!createQuota.allowed) {
+                      const msg = getCreateBlockedMessage(createQuota);
+                      onNotify?.(msg, 'info');
+                      onOpenPricing?.(
+                        createQuota.reason === 'PRO_MONTHLY_BOOK_LIMIT' ? 'premium' : 'pro',
+                        msg
+                      );
+                      return;
+                    }
+                    setSubTab('create');
+                  }}
+                  className="btn-primary-cta min-h-[48px] px-6 py-3 text-sm w-full sm:w-auto"
+                >
+                  {createQuota.allowed ? <PlusCircle className="w-4 h-4" /> : <Crown className="w-4 h-4" />}
+                  {createQuota.allowed ? 'Tạo lộ trình mới ngay' : 'Mở khóa tạo lộ trình PDF'}
+                </button>
+              </div>
             </div>
           ) : (
             activeRoadmaps.map((rm) => renderCourseCard(rm, false))
@@ -4625,6 +5519,183 @@ export default function StudyRoadmap({
           )}
         </div>
       )}
+
+      {/* MODAL: CHIA SẺ LỘ TRÌNH LÊN CỘNG ĐỒNG */}
+      <ShareCommunityModal
+        open={Boolean(shareModalTarget)}
+        type="roadmap"
+        initialTitle={shareModalTarget?.existingPost?.title || shareModalTarget?.roadmap?.title || ''}
+        initialDescription={
+          shareModalTarget?.existingPost?.description ||
+          (shareModalTarget?.roadmap
+            ? `${shareModalTarget.roadmap.subject || 'Tổng hợp'} • ${
+                shareModalTarget.roadmap.sessions?.length || 0
+              } buổi học • ${shareModalTarget.roadmap.totalPages || 1} trang`
+            : '')
+        }
+        initialTags={
+          shareModalTarget?.existingPost?.tags ||
+          (shareModalTarget?.roadmap?.subject ? [shareModalTarget.roadmap.subject] : [])
+        }
+        initialIsDefaultTemplate={Boolean(shareModalTarget?.defaultTemplateChecked)}
+        isUpdating={Boolean(shareModalTarget?.existingPost)}
+        isAdminUser={isAdminUser}
+        submitting={shareSubmitting}
+        progressMessage={shareProgressMsg}
+        onClose={() => setShareModalTarget(null)}
+        onSubmit={handleSubmitShareRoadmap}
+      />
+
+      {/* MODAL: THƯ VIỆN LỘ TRÌNH MẪU (Portal z-[9992] so every user can browse & manually add/re-add templates anytime) */}
+      {showTemplateLibrary &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9992] flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/60 backdrop-blur-sm animate-fade-in"
+            onClick={() => setShowTemplateLibrary(false)}
+          >
+            <div
+              className="w-full sm:max-w-2xl max-h-[85dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border-2 border-violet-200 dark:border-violet-400/35 shadow-2xl overflow-hidden text-slate-900 dark:text-slate-100"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-700/70 bg-gradient-to-r from-violet-50 via-fuchsia-50/60 to-amber-50/60 dark:from-violet-950/70 dark:via-slate-900 dark:to-slate-900 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-10 h-10 rounded-2xl bg-gradient-to-br from-violet-600 to-fuchsia-500 text-white flex items-center justify-center shadow-sm shrink-0">
+                    <Library className="w-5 h-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <h3 className="font-display text-base sm:text-lg font-black text-slate-900 dark:text-white truncate">
+                      Thư viện Lộ trình mẫu
+                    </h3>
+                    <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Các lộ trình chuẩn do Thamie tuyển chọn — thêm lại bất cứ lúc nào từ 0%.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={loadingTemplates}
+                    onClick={() => refreshPublicTemplates({ autoClone: false })}
+                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                    title="Tải lại danh sách mẫu"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingTemplates ? 'animate-spin' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTemplateLibrary(false)}
+                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white/80 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors"
+                    aria-label="Đóng Thư viện Lộ trình mẫu"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Modal Body */}
+              <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3">
+                {loadingTemplates && publicTemplates.length === 0 ? (
+                  <div className="py-12 flex flex-col items-center justify-center gap-2.5 text-slate-500 dark:text-slate-400">
+                    <Loader2 className="w-7 h-7 animate-spin text-violet-500" />
+                    <span className="text-sm font-bold">Đang tải danh sách Lộ trình mẫu...</span>
+                  </div>
+                ) : publicTemplates.length === 0 ? (
+                  <div className="py-12 text-center space-y-2">
+                    <div className="flex justify-center">
+                      <MavisMascot size={62} mood="happy" />
+                    </div>
+                    <h4 className="font-display text-base font-bold text-slate-800 dark:text-slate-100">
+                      Chưa có Lộ trình mẫu nào được xuất bản
+                    </h4>
+                    <p className="text-xs font-medium text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                      {isAdminUser
+                        ? 'Với quyền Quản trị viên, bạn hãy bấm "Thêm vào Lộ trình mẫu" ngay trên thẻ lộ trình của bạn để chia sẻ cho mọi học viên nhé!'
+                        : 'Quản trị viên sẽ sớm cập nhật các lộ trình học mẫu chất lượng tại đây.'}
+                    </p>
+                  </div>
+                ) : (
+                  publicTemplates.map((tpl) => {
+                    const isOwnSource = Boolean(
+                      tpl.sourceRoadmapId && roadmaps.some((r) => r.id === tpl.sourceRoadmapId)
+                    );
+                    const existingClone = roadmaps.find(
+                      (r) => r.sourceTemplateId === tpl.templateId || r.templateId === tpl.templateId
+                    );
+                    const wasDismissed = dismissedTemplateIds.includes(tpl.templateId);
+
+                    return (
+                      <div
+                        key={tpl.templateId}
+                        className="p-4 rounded-2xl border-2 border-slate-200/90 dark:border-slate-700/80 bg-slate-50/70 dark:bg-slate-800/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-500/25 text-violet-800 dark:text-violet-200">
+                              {tpl.subject || 'Tổng hợp'}
+                            </span>
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-200">
+                              {tpl.totalDays || tpl.data?.sessions?.length || 0} buổi học
+                            </span>
+                            {tpl.cachedLessonsCount > 0 && (
+                              <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200">
+                                ⚡ {tpl.cachedLessonsCount} bài tập mở ngay
+                              </span>
+                            )}
+                            {wasDismissed && !existingClone && !isOwnSource && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                Đã xóa trước đó
+                              </span>
+                            )}
+                          </div>
+
+                          <h4 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-white leading-snug">
+                            {tpl.title}
+                          </h4>
+                          {tpl.description && (
+                            <p className="text-xs font-medium text-slate-600 dark:text-slate-300 line-clamp-2">
+                              {tpl.description}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {isOwnSource ? (
+                            <span className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-extrabold bg-emerald-100 dark:bg-emerald-500/20 text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-400/35">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Bản gốc của bạn
+                            </span>
+                          ) : existingClone ? (
+                            <button
+                              type="button"
+                              onClick={() => handleManualAddTemplate(tpl)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors"
+                            >
+                              <Play className="w-3.5 h-3.5" />
+                              Đã có · Mở học
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleManualAddTemplate(tpl)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-violet-600 to-fuchsia-600 hover:from-violet-700 hover:to-fuchsia-700 text-white shadow-sm transition-all active:scale-[0.98]"
+                            >
+                              <PlusCircle className="w-3.5 h-3.5" />
+                              {wasDismissed ? 'Thêm lại vào lộ trình' : 'Thêm vào lộ trình'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 }

@@ -82,6 +82,68 @@ export function optimizeImageDataUrl(dataUrl, maxWidth = 1500, quality = 0.82) {
   });
 }
 
+/**
+ * Compresses a PDF page or pasted screenshot for lightweight cloud storage in Firestore (`lesson_page_images`):
+ * - Resizes horizontal width to <= `maxWidth` (default 1000px)
+ * - Encodes to WebP (with JPEG fallback) at ~0.72 quality (~50–120 KB per page)
+ * - Auto-steps down quality if a dense diagram exceeds `maxChars` (~240 KB) so every doc stays well under 350 KB / 1 MB.
+ */
+export function compressImageDataUrlForCloud(
+  dataUrl,
+  { maxWidth = 1000, quality = 0.72, maxChars = 240000 } = {}
+) {
+  return new Promise((resolve) => {
+    if (!dataUrl || typeof dataUrl !== 'string' || typeof document === 'undefined') {
+      resolve(dataUrl || '');
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const renderAt = (capW, q) => {
+          let { width, height } = img;
+          if (width > capW) {
+            const ratio = capW / width;
+            width = Math.round(width * ratio);
+            height = Math.round(height * ratio);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, width);
+          canvas.height = Math.max(1, height);
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+          const jpeg = canvas.toDataURL('image/jpeg', q);
+          try {
+            const webp = canvas.toDataURL('image/webp', q);
+            if (webp.startsWith('data:image/webp') && webp.length < jpeg.length) {
+              return webp;
+            }
+          } catch {
+            // fallback to jpeg
+          }
+          return jpeg;
+        };
+
+        let out = renderAt(maxWidth, quality);
+        if (out.length > maxChars) {
+          out = renderAt(Math.min(860, maxWidth), Math.min(0.6, quality));
+        }
+        if (out.length > maxChars) {
+          out = renderAt(720, 0.5);
+        }
+        resolve(out);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 export async function parseImageFile(file) {
   const raw = await fileToDataUrl(file);
   const optimized = await optimizeImageDataUrl(raw);
@@ -197,22 +259,70 @@ export async function renderSelectedPdfPages(pdfDoc, pageNumbers = [1]) {
     const highResUrl = await renderPdfPageToImage(pdfDoc, pageNum, 1.65, 'image/jpeg', 0.82);
     renderedImages.push(highResUrl);
 
-    try {
-      const page = await pdfDoc.getPage(pageNum);
-      const textContent = await page.getTextContent();
-      const pageText = textContent.items.map((item) => item.str).join(' ').trim();
-      if (pageText) {
-        extractedTexts.push(`[Trang ${pageNum}]\n${pageText}`);
-      }
-    } catch {
-      // Text layer extraction is optional; visual scan covers scanned PDFs
+    const pageText = await extractPageTextLines(pdfDoc, pageNum);
+    if (pageText) {
+      extractedTexts.push(`[PDF tr. ${pageNum}]\n${pageText}`);
     }
   }
 
   return {
     images: renderedImages,
+    pageNumbers: sorted,
+    pdfStartPage: sorted[0] || 1,
+    pdfEndPage: sorted[sorted.length - 1] || sorted[0] || 1,
     extractedText: extractedTexts.join('\n\n'),
   };
+}
+
+/**
+ * Deterministically slices a single page's text into `totalParts` non-overlapping sequential chunks
+ * (cutting cleanly on paragraph/line boundaries) when a 1-page unit is divided into Phần 1/N..N/N.
+ */
+export function sliceTextForSubPart(fullText, partIndex = 1, totalParts = 1) {
+  const clean = String(fullText || '').trim();
+  const partsCount = Math.max(1, Math.round(Number(totalParts) || 1));
+  const idx = Math.max(1, Math.min(partsCount, Math.round(Number(partIndex) || 1)));
+  if (!clean || partsCount <= 1 || clean.length < 360) return clean;
+
+  const paragraphs = clean
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const units =
+    paragraphs.length >= partsCount
+      ? paragraphs
+      : clean
+          .split(/\n+/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+  if (units.length < partsCount) return clean;
+
+  // Partition units proportionally by character length so each part gets a balanced, non-overlapping slice
+  const totalChars = units.reduce((sum, u) => sum + u.length, 0);
+  const targetStart = ((idx - 1) * totalChars) / partsCount;
+  const targetEnd = (idx * totalChars) / partsCount;
+
+  const selected = [];
+  let cursor = 0;
+  for (let i = 0; i < units.length; i++) {
+    const u = units[i];
+    const mid = cursor + u.length / 2;
+    cursor += u.length;
+    if (
+      (idx === 1 && mid <= targetEnd) ||
+      (idx === partsCount && mid > targetStart) ||
+      (mid > targetStart && mid <= targetEnd)
+    ) {
+      selected.push(u);
+    }
+  }
+  if (selected.length === 0) {
+    const from = Math.floor(((idx - 1) * units.length) / partsCount);
+    const to = Math.max(from + 1, Math.floor((idx * units.length) / partsCount));
+    return units.slice(from, to).join('\n\n');
+  }
+  return selected.join('\n\n');
 }
 
 async function extractPageTextLines(pdfDoc, pageNumber) {
@@ -875,8 +985,8 @@ export async function extractAllRoadmapDaysRawText(pdfDoc, sessions = [], onProg
   const neededPages = new Set();
 
   sessions.forEach((s) => {
-    const startP = Math.max(1, Math.min(numPages, Number(s.startPage) || 1));
-    const endP = Math.max(startP, Math.min(numPages, Number(s.endPage) || startP));
+    const startP = Math.max(1, Math.min(numPages, Number(s.pdfStartPage ?? s.startPage) || 1));
+    const endP = Math.max(startP, Math.min(numPages, Number(s.pdfEndPage ?? s.endPage) || startP));
     for (let p = startP; p <= endP; p++) {
       neededPages.add(p);
     }
@@ -920,17 +1030,20 @@ export async function extractAllRoadmapDaysRawText(pdfDoc, sessions = [], onProg
   let nonEmptyDaysCount = 0;
   const dayItems = sessions.map((s, idx) => {
     const dayNumber = Number(s.sessionIndex) || idx + 1;
-    const startPage = Math.max(1, Math.min(numPages, Number(s.startPage) || 1));
-    const endPage = Math.max(startPage, Math.min(numPages, Number(s.endPage) || startPage));
+    const startPage = Math.max(1, Math.min(numPages, Number(s.pdfStartPage ?? s.startPage) || 1));
+    const endPage = Math.max(startPage, Math.min(numPages, Number(s.pdfEndPage ?? s.endPage) || startPage));
 
     const parts = [];
     for (let p = startPage; p <= endPage; p++) {
       const txt = pageTextMap.get(p);
       if (txt) {
-        parts.push(`[Trang ${p}]\n${txt}`);
+        parts.push(`[PDF tr. ${p}]\n${txt}`);
       }
     }
-    const rawText = parts.join('\n\n').slice(0, 120000);
+    let rawText = parts.join('\n\n').slice(0, 120000);
+    if (startPage === endPage && Number(s.totalParts) > 1 && Number(s.partIndex) >= 1) {
+      rawText = sliceTextForSubPart(rawText, s.partIndex, s.totalParts);
+    }
     if (rawText.trim().length > 0) {
       nonEmptyDaysCount += 1;
     }

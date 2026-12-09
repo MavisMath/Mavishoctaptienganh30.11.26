@@ -134,5 +134,91 @@ service cloud.firestore {
       allow read: if true;
       allow write: if isAdmin() || isOwner(userId);
     }
+
+    // Public Community Library & Default Sample Roadmaps (unified 1-collection architecture)
+    match /community_posts/{postId} {
+      allow read: if true;
+
+      allow create: if isAdmin()
+        || (
+          isSignedIn()
+          && request.resource.data.authorUid == request.auth.uid
+          && request.resource.data.isDefaultTemplate != true
+          && request.resource.data.isAdminPost != true
+        );
+
+      allow update: if isAdmin()
+        || (
+          isSignedIn()
+          && resource.data.authorUid == request.auth.uid
+          && request.resource.data.authorUid == resource.data.authorUid
+          && request.resource.data.isDefaultTemplate == resource.data.isDefaultTemplate
+          && request.resource.data.isAdminPost == resource.data.isAdminPost
+        )
+        || (
+          isSignedIn()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['likesCount', 'likedBy', 'clonesCount', 'updatedAt'])
+        )
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['clonesCount'])
+          && request.resource.data.clonesCount == resource.data.clonesCount + 1
+        );
+
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.authorUid == request.auth.uid);
+    }
+
+    // Dynamic Ecosystem Config (`app_config/ecosystem`: Facebook Group, hot announcement, contact email)
+    match /app_config/{docId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    // User Feedback & Bug Reports (anyone can submit with anti-spam length limit; ONLY Admin can read/manage)
+    match /feedbacks/{feedbackId} {
+      allow create: if request.resource.data.message is string
+        && request.resource.data.message.size() > 0
+        && request.resource.data.message.size() <= 2000;
+      allow read, update, delete: if isAdmin();
+    }
+
+    // Compressed visual PDF page images (1 compressed page per doc <= 350KB; public for shared/sample lessons, private otherwise)
+    match /lesson_page_images/{imageDocId} {
+      allow read: if resource == null
+        || resource.data.isPublic == true
+        || isAdmin()
+        || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+
+      allow create: if isAdmin()
+        || (
+          isSignedIn()
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.imageData is string
+          && request.resource.data.imageData.size() > 0
+          && request.resource.data.imageData.size() <= 350000
+        );
+
+      allow update: if isAdmin()
+        || (
+          isSignedIn()
+          && resource.data.ownerUid == request.auth.uid
+          && request.resource.data.ownerUid == resource.data.ownerUid
+          && request.resource.data.imageData is string
+          && request.resource.data.imageData.size() > 0
+          && request.resource.data.imageData.size() <= 350000
+        );
+
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+    }
+
+    // Legacy Public Sample Roadmaps (kept readable for backwards compatibility)
+    match /roadmap_templates/{templateId} {
+      allow read: if true;
+      allow create, update, delete: if isAdmin();
+
+      match /dayContents/{dayNumber} {
+        allow read: if true;
+        allow create, update, delete: if isAdmin();
+      }
+    }
   }
 }

@@ -33,6 +33,8 @@ import {
   BookmarkPlus,
   Headphones,
   FileDown,
+  FolderOpen,
+  Upload,
 } from 'lucide-react';
 import MavisMascot from './MavisMascot';
 import SavedKeywordHighlighter from './SavedKeywordHighlighter';
@@ -43,7 +45,20 @@ import {
   gradeTranslationWithAI,
   verifyAndExplainWithRag,
   generateDeepDiveExercises,
+  generateMcqOptionsForLegacyItem,
+  translateMcqExplanationOnDemand,
 } from '../services/geminiService';
+import {
+  saveLessonPageImagesToCloud,
+  loadLessonPageImagesFromCloud,
+} from '../services/userDataService';
+import {
+  compressImageDataUrlForCloud,
+  parseImageFile,
+  extractClipboardImages,
+  loadPdfDocument,
+  extractPdfPageRangeForExercise,
+} from '../utils/fileParser';
 import { checkAiQuota } from '../utils/planEntitlements';
 import { buildSharedQuizUrl, copyTextToClipboard } from '../utils/shareLink';
 import { speakVocabulary } from '../utils/vocabAudio';
@@ -63,6 +78,7 @@ import {
   saveExerciseDraft,
   clearExerciseDraft,
 } from '../utils/sessionDraftStore';
+import { sanitizeWorksheetFillInBlanks } from '../utils/fillBlankValidator';
 
 /**
  * Removes redundant leading option prefixes ("A. ", "B) ", "C: ", "D- ") before rendering MCQ text
@@ -79,22 +95,26 @@ function formatCleanMcqOptionText(rawOption) {
 }
 
 /**
- * Ensures the Reading Text tab ALWAYS matches the exact extracted text of the open day's
- * `pdfStartPage..pdfEndPage` (prevents AI-hallucinated or stale Introduction text from appearing).
+ * Ensures the Reading Text tab ALWAYS matches the exact extracted text of the active chunk / PDF pages
+ * (`pdfStartPage..pdfEndPage`) — applies to BOTH Roadmap days AND Tab Làm bài uploaded PDFs,
+ * preventing AI-hallucinated Introduction text or mismatched pages from ever showing in the left column.
  */
 function resolveSynchronizedReadingText(docRecord, isListeningDoc) {
   const sourceText = String(docRecord?.sourcePreview?.text || '').trim();
   const aiPassage = String(docRecord?.worksheet?.reading_passage_text || '').trim();
 
-  if (!docRecord?.isRoadmapDay) {
-    return aiPassage || sourceText;
-  }
   if (!sourceText) return aiPassage;
   if (!aiPassage) return sourceText;
-  // For Listening roadmap days, always show the exact extracted text of pdfStartPage..pdfEndPage
+  // For Listening lessons (especially roadmap PDF pages), always show the exact extracted text of pdfStartPage..pdfEndPage
   if (isListeningDoc) return sourceText;
 
-  // Verify token overlap between AI's reading_passage_text and the exact extracted PDF page text
+  // Guard against Introduction / Table-of-Contents drift when the actual selected PDF pages are NOT Introduction
+  const introRe = /\b(introduction|table of contents|about this book|how to use this book)\b/i;
+  if (introRe.test(aiPassage.slice(0, 260)) && !introRe.test(sourceText.slice(0, 260))) {
+    return sourceText;
+  }
+
+  // Verify token overlap between AI's reading_passage_text and the exact extracted PDF/chunk source text
   const tokenize = (s) =>
     new Set(
       String(s || '')
@@ -112,8 +132,8 @@ function resolveSynchronizedReadingText(docRecord, isListeningDoc) {
     if (srcTokens.has(w)) shared += 1;
   }
   const overlapRatio = shared / Math.min(aiTokens.size, srcTokens.size);
-  // If AI passage drifted to another page (e.g. Introduction), force exact sourcePreview.text of this day's PDF pages!
-  return overlapRatio >= 0.2 ? aiPassage : sourceText;
+  // If AI passage drifted to a different page/chunk (< 22% overlap with exact source pages), force exact sourcePreview.text!
+  return overlapRatio >= 0.22 ? aiPassage : sourceText;
 }
 
 function resolveExerciseDraftState(doc) {
@@ -276,7 +296,9 @@ export default function InteractiveExercise({
   flashcards = [],
   flashcardDecks = [],
   isStudentMode = false,
-  isListeningLesson = true,
+  isListeningLesson = false,
+  authUserId = null,
+  onRelinkPdfFile = null,
   onUpdateDocument,
   onExerciseGraded,
   onSaveFlashcard,
@@ -295,7 +317,14 @@ export default function InteractiveExercise({
   onDetachAudio = null,
   onNotify,
 }) {
-  const worksheet = documentRecord?.worksheet;
+  // Pre-render 1-to-1 Fill-in-the-Blank validation (guarantees sequential 1..N blanks, exact hints/answers, 0 ghost orphans)
+  const worksheet = useMemo(
+    () =>
+      documentRecord?.worksheet
+        ? sanitizeWorksheetFillInBlanks(documentRecord.worksheet, { preserveItemIds: true })
+        : null,
+    [documentRecord?.worksheet]
+  );
   const sourcePreview = documentRecord?.sourcePreview;
   const isListeningDoc = Boolean(
     documentRecord?.lessonType === 'listening' ||
@@ -334,6 +363,8 @@ export default function InteractiveExercise({
   const [gradedResult, setGradedResult] = useState(documentRecord?.gradedResult || null);
   const [studentName, setStudentName] = useState(documentRecord?.studentName || '');
   const [isGeneratingDeepDive, setIsGeneratingDeepDive] = useState(false);
+  const [repairingMcqItemId, setRepairingMcqItemId] = useState(null);
+  const [translatingExpItemId, setTranslatingExpItemId] = useState(null);
   const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   const [openHintItemId, setOpenHintItemId] = useState(null);
@@ -345,12 +376,17 @@ export default function InteractiveExercise({
   const [isAiReadOpen, setIsAiReadOpen] = useState(false);
   const [isDraggingAudio, setIsDraggingAudio] = useState(false);
   const [savingQuickAudio, setSavingQuickAudio] = useState(false);
+  const [relinkingPdfNow, setRelinkingPdfNow] = useState(false);
+  const [uploadingPageImgNow, setUploadingPageImgNow] = useState(false);
+  const [showPasteImageHint, setShowPasteImageHint] = useState(false);
   const [isGrading, setIsGrading] = useState(false);
   const [gradingStatusText, setGradingStatusText] = useState('');
   const [remixTheme, setRemixTheme] = useState('detective');
 
   const canvasRef = useRef(null);
   const quickAudioInputRef = useRef(null);
+  const relinkPdfInputRef = useRef(null);
+  const pageImageInputRef = useRef(null);
   const dragDepthRef = useRef(0);
 
   // Sync local state when switching between documents in SavedLibrary or Roadmap days (hydrating localStorage draft if ungraded)
@@ -393,7 +429,189 @@ export default function InteractiveExercise({
     setLeftPanelTab(
       nextIsListening && nextHasImages ? 'original' : nextHasReading ? 'reading' : 'original'
     );
-  }, [documentRecord?.id, documentRecord?.regeneratedAt]);
+  }, [
+    documentRecord?.id,
+    documentRecord?.regeneratedAt,
+    sourcePreview?.pdfStartPage,
+    sourcePreview?.pdfEndPage,
+  ]);
+
+  // Auto-hydrate cloud-synced visual page images (`lesson_page_images`) whenever a doc has `cloudPageImages` but no local `images`
+  useEffect(() => {
+    const refs = sourcePreview?.cloudPageImages;
+    if (!documentRecord?.id || hasOriginalImages || !Array.isArray(refs) || refs.length === 0) {
+      return undefined;
+    }
+    let cancelled = false;
+    loadLessonPageImagesFromCloud(refs)
+      .then((res) => {
+        if (cancelled || !res?.images?.length) return;
+        onUpdateDocument?.(documentRecord.id, {
+          sourcePreview: {
+            ...(sourcePreview || { type: 'pdf' }),
+            images: res.images,
+            pageNumbers:
+              res.pageNumbers.length > 0 ? res.pageNumbers : sourcePreview?.pageNumbers || [],
+            cloudTextOnly: false,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [documentRecord?.id, hasOriginalImages, sourcePreview?.cloudPageImages?.length]);
+
+  // Quick recovery #1: Relink local PDF directly from "Ảnh PDF gốc" tab without recreating roadmap or losing progress
+  const handleQuickRelinkPdfFile = async (pdfFile) => {
+    if (!pdfFile || relinkingPdfNow) return;
+    if (pdfFile.type !== 'application/pdf' && !String(pdfFile.name || '').toLowerCase().endsWith('.pdf')) {
+      onNotify?.('Vui lòng chọn đúng file định dạng .PDF nhé!', 'error');
+      return;
+    }
+    setRelinkingPdfNow(true);
+    try {
+      if (onRelinkPdfFile) {
+        await onRelinkPdfFile(pdfFile);
+      } else {
+        const expectedStart = Math.max(1, Number(sourcePreview?.pdfStartPage) || 1);
+        const expectedEnd = Math.max(expectedStart, Number(sourcePreview?.pdfEndPage) || expectedStart);
+        const { pdfDoc } = await loadPdfDocument(pdfFile, sourcePreview?.fileName || pdfFile.name);
+        const freshSlice = await extractPdfPageRangeForExercise(pdfDoc, expectedStart, expectedEnd);
+        onUpdateDocument?.(documentRecord.id, {
+          sourcePreview: {
+            ...(sourcePreview || { type: 'pdf' }),
+            fileName: pdfFile.name,
+            images: freshSlice.images,
+            pageNumbers: freshSlice.pageNumbers,
+            pdfStartPage: expectedStart,
+            pdfEndPage: expectedEnd,
+            cloudTextOnly: false,
+          },
+          updatedAt: new Date().toISOString(),
+        });
+        onNotify?.(`📂 Đã nạp lại ${freshSlice.images.length} trang ảnh từ "${pdfFile.name}"!`, 'success');
+      }
+      setActiveImageIdx(0);
+      setShowPasteImageHint(false);
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể nạp lại file PDF này. Bạn kiểm tra lại file giúp mình nhé!', 'error');
+    } finally {
+      setRelinkingPdfNow(false);
+    }
+  };
+
+  // Quick recovery #2: Upload or Ctrl+V paste compressed screenshot(s) directly onto this lesson & sync to `lesson_page_images`
+  const handleAddLessonPageImages = async (rawDataUrls = []) => {
+    const validUrls = (Array.isArray(rawDataUrls) ? rawDataUrls : []).filter(
+      (u) => typeof u === 'string' && u.startsWith('data:image/')
+    );
+    if (validUrls.length === 0 || uploadingPageImgNow || !documentRecord?.id) return;
+
+    setUploadingPageImgNow(true);
+    try {
+      const compressedList = await Promise.all(
+        validUrls.map((u) => compressImageDataUrlForCloud(u, { maxWidth: 1000, quality: 0.72 }))
+      );
+
+      const prevImages = Array.isArray(sourcePreview?.images) ? sourcePreview.images : [];
+      const prevPageNums = Array.isArray(sourcePreview?.pageNumbers) ? sourcePreview.pageNumbers : [];
+      const baseStartPage = Number(sourcePreview?.pdfStartPage) || 1;
+      const pagesToUpload = compressedList.map((imgData, idx) => {
+        const assignedPage =
+          prevImages.length === 0
+            ? baseStartPage + idx
+            : (prevPageNums[prevPageNums.length - 1] || baseStartPage + prevImages.length - 1) +
+              1 +
+              idx;
+        return { pageNumber: assignedPage, imageData: imgData };
+      });
+
+      const mergedImages = [...prevImages, ...compressedList];
+      const mergedPageNums = [
+        ...prevPageNums,
+        ...pagesToUpload.map((p) => p.pageNumber),
+      ];
+
+      let mergedCloudRefs = Array.isArray(sourcePreview?.cloudPageImages)
+        ? [...sourcePreview.cloudPageImages]
+        : [];
+      if (authUserId) {
+        const uploadedRefs = await saveLessonPageImagesToCloud({
+          lessonKey: documentRecord.id,
+          ownerUid: authUserId,
+          pages: pagesToUpload,
+          isPublic: false,
+        });
+        if (uploadedRefs.length > 0) {
+          const byId = new Map(mergedCloudRefs.map((r) => [r.docId, r]));
+          uploadedRefs.forEach((r) => byId.set(r.docId, r));
+          mergedCloudRefs = Array.from(byId.values()).sort((a, b) => a.pageNumber - b.pageNumber);
+        }
+      }
+
+      onUpdateDocument?.(documentRecord.id, {
+        sourcePreview: {
+          ...(sourcePreview || { type: 'pdf', fileName: worksheet?.title || 'Trang bài học' }),
+          images: mergedImages,
+          pageNumbers: mergedPageNums,
+          ...(mergedCloudRefs.length > 0 ? { cloudPageImages: mergedCloudRefs } : {}),
+          cloudTextOnly: false,
+        },
+        updatedAt: new Date().toISOString(),
+      });
+
+      setActiveImageIdx(prevImages.length);
+      setShowPasteImageHint(false);
+      playSuccess();
+      onNotify?.(
+        authUserId
+          ? `🖼️ Đã nén nhẹ & lưu ${compressedList.length} ảnh trang học lên đám mây thành công!`
+          : `🖼️ Đã thêm ${compressedList.length} ảnh trang học vào máy! (Đăng nhập để đồng bộ lên đám mây)`,
+        'success'
+      );
+    } catch (err) {
+      onNotify?.(err?.message || 'Không thể lưu ảnh trang học này.', 'error');
+    } finally {
+      setUploadingPageImgNow(false);
+    }
+  };
+
+  const handleSelectPageImageFiles = async (fileList) => {
+    const files = Array.from(fileList || []).filter((f) =>
+      String(f?.type || '').startsWith('image/')
+    );
+    if (files.length === 0) {
+      onNotify?.('Vui lòng chọn file ảnh (PNG, JPG, WebP) nhé!', 'error');
+      return;
+    }
+    const parsed = await Promise.all(files.slice(0, 6).map((f) => parseImageFile(f)));
+    await handleAddLessonPageImages(parsed.map((p) => p.dataUrl));
+  };
+
+  // Support instant Ctrl+V image pasting whenever tab "Ảnh PDF gốc" is open
+  useEffect(() => {
+    if (!isTabActive || leftPanelTab !== 'original') return undefined;
+    const onWindowPaste = async (e) => {
+      const items = Array.from(e.clipboardData?.items || []);
+      const hasClipboardImage = items.some((it) => it.type && it.type.startsWith('image/'));
+      if (!hasClipboardImage) return;
+      e.preventDefault();
+      try {
+        const { images: pasted } = await extractClipboardImages(e.clipboardData);
+        if (pasted.length > 0) {
+          await handleAddLessonPageImages(pasted.map((p) => p.dataUrl));
+        }
+      } catch {
+        // ignore clipboard error
+      }
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isTabActive, leftPanelTab, documentRecord?.id, sourcePreview, authUserId, uploadingPageImgNow]);
 
   // All flattened items for progress & keyboard shortcut lookup
   const allItems = useMemo(() => {
@@ -885,8 +1103,15 @@ export default function InteractiveExercise({
     ) {
       deleteAudioFileFromDB(oldAudio.audioId).catch(() => {});
     }
+    const scopedAudio = audioObj
+      ? {
+          ...audioObj,
+          lessonId: documentRecord.id,
+          manualAssigned: true,
+        }
+      : null;
     onUpdateDocument?.(documentRecord.id, {
-      audioAttachment: audioObj,
+      audioAttachment: scopedAudio,
       updatedAt: new Date().toISOString(),
     });
   };
@@ -907,15 +1132,13 @@ export default function InteractiveExercise({
     onNotify?.('Đã gỡ file nghe khỏi bài tập.', 'info');
   };
 
-  // "Tạo thêm bài tập đào sâu (+8 câu)" — sends full source text + existing questions to cover untapped middle/end details
+  // "Tạo thêm bài tập đào sâu (+8 câu)" — strictly uses the active page/chunk text (never pulls earlier Introduction RAG pages!)
   const deepDiveSourceText = useMemo(() => {
     const parts = [
       (sourcePreview?.text || '').trim(),
       readingPassageText,
-      (documentRecord?.ragContext?.passageContext || '').trim(),
     ].filter(Boolean);
     if (parts.length > 0) {
-      // Pick the richest/longest text, combining distinct reading passage if materially different
       const unique = [];
       for (const p of parts) {
         if (!unique.some((u) => u.includes(p.slice(0, 120)))) unique.push(p);
@@ -926,7 +1149,7 @@ export default function InteractiveExercise({
       .map((s) => (s.passage_or_content || '').trim())
       .filter(Boolean)
       .join('\n\n');
-  }, [sourcePreview?.text, readingPassageText, documentRecord?.ragContext?.passageContext, worksheet?.sections]);
+  }, [sourcePreview?.text, readingPassageText, worksheet?.sections]);
 
   const handleGenerateDeepDive = async () => {
     if (isGeneratingDeepDive || !worksheet) return;
@@ -1018,11 +1241,130 @@ export default function InteractiveExercise({
     }
   };
 
-  const hasLocalAudio = Boolean(
-    documentRecord?.audioAttachment &&
-      documentRecord.audioAttachment.sourceType !== 'gdrive' &&
-      documentRecord.audioAttachment.sourceType !== 'youtube'
-  );
+  // Helper: patches a single item inside `worksheet.sections` and persists immediately to IndexedDB + Cloud
+  const patchWorksheetItemById = (itemId, patchFields) => {
+    if (!worksheet || !itemId || !patchFields) return;
+    const nextSections = (worksheet.sections || []).map((sec) => ({
+      ...sec,
+      items: (sec.items || []).map((it) =>
+        it.item_id === itemId ? { ...it, ...patchFields } : it
+      ),
+    }));
+    const nextWorksheet = { ...worksheet, sections: nextSections };
+    onUpdateDocument?.(documentRecord.id, {
+      worksheet: nextWorksheet,
+      updatedAt: new Date().toISOString(),
+    });
+  };
+
+  // Legacy repair: regenerate 4 A/B/C/D options via AI for an old cached MCQ item missing `options`
+  const handleRepairLegacyMcqOptions = async (item) => {
+    if (!item || repairingMcqItemId === item.item_id) return;
+    if (!isAiReady) {
+      onNotify?.('Vui lòng kết nối hoặc nhập Gemini API Key để tạo lại 4 đáp án nhé!', 'info');
+      onOpenApiKeyModal?.();
+      return;
+    }
+    if (userAccess) {
+      const quota = checkAiQuota(userAccess);
+      if (!quota.allowed) {
+        const msg = `Bạn đã dùng hết ${quota.limit} lượt AI hôm nay. Nâng cấp gói để tiếp tục nhé!`;
+        onNotify?.(msg, 'info');
+        onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro', msg);
+        return;
+      }
+    }
+
+    setRepairingMcqItemId(item.item_id);
+    try {
+      const repaired = await generateMcqOptionsForLegacyItem({
+        apiKey,
+        model,
+        item,
+        passageText: deepDiveSourceText,
+        language: worksheet?.detected_language || 'en',
+      });
+      onAiUsageConsumed?.();
+      patchWorksheetItemById(item.item_id, {
+        options: repaired.options,
+        optionsTranslation: repaired.optionsTranslation,
+        correct_answer: repaired.correct_answer,
+        correctAnswerTranslation: repaired.correctAnswerTranslation,
+        questionTranslation: repaired.questionTranslation || item.questionTranslation || '',
+        analysis: repaired.analysis || item.analysis || item.explanation_vi || '',
+      });
+      playSuccess();
+      onNotify?.('✨ Đã tạo đầy đủ 4 đáp án A, B, C, D và lưu lại cho câu hỏi này!', 'success');
+    } catch (err) {
+      onNotify?.(err?.message || 'Chưa thể tạo lại 4 đáp án lúc này. Thử lại sau nhé!', 'error');
+    } finally {
+      setRepairingMcqItemId(null);
+    }
+  };
+
+  // Legacy enhancement: translate question + all 4 options A/B/C/D + correct answer & cache permanently
+  const handleTranslateLegacyExplanation = async (item) => {
+    if (!item || translatingExpItemId === item.item_id) return;
+    if (!isAiReady) {
+      onNotify?.('Vui lòng kết nối hoặc nhập Gemini API Key để dịch đầy đủ câu hỏi & 4 đáp án nhé!', 'info');
+      onOpenApiKeyModal?.();
+      return;
+    }
+    if (userAccess) {
+      const quota = checkAiQuota(userAccess);
+      if (!quota.allowed) {
+        const msg = `Bạn đã dùng hết ${quota.limit} lượt AI hôm nay. Nâng cấp gói để tiếp tục nhé!`;
+        onNotify?.(msg, 'info');
+        onOpenPricing?.(userAccess?.isPro ? 'premium' : 'pro', msg);
+        return;
+      }
+    }
+
+    setTranslatingExpItemId(item.item_id);
+    try {
+      const enriched = await translateMcqExplanationOnDemand({
+        apiKey,
+        model,
+        item,
+        passageText: deepDiveSourceText,
+        userSelected: userAnswers[item.item_id] || '',
+      });
+      onAiUsageConsumed?.();
+      patchWorksheetItemById(item.item_id, {
+        questionTranslation: enriched.questionTranslation,
+        optionsTranslation: enriched.optionsTranslation,
+        correctAnswerTranslation: enriched.correctAnswerTranslation,
+        context_en: enriched.context_en,
+        context_vi: enriched.context_vi,
+        analysis: enriched.analysis,
+      });
+      playSuccess();
+      onNotify?.('✨ Đã dịch đầy đủ câu hỏi & 4 đáp án và lưu vào bộ nhớ bài học!', 'success');
+    } catch (err) {
+      onNotify?.(err?.message || 'Chưa thể dịch bổ sung lúc này. Bạn thử lại sau nhé!', 'error');
+    } finally {
+      setTranslatingExpItemId(null);
+    }
+  };
+
+  // Strict lesson-scoped audio: only show audio that genuinely belongs to THIS lesson_id
+  // (and never leak another Listening lesson's audio onto Reading/Writing lessons!)
+  const effectiveAudioAttachment = useMemo(() => {
+    const att = documentRecord?.audioAttachment;
+    if (!att || att.sourceType === 'gdrive' || att.sourceType === 'youtube') return null;
+    if (att.lessonId && documentRecord?.id && att.lessonId !== documentRecord.id) return null;
+    if (
+      !isListeningDoc &&
+      !isListeningLesson &&
+      !att.manualAssigned &&
+      att.lessonId !== documentRecord?.id
+    ) {
+      return null;
+    }
+    return att;
+  }, [documentRecord?.audioAttachment, documentRecord?.id, isListeningDoc, isListeningLesson]);
+
+  const hasLocalAudio = Boolean(effectiveAudioAttachment);
 
   // Readable text for "🎙️ AI Đọc bài" (prefers full Reading Passage, falls back to section passages / questions)
   const aiReadText = useMemo(() => {
@@ -1228,16 +1570,41 @@ export default function InteractiveExercise({
     );
   };
 
-  // Render upgraded structured explanation card (context_en + context_vi + analysis)
+  // Render upgraded structured explanation card:
+  // 1) Dịch câu hỏi -> 2) Dịch tất cả các đáp án (A/B/C/D, tô xanh đáp án đúng, tô đỏ đáp án chọn sai)
+  // -> 3) Đáp án đúng & Dịch nghĩa -> 4) Giải thích chi tiết & Đối chiếu bài đọc
+  // Backwards-compatible with legacy cached lessons + 1-click "✨ Dịch đầy đủ câu hỏi & 4 đáp án" button!
   const renderStructuredExplanationCard = (item, badgeTitle, res) => {
     const contextEn = item.context_en || '';
     const contextVi = item.context_vi || '';
     const analysis = item.analysis || item.explanation_vi || '';
+    const options = Array.isArray(item.options) ? item.options.filter(Boolean) : [];
+    const hasOptions = options.length >= 2;
+    const questionTrans = String(
+      item.questionTranslation || item.question_translation || ''
+    ).trim();
+    const optionsTrans = Array.isArray(item.optionsTranslation || item.options_translation)
+      ? item.optionsTranslation || item.options_translation
+      : [];
+    const userSelectedVal = userAnswers[item.item_id] || '';
+    const matchedCorrectIdx = hasOptions
+      ? options.findIndex((opt) => checkObjectiveMatch(opt, item))
+      : -1;
+    const correctAnsTrans =
+      String(
+        item.correctAnswerTranslation || item.correct_answer_translation || ''
+      ).trim() || (matchedCorrectIdx !== -1 ? String(optionsTrans[matchedCorrectIdx] || '').trim() : '');
+
+    const hasOptionsTranslation =
+      hasOptions && optionsTrans.filter((t) => String(t || '').trim().length > 0).length >= options.length;
+    const isMissingFullTranslation =
+      !questionTrans || (hasOptions && !hasOptionsTranslation) || !correctAnsTrans;
+    const isTranslatingNow = translatingExpItemId === item.item_id;
 
     return (
       <div
         key={`exp_card_${item.item_id}`}
-        className="rounded-2xl bg-white/90 dark:bg-slate-900/85 border-2 border-[#EFE2D2] dark:border-white/15 p-4 space-y-2.5 shadow-sm animate-pop-in"
+        className="rounded-2xl bg-white/95 dark:bg-slate-900/90 border-2 border-[#EFE2D2] dark:border-white/15 p-4 space-y-3 shadow-sm animate-pop-in"
       >
         {/* Top Metadata Row */}
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1257,23 +1624,6 @@ export default function InteractiveExercise({
               )}
               {badgeTitle}
             </span>
-            <span
-              data-no-vocab-highlight="true"
-              className="text-xs font-extrabold text-emerald-800 dark:text-emerald-200 bg-emerald-50/90 dark:bg-emerald-950/55 px-2.5 py-0.5 rounded-lg border border-emerald-300/90 dark:border-emerald-400/35"
-            >
-              Đáp án: {item.correct_answer}
-            </span>
-            {item.acceptable_variants?.length > 0 && (
-              <span
-                data-no-vocab-highlight="true"
-                className="text-[11px] font-bold text-slate-600 dark:text-slate-300"
-              >
-                (Hoặc: {item.acceptable_variants.join(' / ')})
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5">
             {res?.isAssisted && (
               <span
                 data-no-vocab-highlight="true"
@@ -1291,42 +1641,168 @@ export default function InteractiveExercise({
               </span>
             )}
           </div>
+
+          {/* Backward-compatible 1-click AI translation button for legacy cached lessons */}
+          {isMissingFullTranslation && (
+            <button
+              type="button"
+              disabled={isTranslatingNow}
+              onClick={() => handleTranslateLegacyExplanation(item)}
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl text-[11px] font-extrabold bg-violet-50 hover:bg-violet-100 dark:bg-violet-500/20 dark:hover:bg-violet-500/30 text-violet-800 dark:text-violet-200 border border-violet-300 dark:border-violet-400/35 transition-colors disabled:opacity-60"
+              title="Gọi Gemini dịch bổ sung câu hỏi & 4 đáp án rồi lưu cache luôn"
+            >
+              {isTranslatingNow ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>Đang dịch...</span>
+                </>
+              ) : (
+                <>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>
+                    {hasOptions ? '✨ Dịch đầy đủ câu hỏi & 4 đáp án' : '✨ Dịch đầy đủ câu hỏi & đáp án'}
+                  </span>
+                </>
+              )}
+            </button>
+          )}
         </div>
 
-        {/* 1. context_en: Complete sentence with bold answer */}
-        {contextEn && (
-          <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/75 border border-slate-200/80 dark:border-white/10">
-            <div className="text-[11px] font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-1">
-              ✨ Câu hoàn chỉnh
-            </div>
-            <p className="text-sm sm:text-[15px] font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
-              {renderRichBoldText(contextEn)}
-            </p>
-          </div>
-        )}
-
-        {/* 2. context_vi: Vietnamese translation */}
-        {contextVi && (
-          <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-slate-800/80 border border-rose-200/85 dark:border-rose-400/30">
+        {/* 1) DỊCH CÂU HỎI */}
+        {questionTrans && (
+          <div className="p-3 rounded-xl bg-rose-50/85 dark:bg-rose-950/30 border border-rose-200/85 dark:border-rose-400/30">
             <div className="text-[11px] font-extrabold uppercase tracking-wide text-rose-700 dark:text-rose-300 mb-0.5">
-              💬 Dịch nghĩa câu
+              1. Dịch câu hỏi
             </div>
-            <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
-              {contextVi}
+            <p className="text-xs sm:text-sm font-bold text-slate-900 dark:text-slate-100 leading-relaxed">
+              {questionTrans}
             </p>
           </div>
         )}
 
-        {/* 3. analysis: Deep reasoning, contrast connectors, part of speech & passage evidence */}
-        {analysis && (
-          <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/45 border border-amber-200/90 dark:border-amber-400/30">
-            <div className="text-[11px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300 mb-1 flex items-center gap-1">
-              <BookMarked className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
-              Phân tích tư duy &amp; Đối chiếu bài đọc
+        {/* 2) DỊCH TẤT CẢ CÁC ĐÁP ÁN (A, B, C, D) */}
+        {hasOptions && (hasOptionsTranslation || optionsTrans.some(Boolean)) && (
+          <div className="p-3 rounded-xl bg-slate-50/90 dark:bg-slate-800/75 border border-slate-200/80 dark:border-white/10 space-y-1.5">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-slate-600 dark:text-slate-300 mb-1">
+              2. Dịch tất cả các đáp án ({options.map((_, i) => OPTION_LETTERS[i] || i + 1).join(', ')})
             </div>
-            <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-line">
-              {renderRichBoldText(analysis)}
-            </p>
+            <div className="space-y-1.5">
+              {options.map((opt, oIdx) => {
+                const letter = OPTION_LETTERS[oIdx] || String(oIdx + 1);
+                const isCorrectOpt = checkObjectiveMatch(opt, item);
+                const isWrongSelected = Boolean(
+                  !isCorrectOpt &&
+                    userSelectedVal &&
+                    (userSelectedVal === opt ||
+                      formatCleanMcqOptionText(userSelectedVal).toLowerCase() ===
+                        formatCleanMcqOptionText(opt).toLowerCase())
+                );
+                const viText = String(optionsTrans[oIdx] || '').trim();
+                const rowTone = isCorrectOpt
+                  ? 'bg-emerald-50/95 dark:bg-emerald-950/45 border-emerald-400/85 dark:border-emerald-400/45 text-emerald-950 dark:text-emerald-100'
+                  : isWrongSelected
+                    ? 'bg-rose-50/95 dark:bg-rose-950/45 border-rose-400/85 dark:border-rose-400/45 text-rose-950 dark:text-rose-100'
+                    : 'bg-white/90 dark:bg-slate-900/60 border-slate-200/80 dark:border-white/10 text-slate-800 dark:text-slate-200';
+
+                return (
+                  <div
+                    key={`${item.item_id}_exp_opt_${oIdx}`}
+                    className={`px-3 py-2 rounded-xl border text-xs sm:text-[13px] flex items-start gap-2 ${rowTone}`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-md text-[11px] font-black flex items-center justify-center shrink-0 mt-0.5 ${
+                        isCorrectOpt
+                          ? 'bg-emerald-600 text-white'
+                          : isWrongSelected
+                            ? 'bg-rose-600 text-white'
+                            : 'bg-slate-200/80 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
+                      }`}
+                    >
+                      {letter}
+                    </span>
+                    <div className="min-w-0 flex-1 leading-snug">
+                      <span className="font-bold">{formatCleanMcqOptionText(opt)}</span>
+                      {viText && (
+                        <span className="font-medium opacity-90"> — {viText}</span>
+                      )}
+                    </div>
+                    {isCorrectOpt && (
+                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-emerald-600 text-white shrink-0">
+                        Đúng
+                      </span>
+                    )}
+                    {isWrongSelected && (
+                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded-full bg-rose-600 text-white shrink-0">
+                        Bạn chọn
+                      </span>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* 3) ĐÁP ÁN ĐÚNG & DỊCH NGHĨA */}
+        <div className="p-3 rounded-xl bg-emerald-50/90 dark:bg-emerald-950/40 border border-emerald-300/90 dark:border-emerald-400/35">
+          <div className="text-[11px] font-extrabold uppercase tracking-wide text-emerald-800 dark:text-emerald-300 mb-0.5">
+            {hasOptions ? '3. Đáp án đúng & Dịch nghĩa' : 'Đáp án đúng & Dịch nghĩa'}
+          </div>
+          <div className="text-xs sm:text-sm font-extrabold text-emerald-950 dark:text-emerald-100 leading-relaxed">
+            <span>
+              {matchedCorrectIdx !== -1 ? `${OPTION_LETTERS[matchedCorrectIdx]}. ` : ''}
+              {formatCleanMcqOptionText(item.correct_answer)}
+            </span>
+            {correctAnsTrans && (
+              <span className="font-semibold text-emerald-800 dark:text-emerald-200">
+                {' '}— {correctAnsTrans}
+              </span>
+            )}
+          </div>
+          {item.acceptable_variants?.length > 0 && (
+            <div className="text-[11px] font-bold text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
+              (Đáp án tương đương: {item.acceptable_variants.join(' / ')})
+            </div>
+          )}
+        </div>
+
+        {/* 4) GIẢI THÍCH CHI TIẾT & ĐỐI CHIẾU BÀI ĐỌC */}
+        {(contextEn || contextVi || analysis) && (
+          <div className="p-3 rounded-xl bg-amber-50/90 dark:bg-amber-950/40 border border-amber-200/90 dark:border-amber-400/30 space-y-2">
+            <div className="text-[11px] font-extrabold uppercase tracking-wide text-amber-800 dark:text-amber-300 flex items-center gap-1">
+              <BookMarked className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
+              {hasOptions
+                ? '4. Giải thích chi tiết & Đối chiếu bài đọc'
+                : 'Giải thích chi tiết & Đối chiếu bài đọc'}
+            </div>
+
+            {contextEn && (
+              <div className="p-2.5 rounded-lg bg-white/80 dark:bg-slate-900/60 border border-amber-200/70 dark:border-white/10 space-y-1">
+                <div className="text-[10.5px] font-extrabold uppercase text-slate-500 dark:text-slate-400">
+                  ✨ Trích dẫn / Câu hoàn chỉnh
+                </div>
+                <p className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 leading-relaxed">
+                  {renderRichBoldText(contextEn)}
+                </p>
+                {contextVi && (
+                  <p className="text-xs font-medium text-rose-800 dark:text-rose-200 leading-relaxed">
+                    💬 Dịch: {contextVi}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {!contextEn && contextVi && (
+              <p className="text-xs sm:text-sm font-semibold text-slate-800 dark:text-slate-100 leading-relaxed">
+                💬 {contextVi}
+              </p>
+            )}
+
+            {analysis && (
+              <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-100 leading-relaxed whitespace-pre-line">
+                {renderRichBoldText(analysis)}
+              </p>
+            )}
           </div>
         )}
       </div>
@@ -1439,11 +1915,19 @@ export default function InteractiveExercise({
 
     const renderedItemIds = new Set();
     let fallbackCursor = 0;
+    let displayedBlankSeq = 0;
 
     const resolveItemForToken = (rawKey) => {
       const key = rawKey.trim();
-      if (itemsById.has(key)) return itemsById.get(key);
-      if (itemsByLower.has(key.toLowerCase())) return itemsByLower.get(key.toLowerCase());
+      if (itemsById.has(key) && !renderedItemIds.has(itemsById.get(key).item_id)) {
+        return itemsById.get(key);
+      }
+      if (
+        itemsByLower.has(key.toLowerCase()) &&
+        !renderedItemIds.has(itemsByLower.get(key.toLowerCase()).item_id)
+      ) {
+        return itemsByLower.get(key.toLowerCase());
+      }
       // Try numeric suffix e.g. blank_2 -> index 1
       const numMatch = /(\d+)$/.exec(key);
       if (numMatch) {
@@ -1559,15 +2043,15 @@ export default function InteractiveExercise({
             }
 
             renderedItemIds.add(item.item_id);
-            const numLabel = section.items.findIndex((x) => x.item_id === item.item_id) + 1;
-            return renderBlankWidget(item, numLabel);
+            displayedBlankSeq += 1;
+            return renderBlankWidget(item, displayedBlankSeq);
           })}
         </p>
       );
     });
 
-    // Fallback: any items not referenced in passage_or_content
-    const orphanItems = section.items.filter((it) => !renderedItemIds.has(it.item_id));
+    // All valid fill_in_blanks items are already 1-to-1 mapped inline by sanitizeWorksheetFillInBlanks;
+    // never spawn ghost fallback boxes ("1. Fill in the blank...") underneath the passage!
     const activeHintItem = section.items.find((it) => it.item_id === openHintItemId);
 
     // Track chip consumption for duplicate-safe dimming
@@ -1634,26 +2118,6 @@ export default function InteractiveExercise({
 
         {/* Active 3-tier hint popover for any blank in this passage */}
         {activeHintItem && renderHintPopover(activeHintItem)}
-
-        {/* Orphan items if passage didn't contain their placeholder */}
-        {orphanItems.length > 0 && (
-          <div className="mt-4 space-y-3">
-            {orphanItems.map((item) => {
-              const idx = section.items.findIndex((x) => x.item_id === item.item_id) + 1;
-              return (
-                <div
-                  key={item.item_id}
-                  className="p-3.5 rounded-2xl bg-[#FFFDF5] border-2 border-[#EFE2D2]"
-                >
-                  <p className="text-sm font-bold text-[#5C4033] mb-2">
-                    {idx}. <SavedKeywordHighlighter text={item.question_text} />
-                  </p>
-                  {renderBlankWidget(item, idx)}
-                </div>
-              );
-            })}
-          </div>
-        )}
 
         {/* Upgraded Post-grading Explanations ("GIẢI THÍCH TỪNG Ô TRỐNG") + Full Passage Translation */}
         {gradedResult && (
@@ -1779,6 +2243,51 @@ export default function InteractiveExercise({
               </button>
             </div>
 
+            {(item.options || []).filter(Boolean).length < 2 ? (
+              <div className="space-y-2.5 p-3.5 rounded-2xl bg-amber-50/75 dark:bg-amber-950/25 border-2 border-dashed border-amber-300/90 dark:border-amber-400/35">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-amber-900 dark:text-amber-200">
+                    Câu này bị thiếu danh sách đáp án A/B/C/D — bạn có thể gõ đáp án ngắn trực tiếp hoặc bấm tạo lại 4 đáp án:
+                  </span>
+                  <button
+                    type="button"
+                    disabled={repairingMcqItemId === item.item_id}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRepairLegacyMcqOptions(item);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-extrabold bg-violet-600 hover:bg-violet-700 text-white shadow-sm transition-all active:scale-[0.98] disabled:opacity-60 shrink-0"
+                  >
+                    {repairingMcqItemId === item.item_id ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Đang tạo 4 đáp án...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>✨ Tạo lại 4 đáp án bằng AI</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                <input
+                  type="text"
+                  value={selectedVal}
+                  onClick={(e) => e.stopPropagation()}
+                  onChange={(e) => handleAnswerChange(item.item_id, e.target.value)}
+                  placeholder="Nhập câu trả lời của bạn tại đây..."
+                  className={`w-full px-3.5 py-2.5 rounded-xl border-2 text-sm font-bold transition-all focus:outline-none ${
+                    grade
+                      ? grade.isCorrect
+                        ? 'bg-[#EEFAF5] border-[#5CC49E] text-[#1D5B42]'
+                        : 'bg-[#FFF0F1] border-[#FF8B94] text-[#9E2632]'
+                      : 'bg-white border-[#E5D4C0] text-[#5C4033] focus:border-[#E08A95]'
+                  }`}
+                />
+              </div>
+            ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {(item.options || []).map((option, optIdx) => {
                 const isSelected = selectedVal === option;
@@ -1803,20 +2312,52 @@ export default function InteractiveExercise({
                     'bg-[#FADADD] border-[#E08A95] text-[#5C4033] shadow-[0_3px_0_0_#E08A95]';
                 }
 
+                const selectThisOption = () => {
+                  setActiveMcItemId(item.item_id);
+                  handleAnswerChange(item.item_id, option);
+                };
+
                 return (
-                  <button
+                  <div
                     key={`${item.item_id}_opt_${optIdx}`}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
+                    data-mcq-option-card="true"
+                    aria-pressed={isSelected}
                     onClick={(e) => {
                       e.stopPropagation();
-                      setActiveMcItemId(item.item_id);
-                      handleAnswerChange(item.item_id, option);
+                      // Do not toggle answer when clicking an underlined saved keyword popover
+                      if (e.target?.closest?.('[data-saved-word-id]')) return;
+                      // Do not toggle answer when the learner is highlighting/selecting text (or using Google Translate)
+                      const selectedText = window.getSelection?.()?.toString().trim() || '';
+                      if (selectedText.length > 0) return;
+                      selectThisOption();
                     }}
-                    className={`group text-left px-3.5 py-3 rounded-2xl border-2 transition-all active:translate-y-[2px] active:shadow-none flex items-center justify-between gap-2.5 ${cardStyle}`}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        selectThisOption();
+                      }
+                    }}
+                    className={`group text-left px-3.5 py-3 rounded-2xl border-2 transition-all flex items-center justify-between gap-2.5 cursor-pointer select-text ${cardStyle}`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="flex items-center gap-2.5 min-w-0 flex-1">
                       <span
-                        className={`w-7 h-7 rounded-xl text-xs font-black flex items-center justify-center shrink-0 border ${
+                        role="button"
+                        tabIndex={-1}
+                        data-mcq-option-badge="true"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          try {
+                            window.getSelection?.()?.removeAllRanges();
+                          } catch {
+                            // ignore
+                          }
+                          selectThisOption();
+                        }}
+                        title={`Chọn đáp án ${letter}`}
+                        className={`w-7 h-7 rounded-xl text-xs font-black flex items-center justify-center shrink-0 border select-none cursor-pointer transition-transform active:scale-95 ${
                           isSelected
                             ? 'bg-white text-[#5C4033] border-[#E08A95]'
                             : 'bg-[#FFF8E3] text-[#5C4033] border-[#EFE0B9]'
@@ -1824,12 +2365,12 @@ export default function InteractiveExercise({
                       >
                         {letter}
                       </span>
-                      <span className="text-sm font-bold leading-snug break-words">
+                      <span className="text-sm font-bold leading-snug break-words select-text cursor-text">
                         <SavedKeywordHighlighter text={formatCleanMcqOptionText(option)} />
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0 select-none">
                       {!gradedResult && optIdx < 4 && (
                         <kbd className="hidden sm:inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-[#FFFDF5]/90 border border-[#E5D4C0] text-[#9B7B6B]">
                           {optIdx + 1}
@@ -1842,10 +2383,11 @@ export default function InteractiveExercise({
                         <XCircle className="w-4 h-4 text-[#B93440]" />
                       )}
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
+            )}
 
             {renderHintPopover(item)}
             {renderExplanationBox(item, idx + 1)}
@@ -2082,24 +2624,7 @@ export default function InteractiveExercise({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-            {/* Compact Audio Controls */}
-            {!hasLocalAudio && (
-              <button
-                type="button"
-                disabled={savingQuickAudio}
-                onClick={() => quickAudioInputRef.current?.click()}
-                className="btn-butter px-2.5 py-1.5 text-xs"
-                title="Chọn hoặc kéo thả file MP3/M4A/WAV trực tiếp vào màn hình bài làm"
-              >
-                {savingQuickAudio ? (
-                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : (
-                  <span>🎧</span>
-                )}
-                <span>Thêm Audio</span>
-              </button>
-            )}
-
+            {/* Compact AI Read-Aloud control (audio upload lives cleanly in ListeningAudioPlayer below!) */}
             {!hasLocalAudio && aiReadText.length > 0 && (
               <button
                 type="button"
@@ -2319,13 +2844,11 @@ export default function InteractiveExercise({
         )}
       </div>
 
-      {/* Sticky Pastel Audio Player (hidden completely on non-Listening lessons with no attached MP3!) */}
+      {/* Non-overlapping Lesson-Scoped Audio Player (collapses to compact "+ Gắn audio cho bài này" pill when empty!) */}
       <ListeningAudioPlayer
         documentId={documentRecord?.id}
-        audioAttachment={documentRecord?.audioAttachment || null}
-        isListeningLesson={
-          isListeningLesson || Boolean(documentRecord?.audioAttachment?.updatedAt)
-        }
+        audioAttachment={effectiveAudioAttachment}
+        isListeningLesson={isListeningDoc || isListeningLesson}
         aiReadText={aiReadText}
         isAiReadOpen={isAiReadOpen}
         onCloseAiRead={() => setIsAiReadOpen(false)}
@@ -2375,7 +2898,7 @@ export default function InteractiveExercise({
 
       {/* Main Split-Screen X-Ray Workspace */}
       <div
-        className={`grid gap-5 items-start ${
+        className={`pt-1 grid gap-5 items-start ${
           showSourcePanel && hasSourcePreview
             ? 'grid-cols-1 lg:grid-cols-12'
             : 'grid-cols-1 max-w-4xl mx-auto'
@@ -2699,11 +3222,32 @@ export default function InteractiveExercise({
                               : ''}
                           </span>
                         )}
+                      {!isStudentMode && (
+                        <button
+                          type="button"
+                          disabled={uploadingPageImgNow}
+                          onClick={() => pageImageInputRef.current?.click()}
+                          className="ml-auto px-2.5 py-1 rounded-xl text-[11px] font-extrabold bg-white hover:bg-[#FFF8E3] border border-[#E5D4C0] text-[#5C4033] inline-flex items-center gap-1 shrink-0 transition-colors"
+                          title="Tải thêm hoặc bấm Ctrl+V để dán ảnh chụp trang học"
+                        >
+                          {uploadingPageImgNow ? (
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                          ) : (
+                            <Upload className="w-3 h-3 text-[#D97A87]" />
+                          )}
+                          <span>+ Dán/Tải ảnh</span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="flex-1 overflow-auto rounded-xl border border-[#EFE2D2] bg-[#FFF8E3]/40 p-2">
                       <img
-                        src={sourcePreview.images[activeImageIdx] || sourcePreview.images[0]}
+                        key={`pdf_img_${documentRecord?.id || 'doc'}_${activeImageIdx}`}
+                        src={
+                          sourcePreview.images[
+                            Math.min(activeImageIdx, Math.max(0, sourcePreview.images.length - 1))
+                          ] || sourcePreview.images[0]
+                        }
                         alt="Tài liệu gốc"
                         loading="lazy"
                         decoding="async"
@@ -2717,23 +3261,76 @@ export default function InteractiveExercise({
                     {documentRecord?.isRoadmapDay ||
                     sourcePreview?.type === 'pdf' ||
                     sourcePreview?.cloudTextOnly ? (
-                      <div className="p-3.5 rounded-xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-400/30 text-sky-900 dark:text-sky-100 space-y-2">
+                      <div className="p-3.5 rounded-xl bg-sky-50/90 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-400/30 text-sky-900 dark:text-sky-100 space-y-2.5">
                         <div className="flex items-center gap-1.5 text-xs font-black">
                           <FileText className="w-4 h-4 text-sky-600 dark:text-sky-300 shrink-0" />
                           <span>Ảnh gốc lưu trên máy tải sách</span>
                         </div>
                         <p className="text-xs font-medium text-sky-800/90 dark:text-sky-200/90 leading-relaxed">
-                          Thiết bị hiện tại chưa lưu file PDF gốc. Toàn bộ văn bản bài đọc và câu hỏi đã được đồng bộ đầy đủ từ đám mây — bạn có thể xem ở tab <strong>Văn bản bài đọc</strong> và làm bài bình thường!
+                          Thiết bị hiện tại chưa lưu file PDF gốc. Toàn bộ văn bản bài đọc và câu hỏi đã được đồng bộ đầy đủ từ đám mây — nếu bài có câu hỏi xem hình/sơ đồ, bạn có thể nạp lại file PDF hoặc dán nhanh ảnh trang ngay dưới đây!
                         </p>
-                        {hasReadableText && (
-                          <button
-                            type="button"
-                            onClick={() => setLeftPanelTab('reading')}
-                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold transition-colors"
-                          >
-                            <BookOpen className="w-3.5 h-3.5" />
-                            Mở Văn bản bài đọc
-                          </button>
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          {hasReadableText && (
+                            <button
+                              type="button"
+                              onClick={() => setLeftPanelTab('reading')}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-extrabold transition-colors"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" />
+                              Mở Văn bản bài đọc
+                            </button>
+                          )}
+
+                          {!isStudentMode && (
+                            <>
+                              <button
+                                type="button"
+                                disabled={relinkingPdfNow}
+                                onClick={() => relinkPdfInputRef.current?.click()}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 hover:bg-amber-200 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 text-amber-950 dark:text-amber-100 border border-amber-300 dark:border-amber-400/40 text-xs font-extrabold transition-colors disabled:opacity-60"
+                                title="Chọn lại đúng file PDF sách từ máy tính/điện thoại để nạp vào IndexedDB mà không mất tiến độ"
+                              >
+                                {relinkingPdfNow ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <FolderOpen className="w-3.5 h-3.5" />
+                                )}
+                                <span>📂 Nạp lại file PDF từ máy</span>
+                              </button>
+
+                              <button
+                                type="button"
+                                disabled={uploadingPageImgNow}
+                                onClick={() => setShowPasteImageHint((prev) => !prev)}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-100 hover:bg-rose-200 dark:bg-rose-500/20 dark:hover:bg-rose-500/30 text-rose-900 dark:text-rose-100 border border-rose-300 dark:border-rose-400/40 text-xs font-extrabold transition-colors disabled:opacity-60"
+                                title="Chọn ảnh hoặc dán Ctrl+V ảnh chụp trang này để nén nhẹ & lưu lên đám mây"
+                              >
+                                {uploadingPageImgNow ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <ImageIcon className="w-3.5 h-3.5" />
+                                )}
+                                <span>🖼️ Dán / Tải ảnh trang này</span>
+                              </button>
+                            </>
+                          )}
+                        </div>
+
+                        {showPasteImageHint && !isStudentMode && (
+                          <div className="mt-2 p-3 rounded-xl bg-white/90 dark:bg-slate-900/80 border-2 border-dashed border-rose-300 dark:border-rose-400/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 animate-pop-in">
+                            <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 leading-relaxed">
+                              Bấm <kbd className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-300 dark:border-slate-600 font-mono font-bold">Ctrl+V</kbd> để dán ảnh chụp màn hình ngay lập tức, hoặc chọn file ảnh từ máy (tự nén nhẹ ~80KB &amp; đồng bộ đám mây).
+                            </div>
+                            <button
+                              type="button"
+                              disabled={uploadingPageImgNow}
+                              onClick={() => pageImageInputRef.current?.click()}
+                              className="btn-pink px-3 py-1.5 text-xs shrink-0"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              Chọn file ảnh
+                            </button>
+                          </div>
                         )}
                       </div>
                     ) : (
@@ -2748,6 +3345,30 @@ export default function InteractiveExercise({
                     )}
                   </div>
                 )}
+
+                {/* Hidden file inputs for quick PDF relink & compressed page image upload */}
+                <input
+                  ref={relinkPdfInputRef}
+                  type="file"
+                  accept=".pdf,application/pdf"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) handleQuickRelinkPdfFile(file);
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={pageImageInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files?.length) handleSelectPageImageFiles(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
               </div>
             )}
           </aside>

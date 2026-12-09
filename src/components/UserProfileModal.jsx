@@ -31,112 +31,61 @@ import { copyTextToClipboard } from '../utils/shareLink';
 import ProFeatureGate from './ProFeatureGate';
 import { UserAvatar } from './UserAvatar';
 import { useLanguage } from '../context/LanguageContext';
+import {
+  DEFAULT_WIN_BLOCKED_APPS,
+  DEFAULT_WIN_BLOCKED_DOMAINS,
+  DEFAULT_WIN_BLOCKED_TABS,
+  WIN_LOCK_STORAGE_KEY,
+  buildCaiDatMavisLockBat,
+  buildGoMavisLockBat,
+} from '../utils/mavisLockBuilder';
 
 export { UserAvatar };
 
-const DEFAULT_WIN_BLOCKED_APPS = 'Discord, Steam, LeagueClient, Valorant, RobloxPlayerBeta, EpicGamesLauncher';
-const DEFAULT_WIN_BLOCKED_TABS = 'TikTok, YouTube, Facebook, Instagram, Netflix';
-
-function escapePsSingleQuotes(str) {
-  return String(str || '').replace(/'/g, "''");
+function loadSavedWindowsLockConfig() {
+  try {
+    const raw = localStorage.getItem(WIN_LOCK_STORAGE_KEY);
+    if (!raw) {
+      return {
+        apps: DEFAULT_WIN_BLOCKED_APPS,
+        domains: DEFAULT_WIN_BLOCKED_DOMAINS,
+        tabs: DEFAULT_WIN_BLOCKED_TABS,
+      };
+    }
+    const parsed = JSON.parse(raw);
+    return {
+      apps: typeof parsed?.apps === 'string' ? parsed.apps : DEFAULT_WIN_BLOCKED_APPS,
+      domains: typeof parsed?.domains === 'string' ? parsed.domains : DEFAULT_WIN_BLOCKED_DOMAINS,
+      tabs: typeof parsed?.tabs === 'string' ? parsed.tabs : DEFAULT_WIN_BLOCKED_TABS,
+    };
+  } catch {
+    return {
+      apps: DEFAULT_WIN_BLOCKED_APPS,
+      domains: DEFAULT_WIN_BLOCKED_DOMAINS,
+      tabs: DEFAULT_WIN_BLOCKED_TABS,
+    };
+  }
 }
 
-function buildMavisLockPowerShellScript({
-  apiUrl,
-  mavisUrl,
-  blockedAppsText = DEFAULT_WIN_BLOCKED_APPS,
-  blockedTabsText = DEFAULT_WIN_BLOCKED_TABS,
-}) {
-  const apps = String(blockedAppsText || '')
-    .split(/[,;\n]+/)
-    .map((s) => s.trim().replace(/\.exe$/i, ''))
-    .filter(Boolean);
-  const tabs = String(blockedTabsText || '')
-    .split(/[,;\n]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+function saveWindowsLockConfig(cfg) {
+  try {
+    localStorage.setItem(WIN_LOCK_STORAGE_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
-  const psApps = apps.map((a) => `'${escapePsSingleQuotes(a)}'`).join(', ');
-  const psTabs = tabs.map((t) => `'${escapePsSingleQuotes(t)}'`).join(', ');
-
-  return [
-    '# ================================================================',
-    '# MavisStudy - Che do Ky luat (Strict Focus Mode) cho Windows',
-    '# Tu dong kiem tra trang thai hoc tap moi 15 giay.',
-    '# Khi API tra ve UNLOCKED, script tu dong dung chan!',
-    '# Cach chay: Chuot phai -> Run with PowerShell',
-    '# Hoac mo PowerShell: powershell -ExecutionPolicy Bypass -File .\\MavisLock.ps1',
-    '# ================================================================',
-    '',
-    `$ApiUrl = '${escapePsSingleQuotes(apiUrl)}'`,
-    `$MavisUrl = '${escapePsSingleQuotes(mavisUrl)}'`,
-    '$CheckIntervalSeconds = 15',
-    `$BlockedProcesses = @(${psApps})`,
-    `$BlockedBrowserKeywords = @(${psTabs})`,
-    "$BrowserNames = @('chrome', 'msedge', 'brave', 'firefox', 'opera')",
-    '',
-    'Write-Host "====================================================" -ForegroundColor Magenta',
-    'Write-Host "  MavisStudy Strict Focus Mode dang hoat dong..." -ForegroundColor Cyan',
-    'Write-Host "  Hoan thanh muc tieu hom nay tren MavisStudy de mo khoa!" -ForegroundColor Yellow',
-    'Write-Host "====================================================" -ForegroundColor Magenta',
-    '',
-    '$OpenedStudyOnce = $false',
-    '',
-    'while ($true) {',
-    '    $status = "LOCKED"',
-    '    try {',
-    '        $resp = Invoke-RestMethod -Uri $ApiUrl -Method Get -TimeoutSec 10 -ErrorAction Stop',
-    '        $status = ("$resp").Trim().ToUpper()',
-    '    } catch {',
-    '        Write-Host "[$(Get-Date -Format HH:mm:ss)] Khong ket noi duoc API - tam giu trang thai LOCKED." -ForegroundColor DarkYellow',
-    '    }',
-    '',
-    '    if ($status -like "*UNLOCKED*") {',
-    '        Write-Host ""',
-    '        Write-Host "[$(Get-Date -Format HH:mm:ss)] UNLOCKED! Chuc mung ban da hoan thanh muc tieu hom nay!" -ForegroundColor Green',
-    '        Write-Host "Che do Ky luat da tu dong tat. Chuc ban giai tri vui ve!" -ForegroundColor Green',
-    '        break',
-    '    }',
-    '',
-    '    $blockedAny = $false',
-    '',
-    '    # 1. Dong cac ung dung giai tri / game da cau hinh',
-    '    foreach ($procName in $BlockedProcesses) {',
-    '        $running = Get-Process -Name $procName -ErrorAction SilentlyContinue',
-    '        if ($running) {',
-    '            $running | Stop-Process -Force -ErrorAction SilentlyContinue',
-    '            Write-Host "[$(Get-Date -Format HH:mm:ss)] LOCKED -> Da dong ung dung: $procName" -ForegroundColor Red',
-    '            $blockedAny = $true',
-    '        }',
-    '    }',
-    '',
-    '    # 2. Dong cua so trinh duyet dang mo cac trang giai tri (giu nguyen tab MavisStudy)',
-    '    if ($BlockedBrowserKeywords.Count -gt 0) {',
-    '        $browsers = Get-Process -Name $BrowserNames -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle }',
-    '        foreach ($b in $browsers) {',
-    '            $title = $b.MainWindowTitle',
-    '            if ($title -match "Thamie Study|MavisStudy|localhost:5173") { continue }',
-    '            foreach ($kw in $BlockedBrowserKeywords) {',
-    '                if ($title -match [regex]::Escape($kw)) {',
-    '                    $null = $b.CloseMainWindow()',
-    '                    Write-Host "[$(Get-Date -Format HH:mm:ss)] LOCKED -> Da dong cua so giai tri: $title" -ForegroundColor Red',
-    '                    $blockedAny = $true',
-    '                    break',
-    '                }',
-    '            }',
-    '        }',
-    '    }',
-    '',
-    '    if ($blockedAny -and -not $OpenedStudyOnce) {',
-    '        Start-Process $MavisUrl',
-    '        $OpenedStudyOnce = $true',
-    '    }',
-    '',
-    '    Write-Host "[$(Get-Date -Format HH:mm:ss)] Trang thai: LOCKED (kiem tra lai sau $CheckIntervalSeconds giay)..." -ForegroundColor Yellow',
-    '    Start-Sleep -Seconds $CheckIntervalSeconds',
-    '}',
-    '',
-  ].join('\r\n');
+function triggerAsciiBatDownload(fileName, content) {
+  // IMPORTANT: Pure ASCII without UTF-8 BOM so Windows cmd.exe never chokes on @echo off!
+  const blob = new Blob([content], { type: 'application/octet-stream' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 
 const STUDY_GOAL_PRESETS = [
@@ -181,8 +130,17 @@ export default function UserProfileModal({
   const [copiedApiLink, setCopiedApiLink] = useState(false);
   const [copiedMavisUrl, setCopiedMavisUrl] = useState(false);
   const [setupDeviceTab, setSetupDeviceTab] = useState('iphone'); // 'iphone' | 'windows' | 'android'
-  const [winBlockedApps, setWinBlockedApps] = useState(DEFAULT_WIN_BLOCKED_APPS);
-  const [winBlockedTabs, setWinBlockedTabs] = useState(DEFAULT_WIN_BLOCKED_TABS);
+  const [winBlockedApps, setWinBlockedApps] = useState(() => loadSavedWindowsLockConfig().apps);
+  const [winBlockedDomains, setWinBlockedDomains] = useState(() => loadSavedWindowsLockConfig().domains);
+  const [winBlockedTabs, setWinBlockedTabs] = useState(() => loadSavedWindowsLockConfig().tabs);
+
+  useEffect(() => {
+    saveWindowsLockConfig({
+      apps: winBlockedApps,
+      domains: winBlockedDomains,
+      tabs: winBlockedTabs,
+    });
+  }, [winBlockedApps, winBlockedDomains, winBlockedTabs]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -225,28 +183,33 @@ export default function UserProfileModal({
     }
   };
 
-  const handleDownloadWindowsScript = () => {
+  const handleDownloadWindowsInstaller = () => {
     if (!personalApiUrl) return;
-    const scriptText = buildMavisLockPowerShellScript({
+    saveWindowsLockConfig({
+      apps: winBlockedApps,
+      domains: winBlockedDomains,
+      tabs: winBlockedTabs,
+    });
+    const batText = buildCaiDatMavisLockBat({
       apiUrl: personalApiUrl,
       mavisUrl: mavisHomeUrl || 'https://mavisstudy.vercel.app',
       blockedAppsText: winBlockedApps,
+      blockedDomainsText: winBlockedDomains,
       blockedTabsText: winBlockedTabs,
     });
-    const blob = new Blob([`\uFEFF${scriptText}`], {
-      type: 'text/plain;charset=utf-8',
-    });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'MavisLock.ps1';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+    triggerAsciiBatDownload('CaiDatMavisLock.bat', batText);
     onNotify?.(
-      '⬇️ Đã tải file MavisLock.ps1 gắn sẵn tài khoản của bạn! Chuột phải chọn "Run with PowerShell" để bật khóa nhé.',
+      '⬇️ Đã tải file CaiDatMavisLock.bat! Nháy đúp file -> bấm Yes (Admin) để cài chạy ngầm 1 lần mãi mãi.',
       'success'
+    );
+  };
+
+  const handleDownloadWindowsUninstaller = () => {
+    const batText = buildGoMavisLockBat();
+    triggerAsciiBatDownload('GoMavisLock.bat', batText);
+    onNotify?.(
+      '⬇️ Đã tải file GoMavisLock.bat! Nháy đúp -> bấm Yes (Admin) để gỡ cài đặt và khôi phục file hosts.',
+      'info'
     );
   };
 
@@ -884,55 +847,88 @@ export default function UserProfileModal({
                       </div>
                     )}
 
-                    {/* TAB 2: WINDOWS (DOWNLOAD MAVISLOCK.PS1) */}
+                    {/* TAB 2: WINDOWS (2-LAYER HOSTS + APP/TAB BLOCKER INSTALLER) */}
                     {setupDeviceTab === 'windows' && (
                       <div className="p-3.5 rounded-2xl bg-white/95 border border-[#EFE2D2] space-y-3 text-xs text-[#5C4033] animate-pop-in">
                         <div className="font-extrabold text-[#5C4033] flex items-center gap-1.5">
                           <Monitor className="w-4 h-4 text-[#2E7D5E]" />
-                          Script khóa nhanh trên Windows (tự kiểm tra mỗi 15 giây):
+                          Chặn 2 lớp tự động chạy ngầm trên Windows (kiểm tra mỗi 15 giây):
                         </div>
 
                         <p className="text-[11px] text-[#7D5D4E] leading-relaxed">
-                          File <code>MavisLock.ps1</code> đã gắn sẵn <code>uid</code> của bạn: khi API còn <code>LOCKED</code> sẽ tự đóng app game/giải trí và tab giải trí bên dưới (giữ nguyên tab MavisStudy); ngay khi đổi sang <code>UNLOCKED</code> sẽ <strong>tự dừng chặn</strong>!
+                          File cài đặt <code>CaiDatMavisLock.bat</code> đã gắn sẵn <code>uid</code> của bạn: khi API còn <code>LOCKED</code> sẽ tự chặn tuyệt đối web giải trí (mọi trình duyệt &amp; ẩn danh) qua file <code>hosts</code>, đóng app/game cài trên máy và tab mở sẵn (luôn giữ trang học <code>mavisstudy.vercel.app</code>); khi đổi sang <code>UNLOCKED</code> sẽ <strong>tự mở khóa ngay</strong>!
                         </p>
 
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="space-y-2">
                           <div>
                             <label className="block text-[10px] font-extrabold text-[#7D5D4E] mb-1">
-                              Tên tiến trình App/Game cần chặn:
+                              Tên miền Web cần chặn tuyệt đối (chặn mọi trình duyệt &amp; ẩn danh):
                             </label>
                             <input
                               type="text"
-                              value={winBlockedApps}
-                              onChange={(e) => setWinBlockedApps(e.target.value)}
+                              data-win-blocked-domains="true"
+                              value={winBlockedDomains}
+                              onChange={(e) => setWinBlockedDomains(e.target.value)}
+                              placeholder="facebook.com, messenger.com, youtube.com, instagram.com, tiktok.com, netflix.com"
                               className="w-full px-2.5 py-1.5 rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] text-[11px] font-mono text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
                             />
                           </div>
-                          <div>
-                            <label className="block text-[10px] font-extrabold text-[#7D5D4E] mb-1">
-                              Từ khóa tab trình duyệt cần đóng:
-                            </label>
-                            <input
-                              type="text"
-                              value={winBlockedTabs}
-                              onChange={(e) => setWinBlockedTabs(e.target.value)}
-                              className="w-full px-2.5 py-1.5 rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] text-[11px] font-mono text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
-                            />
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-extrabold text-[#7D5D4E] mb-1">
+                                Tên tiến trình App/Game cần chặn:
+                              </label>
+                              <input
+                                type="text"
+                                data-win-blocked-apps="true"
+                                value={winBlockedApps}
+                                onChange={(e) => setWinBlockedApps(e.target.value)}
+                                placeholder="Messenger, Facebook, RobloxPlayerBeta, EpicGamesLauncher"
+                                className="w-full px-2.5 py-1.5 rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] text-[11px] font-mono text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[10px] font-extrabold text-[#7D5D4E] mb-1">
+                                Từ khóa tab trình duyệt cần đóng:
+                              </label>
+                              <input
+                                type="text"
+                                data-win-blocked-tabs="true"
+                                value={winBlockedTabs}
+                                onChange={(e) => setWinBlockedTabs(e.target.value)}
+                                placeholder="TikTok, YouTube, Facebook, Instagram, Netflix"
+                                className="w-full px-2.5 py-1.5 rounded-xl border border-[#E5D4C0] bg-[#FFFDF5] text-[11px] font-mono text-[#5C4033] focus:outline-none focus:border-[#E8B4BA]"
+                              />
+                            </div>
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                          <button
-                            type="button"
-                            onClick={handleDownloadWindowsScript}
-                            className="btn-pink px-4 py-2 text-xs"
-                          >
-                            ⬇️ Tải file MavisLock.ps1
-                          </button>
+                        <div className="space-y-2 pt-0.5">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              data-win-download-install="true"
+                              onClick={handleDownloadWindowsInstaller}
+                              className="btn-pink px-3.5 py-2 text-xs"
+                            >
+                              ⬇️ Tải file CaiDatMavisLock.bat (Cài 1 lần chạy mãi)
+                            </button>
 
-                          <span className="text-[10px] text-[#8C6D5D] font-semibold">
-                            Cách chạy: Chuột phải <code>MavisLock.ps1</code> → <strong>Run with PowerShell</strong>
-                          </span>
+                            <button
+                              type="button"
+                              data-win-download-uninstall="true"
+                              onClick={handleDownloadWindowsUninstaller}
+                              className="btn-cream px-3 py-2 text-[11px]"
+                              title="Tải file gỡ cài đặt Scheduled Task và khôi phục sạch file hosts"
+                            >
+                              Tải file GoMavisLock.bat (Gỡ cài đặt)
+                            </button>
+                          </div>
+
+                          <p className="text-[10.5px] text-[#8C6D5D] font-semibold leading-relaxed">
+                            Cách cài: Nháy đúp <code>CaiDatMavisLock.bat</code> -&gt; bấm <strong>Yes (Admin)</strong>. Script sẽ tự chạy ngầm mỗi khi mở máy!
+                          </p>
                         </div>
                       </div>
                     )}

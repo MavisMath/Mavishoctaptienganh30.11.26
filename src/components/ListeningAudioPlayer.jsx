@@ -118,9 +118,25 @@ export default function ListeningAudioPlayer({
   const audioRef = useRef(null);
   const fileInputRef = useRef(null);
 
+  // Strict lesson_id ownership & non-Listening guard:
+  // never display another lesson's audio or stale auto-matched audio on Reading/Writing lessons!
+  const isWrongLessonAudio = Boolean(
+    audioAttachment?.lessonId && documentId && audioAttachment.lessonId !== documentId
+  );
+  const isUnwantedNonListeningAudio = Boolean(
+    !isListeningLesson &&
+      audioAttachment &&
+      !audioAttachment.manualAssigned &&
+      audioAttachment.lessonId !== documentId
+  );
+
   // Treat legacy Google Drive embeds as ignored (clean local MP3 / direct audio only)
   const validAudio =
-    audioAttachment && audioAttachment.sourceType !== 'gdrive' && audioAttachment.sourceType !== 'youtube'
+    audioAttachment &&
+    audioAttachment.sourceType !== 'gdrive' &&
+    audioAttachment.sourceType !== 'youtube' &&
+    !isWrongLessonAudio &&
+    !isUnwantedNonListeningAudio
       ? audioAttachment
       : null;
 
@@ -409,7 +425,7 @@ export default function ListeningAudioPlayer({
         URL.revokeObjectURL(createdObjectUrl);
       }
     };
-  }, [activeTrack?.audioId, activeTrack?.url, activeTrack?.kind, validAudio?.updatedAt]);
+  }, [documentId, activeTrack?.audioId, activeTrack?.url, activeTrack?.kind, validAudio?.updatedAt]);
 
   // Keep playbackRate synced on HTML5 <audio>
   useEffect(() => {
@@ -535,6 +551,8 @@ export default function ListeningAudioPlayer({
         audioId: saved.audioId,
         fileName: saved.fileName,
         fileSize: saved.fileSize,
+        ...(documentId ? { lessonId: documentId } : {}),
+        manualAssigned: true,
         updatedAt: Date.now(),
       });
       onNotify?.(
@@ -548,10 +566,45 @@ export default function ListeningAudioPlayer({
     }
   };
 
-  // Hidden completely when no MP3 is attached AND AI Read-Aloud is closed!
-  // Also hide stale "missing local file" warning on non-Listening lessons (Introduction/Reading/Writing...)
-  if (!validAudio && !isAiReadOpen) return null;
-  if (missingLocalFile && !isListeningLesson) return null;
+  // When NO valid audio is attached to this lesson (or stale missing file on a non-Listening lesson)
+  // AND AI Read-Aloud is closed -> collapse into a single compact "+ Gắn audio cho bài này" pill button!
+  if ((!validAudio || (missingLocalFile && !isListeningLesson && !validAudio.manualAssigned)) && !isAiReadOpen) {
+    if (!onAttachAudio) return null;
+    return (
+      <div
+        data-no-vocab-highlight="true"
+        data-audio-collapsed-bar="true"
+        className="relative z-20 mt-2 mb-3 flex items-center"
+      >
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept={ACCEPTED_AUDIO_EXTENSIONS}
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) handleReplaceLocalAudio(f);
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          data-attach-audio-compact="true"
+          disabled={savingAudio}
+          onClick={() => fileInputRef.current?.click()}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFFDF5]/95 hover:bg-[#FFF8E3] dark:bg-slate-800/90 dark:hover:bg-slate-700/90 border border-[#E5D4C0] dark:border-white/15 text-xs font-extrabold text-[#7D5D4E] hover:text-[#5C4033] dark:text-slate-200 shadow-sm transition-all active:scale-[0.98] disabled:opacity-60"
+          title="Đính kèm file nghe MP3/M4A/WAV cho riêng bài học này"
+        >
+          {savingAudio ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin text-[#D97A87]" />
+          ) : (
+            <Headphones className="w-3.5 h-3.5 text-[#D97A87]" />
+          )}
+          <span>+ Gắn audio cho bài này</span>
+        </button>
+      </div>
+    );
+  }
 
   // =========================================================================
   // VIEW A: COMPACT PASTEL "🎙️ AI ĐỌC BÀI" BAR (When no MP3 is attached)
@@ -587,7 +640,7 @@ export default function ListeningAudioPlayer({
     return (
       <div
         data-no-vocab-highlight="true"
-        className="sticky top-[68px] z-30 mb-5 rounded-2xl bg-gradient-to-r from-[#EEFAF5] via-[#FFFDF5] to-[#FFF8E3] border-2 border-[#A8E6CF] shadow-soft px-4 py-3 animate-pop-in"
+        className="relative z-20 mt-2.5 mb-4 rounded-2xl bg-gradient-to-r from-[#EEFAF5] via-[#FFFDF5] to-[#FFF8E3] border-2 border-[#A8E6CF] shadow-soft px-4 py-3 animate-pop-in"
       >
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
           {/* Play/Pause + Stop */}
@@ -700,7 +753,8 @@ export default function ListeningAudioPlayer({
   return (
     <div
       data-no-vocab-highlight="true"
-      className="sticky top-[62px] z-30 mb-2.5 rounded-xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA] border border-[#E8B4BA] shadow-soft px-3 py-2 animate-pop-in"
+      data-audio-player-bar="true"
+      className="relative z-20 mt-2.5 mb-4 rounded-xl bg-gradient-to-r from-[#FFF8E3] via-[#FFFDF5] to-[#FCE8EA] border border-[#E8B4BA] shadow-soft px-3 py-2.5 animate-pop-in"
     >
       {/* Hidden local file input for swapping MP3/M4A/WAV */}
       <input

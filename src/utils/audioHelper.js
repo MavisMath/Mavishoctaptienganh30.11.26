@@ -139,7 +139,7 @@ const HARD_EXCLUDED_LESSON_REGEX =
   /\b(introduction|intro|overview|preface|foreword|table\s+of\s+contents|contents|acknowledgements?|how\s+to\s+use|about\s+the\s+exam|about\s+this\s+book|gioi\s*thieu|tong\s*quan|muc\s*luc|huong\s*dan|loi\s*noi\s*dau|answer\s*keys?|answers|suggested\s*answers?|sample\s*answers?|model\s*answers?|corriges?|dap\s*an|loi\s*giai|bang\s*dap\s*an|tapescripts?|audioscripts?|audio\s*scripts?|transcripts?|appendix|appendices|glossary|index|score\s*chart|band\s*score|key\s+to\s+exercises?)\b/i;
 
 const NON_LISTENING_SKILL_REGEX =
-  /\b(reading|reading\s*passage|passage|comprehension\s*ecrite|doc\s*hieu|bai\s*doc|writing|writing\s*task|production\s*ecrite|luyen\s*viet|tap\s*viet|essay|speaking|production\s*orale|luyen\s*noi|grammar|grammaire|ngu\s*phap|vocabulary|vocabulaire|tu\s*vung|pronunciation\s*chart)\b|阅读|写作|口语|语法|词汇|答案|目录|简介/i;
+  /\b(reading|reading\s*passage|passage|academic\s*reading|general\s*reading|comprehension\s*ecrite|doc\s*hieu|bai\s*doc|writing|writing\s*task|academic\s*writing|general\s*writing|task\s*[12]|production\s*ecrite|luyen\s*viet|tap\s*viet|essay|speaking|production\s*orale|luyen\s*noi|grammar|grammaire|ngu\s*phap|vocabulary|vocabulaire|tu\s*vung|pronunciation\s*chart|summary\s*completion|matching\s*headings)\b|阅读|写作|口语|语法|词汇|答案|目录|简介/i;
 
 const STRONG_LISTENING_REGEX =
   /\b(listening|listen|luyen\s*nghe|bai\s*nghe|nghe\s*hieu|ky\s*nang\s*nghe|nghe|audio|tracks?|recordings?|pistes?|ecoute|comprehension\s*orale|dictation|chinh\s*ta|cd\s*\d+|disc\s*\d+)\b|听力/i;

@@ -41,6 +41,7 @@ import {
   Globe,
   ExternalLink,
   Gem,
+  MessageSquarePlus,
 } from 'lucide-react';
 import ThamieLogo from './components/ThamieLogo';
 import PinkButterflyIcon from './components/PinkButterflyIcon';
@@ -99,6 +100,7 @@ const MistakeNotebook = lazyWithRetry(() => import('./components/MistakeNotebook
 const FlashcardDeck = lazyWithRetry(() => import('./components/FlashcardDeck'));
 const StudyRoadmap = lazyWithRetry(() => import('./components/StudyRoadmap'));
 const SelfStudyHub = lazyWithRetry(() => import('./components/SelfStudyHub'));
+const CommunityLibrary = lazyWithRetry(() => import('./components/CommunityLibrary'));
 const SelfStudyMiniPlayer = lazyWithRetry(() => import('./components/SelfStudyMiniPlayer'));
 const ZenWallpaperDock = lazyWithRetry(() => import('./components/ZenWallpaperDock'));
 const AdminDashboard = lazyWithRetry(() => import('./components/AdminDashboard'));
@@ -107,6 +109,7 @@ const FloatingAssistant = lazyWithRetry(() => import('./components/FloatingAssis
 const ApiKeyModal = lazyWithRetry(() => import('./components/ApiKeyModal'));
 const AuthModal = lazyWithRetry(() => import('./components/AuthModal'));
 const UserProfileModal = lazyWithRetry(() => import('./components/UserProfileModal'));
+const FeedbackModal = lazyWithRetry(() => import('./components/FeedbackModal'));
 
 function LazyTabFallback() {
   return (
@@ -148,6 +151,8 @@ import {
   saveLocalUserProfile,
   getRoadmapSchedules,
   saveRoadmapSchedules,
+  getDismissedTemplateIds,
+  saveDismissedTemplateIds,
   readGuestWorkspaceForMerge,
   setActiveStorageUid,
   resetLocalUserWorkspaceToGuest,
@@ -167,8 +172,14 @@ import {
 import { subscribeAuthState, signOutUser } from './services/userProfileService';
 import {
   ADMIN_EMAIL,
+  DEFAULT_ECOSYSTEM_CONFIG,
+  isAdminEmail,
   resolveUserAccess,
   syncUserDataOnLogin,
+  fetchDefaultRoadmapTemplatesFromCommunity,
+  fetchEcosystemConfig,
+  saveDismissedTemplateIdsToCloud,
+  saveUserRoadmapsBatchToCloud,
   saveUserProfileGroup,
   recordUserExerciseActivity,
   subscribeUserAccountControl,
@@ -189,6 +200,10 @@ import {
   checkAiQuota,
   incrementGuestDailyAiUsage,
 } from './utils/planEntitlements';
+import {
+  shouldAutoCloneTemplate,
+  buildClonedSampleRoadmap,
+} from './utils/roadmapScheduler';
 import {
   computeWorksheetContentHash,
   getLocalCachedWorksheet,
@@ -211,6 +226,7 @@ import { parseSharedQuizFromUrl } from './utils/shareLink';
 import {
   deleteAudioFileFromDB,
   getRoadmapDayExerciseFromDB,
+  saveRoadmapDayExerciseToDB,
 } from './utils/indexedDbHelper';
 import { DEMO_WORKSHEET } from './data/demoWorksheet';
 
@@ -344,6 +360,7 @@ export default function App() {
 
   // Firebase Auth & User Profile state (gracefully runs in Local/Guest mode when Firebase env vars aren't set)
   const [authUser, setAuthUser] = useState(null);
+  const [isAuthResolved, setIsAuthResolved] = useState(false);
   const [userProfile, setUserProfile] = useState(() => getLocalUserProfile());
   const [isProfileCloudSynced, setIsProfileCloudSynced] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
@@ -354,6 +371,10 @@ export default function App() {
   const [guestUsageTick, setGuestUsageTick] = useState(0);
   const [completedRoadmapsCount, setCompletedRoadmapsCount] = useState(0);
   const [roadmapSyncVersion, setRoadmapSyncVersion] = useState(0);
+  const [communityRefreshToken, setCommunityRefreshToken] = useState(0);
+  const [feedbackRefreshToken, setFeedbackRefreshToken] = useState(0);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [ecosystemConfig, setEcosystemConfig] = useState(() => ({ ...DEFAULT_ECOSYSTEM_CONFIG }));
   const [dailyFocusState, setDailyFocusState] = useState(() => getDailyFocusState());
   const [selfStudyState, setSelfStudyState] = useState(() => getSelfStudyState());
   const [studyLogs, setStudyLogs] = useState(() => getStudyLogsMap());
@@ -647,6 +668,19 @@ export default function App() {
     refreshServerApiStatus();
   }, [refreshServerApiStatus]);
 
+  // Load dynamic Ecosystem Config (`app_config/ecosystem`: Facebook Group, hot announcement, contact email)
+  useEffect(() => {
+    let active = true;
+    fetchEcosystemConfig()
+      .then((cfg) => {
+        if (active && cfg) setEcosystemConfig(cfg);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Helper to compute completed 100% roadmaps count for User Profile stats
   const refreshCompletedRoadmapsCount = useCallback(() => {
     const schedules = getRoadmapSchedules();
@@ -671,6 +705,7 @@ export default function App() {
       if (!fbUser) {
         cloudHydratedUidRef.current = null;
         setIsProfileCloudSynced(false);
+        setIsAuthResolved(true);
         return;
       }
 
@@ -700,6 +735,7 @@ export default function App() {
       setMistakes(result.mistakes);
       saveMistakes(result.mistakes);
 
+      saveDismissedTemplateIds(result.dismissedTemplateIds || []);
       saveRoadmapSchedules(result.roadmaps);
       setRoadmapSyncVersion((v) => v + 1);
       refreshCompletedRoadmapsCount();
@@ -736,6 +772,7 @@ export default function App() {
 
       setIsProfileCloudSynced(result.synced);
       cloudHydratedUidRef.current = fbUser.uid;
+      setIsAuthResolved(true);
 
       if (result.synced && result.mergedGuestCount > 0) {
         notify(t('toasts.guestMerged', { count: result.mergedGuestCount }), 'success');
@@ -763,6 +800,67 @@ export default function App() {
   }, [notify, refreshCompletedRoadmapsCount]);
 
   // Subscribe in real-time to Admin/Plan flags (`role`, `plan`, `tier`, `trial`, `usage`, `isBanned`) on users/{uid}
+  // Auto-receive Public Sample Roadmaps (`roadmap_templates`) on app startup for both Guests & Signed-in accounts
+  useEffect(() => {
+    if (!isAuthResolved) return undefined;
+    if (authUser?.uid && cloudHydratedUidRef.current !== authUser.uid) return undefined;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const templates = await fetchDefaultRoadmapTemplatesFromCommunity();
+        if (cancelled || !Array.isArray(templates) || templates.length === 0) return;
+
+        const existing = getRoadmapSchedules();
+        const dismissed = getDismissedTemplateIds();
+        const cloned = [];
+        const preCacheJobs = [];
+        for (const tpl of templates) {
+          if (shouldAutoCloneTemplate(tpl, [...existing, ...cloned], dismissed)) {
+            const copy = buildClonedSampleRoadmap(tpl);
+            if (copy) {
+              cloned.push(copy);
+              // Pre-hydrate any sanitized generatedLesson from `community_posts.payload.dayContents` into IndexedDB for instant offline study
+              Object.values(tpl.dayContents || {}).forEach((dc) => {
+                if (dc?.generatedLesson && dc.dayNumber != null) {
+                  preCacheJobs.push(
+                    saveRoadmapDayExerciseToDB(copy.id, Number(dc.dayNumber), {
+                      ...dc.generatedLesson,
+                      id: `rm_${copy.id}_day_${Number(dc.dayNumber)}`,
+                      userAnswers: {},
+                      hintLevels: {},
+                      assistedItems: {},
+                      gradedResult: null,
+                    }).catch(() => {})
+                  );
+                }
+              });
+            }
+          }
+        }
+        if (cloned.length === 0 || cancelled) return;
+
+        const nextList = [...cloned, ...existing];
+        saveRoadmapSchedules(nextList);
+        setRoadmapSyncVersion((v) => v + 1);
+        refreshCompletedRoadmapsCount();
+        if (preCacheJobs.length > 0) {
+          Promise.all(preCacheJobs).catch(() => {});
+        }
+
+        if (authUser?.uid) {
+          saveUserRoadmapsBatchToCloud(authUser.uid, cloned).catch(() => {});
+        }
+      } catch {
+        // Non-fatal: app continues cleanly if Firestore templates are offline
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthResolved, authUser?.uid, isProfileCloudSynced, refreshCompletedRoadmapsCount]);
+
   useEffect(() => {
     if (!authUser?.uid) return undefined;
     return subscribeUserAccountControl(authUser.uid, (flags) => {
@@ -1223,6 +1321,90 @@ export default function App() {
     [notify, t]
   );
 
+  // Clone a Roadmap from Community Library (`community_posts`) into the user's independent Roadmap list (0% progress)
+  const handleSaveCommunityRoadmap = useCallback(
+    async (tpl) => {
+      if (!tpl?.templateId || !tpl?.data) return;
+
+      // Remove from dismissedTemplateIds if the user had deleted this sample roadmap previously
+      const prevDismissed = getDismissedTemplateIds();
+      if (prevDismissed.includes(tpl.templateId)) {
+        const nextDismissed = prevDismissed.filter((id) => id !== tpl.templateId);
+        saveDismissedTemplateIds(nextDismissed);
+        if (authUser?.uid) {
+          saveDismissedTemplateIdsToCloud(authUser.uid, nextDismissed).catch(() => {});
+        }
+      }
+
+      const cloned = buildClonedSampleRoadmap(tpl);
+      if (!cloned) return;
+
+      const existing = getRoadmapSchedules();
+      const nextList = [cloned, ...existing];
+      saveRoadmapSchedules(nextList);
+      setRoadmapSyncVersion((v) => v + 1);
+      refreshCompletedRoadmapsCount();
+
+      // Hydrate any pre-generated sanitized lessons into IndexedDB for instant offline opening
+      const cacheJobs = Object.values(tpl.dayContents || {})
+        .filter((dc) => dc?.generatedLesson && dc.dayNumber != null)
+        .map((dc) =>
+          saveRoadmapDayExerciseToDB(cloned.id, Number(dc.dayNumber), {
+            ...dc.generatedLesson,
+            id: `rm_${cloned.id}_day_${Number(dc.dayNumber)}`,
+            userAnswers: {},
+            hintLevels: {},
+            assistedItems: {},
+            gradedResult: null,
+          }).catch(() => {})
+        );
+      if (cacheJobs.length > 0) {
+        await Promise.all(cacheJobs);
+      }
+
+      if (authUser?.uid) {
+        saveUserRoadmapToCloud(authUser.uid, cloned).catch(() => {});
+      }
+
+      notify(
+        `Đã lưu lộ trình "${cloned.title}" về tab Lộ trình của bạn (bắt đầu từ 0%)! ✨`,
+        'success'
+      );
+    },
+    [authUser?.uid, notify, refreshCompletedRoadmapsCount]
+  );
+
+  // Clone a Song from Community Library (`community_posts`) into the user's Self-Study playlist
+  const handleSaveCommunitySong = useCallback(
+    async (songPayload, post) => {
+      if (!songPayload) return;
+      const track = {
+        id: `community_${post?.id || Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+        videoId: String(songPayload.videoId || '').trim(),
+        externalUrl: String(songPayload.externalUrl || '').trim(),
+        startSeconds: Math.max(0, Math.floor(Number(songPayload.startSeconds) || 0)),
+        title: String(post?.title || songPayload.title || 'Bài hát cộng đồng').trim(),
+        artist: String(songPayload.artist || post?.authorName || 'YouTube').trim(),
+        category: ['motivation', 'instrumental', 'whitenoise'].includes(songPayload.category)
+          ? songPayload.category
+          : 'motivation',
+        isCustom: true,
+        lyrics: String(songPayload.lyrics || ''),
+        translation: String(songPayload.translation || ''),
+        vocab: Array.isArray(songPayload.vocab) ? songPayload.vocab : [],
+        fillBlanks: Array.isArray(songPayload.fillBlanks) ? songPayload.fillBlanks : [],
+        sourceCommunityPostId: post?.id || '',
+      };
+
+      handleAddCustomMusicTrack(track);
+      notify(
+        `Đã lưu bài hát "${track.title}" vào danh sách Tự học của bạn! 🎵`,
+        'success'
+      );
+    },
+    [handleAddCustomMusicTrack, notify]
+  );
+
   const handleStopAndCloseMiniPlayer = useCallback(() => {
     if (ytPlayerRef.current && ytReadyRef.current) {
       try {
@@ -1620,6 +1802,7 @@ export default function App() {
         images,
         answerKeyText,
         answerKeyImages,
+        sourcePreview,
       });
 
       const compactRagContext = ragContext
@@ -1694,10 +1877,7 @@ export default function App() {
         return;
       }
 
-      const rawCoverageSource =
-        (textContent && textContent.trim()) ||
-        (ragContext?.passageContext && ragContext.passageContext.trim()) ||
-        '';
+      const rawCoverageSource = (textContent && textContent.trim()) || '';
       const coverageSegments = buildSequentialCoverageSegments(rawCoverageSource, {
         maxParts: 4,
         maxTotalChars: 24000,
@@ -1818,8 +1998,7 @@ export default function App() {
       : [];
     const srcText =
       (activeDocument.sourcePreview?.text || '').trim() ||
-      (activeDocument.worksheet?.reading_passage_text || '').trim() ||
-      (activeDocument.ragContext?.passageContext || '').trim();
+      (activeDocument.worksheet?.reading_passage_text || '').trim();
     if (!srcText && srcImages.length === 0) {
       notify('Tài liệu này không còn văn bản/ảnh gốc để tạo lại đề mới.', 'info');
       return;
@@ -2262,6 +2441,13 @@ export default function App() {
           badge: musicPlaying ? '♪' : pomodoroRunning ? '🍅' : null,
           badgeStyle: 'bg-[#EEFAF5] text-[#265C46] border border-[#A8E6CF]',
         },
+        {
+          id: 'community',
+          label: 'Cộng đồng',
+          icon: Globe,
+          badge: null,
+          badgeStyle: 'bg-[#FCE8EA] text-[#5C4033] border border-[#EAB8BF]',
+        },
       ];
 
   const isNavItemActive = (itemId) =>
@@ -2625,6 +2811,18 @@ export default function App() {
                 {t('nav.createNew')}
               </button>
             )}
+
+            {/* Compact Global Feedback Icon Button (available on every page without blocking study area) */}
+            <button
+              type="button"
+              onClick={() => setShowFeedbackModal(true)}
+              className="hidden sm:inline-flex items-center justify-center gap-1 h-9 md:h-8 px-2 rounded-xl nav-control-btn text-xs font-bold transition-all"
+              title="Góp ý / Báo lỗi Thamie Study"
+              aria-label="Góp ý / Báo lỗi"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 shrink-0 text-[#C96477]" strokeWidth={1.9} />
+              <span className="hidden xl:inline">Góp ý</span>
+            </button>
 
             {/* 1. Compact Live Clock (HH:MM) -> Background Style (Scenic / Minimal) & Time/Light-Dark Menu */}
             <div className="relative">
@@ -3423,6 +3621,7 @@ export default function App() {
           const isMistakesVisible = activeTab === 'mistakes';
           const isFlashcardsVisible = activeTab === 'flashcards';
           const isSelfStudyVisible = activeTab === 'selfstudy' && !isStudentMode;
+          const isCommunityVisible = activeTab === 'community' && !isStudentMode;
 
           const handleBackToUploadTab = () => {
             setLastQuickView('upload');
@@ -3475,6 +3674,7 @@ export default function App() {
                   <ErrorBoundary resetKey={`study_${activeDocument.id}`} onBackHome={handleBackToUploadTab}>
                     <Suspense fallback={<LazyTabFallback />}>
                       <InteractiveExercise
+                        key={`study_${activeDocument.id}_${activeDocument.regeneratedAt || 0}`}
                         documentRecord={activeDocument}
                         isTabActive={isStudyVisible}
                         apiKey={apiKey}
@@ -3484,6 +3684,7 @@ export default function App() {
                         flashcards={flashcards}
                         flashcardDecks={flashcardDecks}
                         isStudentMode={isStudentMode}
+                        authUserId={authUser?.uid || null}
                         onUpdateDocument={handleUpdateDocument}
                         onExerciseGraded={handleExerciseGraded}
                         onSaveFlashcard={handleAddFlashcard}
@@ -3522,42 +3723,41 @@ export default function App() {
                 >
                   <ErrorBoundary resetKey="roadmap" onBackHome={handleBackToUploadTab}>
                     <Suspense fallback={<LazyTabFallback />}>
-                      {Boolean(userAccess?.hasRoadmapAccess) ? (
-                        <StudyRoadmap
-                          isTabActive={isRoadmapVisible}
-                          authUserId={authUser?.uid || null}
-                          syncVersion={roadmapSyncVersion}
-                          apiKey={apiKey}
-                          model={model}
-                          isAiReady={isAiReady}
-                          userAccess={userAccess}
-                          flashcards={flashcards}
-                          flashcardDecks={flashcardDecks}
-                          mistakes={mistakes}
-                          onMarkMistakeMastered={handleMarkMistakeMastered}
-                          onExerciseGraded={handleExerciseGraded}
-                          onRoadmapCompletedToday={handleRoadmapCompletedToday}
-                          onRoadmapBookCreated={handleRoadmapBookCreated}
-                          onAiUsageConsumed={handleConsumeAiUsage}
-                          onSaveFlashcard={handleAddFlashcard}
-                          onSaveVocabBatch={handleSaveVocabBatch}
-                          onOpenApiKeyModal={() => setShowApiModal(true)}
-                          onOpenPricing={openPricingModal}
-                          onActiveRoadmapDocChange={setActiveRoadmapDoc}
-                          onNotify={notify}
-                        />
-                      ) : (
-                        <ProFeatureGate
-                          featureName="Học theo lộ trình sách PDF"
-                          isSignedIn={Boolean(authUser?.uid)}
-                          userEmail={authUser?.email || ''}
-                          userAccess={userAccess}
-                          onOpenAuth={() => setShowAuthModal(true)}
-                          onStartTrial={handleStartTrial24h}
-                          onOpenPricing={openPricingModal}
-                          onGoToFreeStudy={handleBackToUploadTab}
-                        />
-                      )}
+                      <StudyRoadmap
+                        isTabActive={isRoadmapVisible}
+                        authUserId={authUser?.uid || null}
+                        authUserEmail={authUser?.email || ''}
+                        authUserName={
+                          userProfile?.displayName || authUser?.displayName || ''
+                        }
+                        isAdminUser={Boolean(userAccess?.isAdmin || isAdminEmail(authUser?.email))}
+                        isWorkspaceReady={Boolean(
+                          isAuthResolved && (!authUser?.uid || cloudHydratedUidRef.current === authUser.uid)
+                        )}
+                        syncVersion={roadmapSyncVersion}
+                        apiKey={apiKey}
+                        model={model}
+                        isAiReady={isAiReady}
+                        userAccess={userAccess}
+                        flashcards={flashcards}
+                        flashcardDecks={flashcardDecks}
+                        mistakes={mistakes}
+                        onMarkMistakeMastered={handleMarkMistakeMastered}
+                        onExerciseGraded={handleExerciseGraded}
+                        onRoadmapCompletedToday={handleRoadmapCompletedToday}
+                        onRoadmapBookCreated={handleRoadmapBookCreated}
+                        onAiUsageConsumed={handleConsumeAiUsage}
+                        onSaveFlashcard={handleAddFlashcard}
+                        onSaveVocabBatch={handleSaveVocabBatch}
+                        onOpenApiKeyModal={() => setShowApiModal(true)}
+                        onOpenAuth={() => setShowAuthModal(true)}
+                        onStartTrial={handleStartTrial24h}
+                        onOpenPricing={openPricingModal}
+                        onOpenCommunity={() => navigateToTab('community')}
+                        onCommunityPostsChanged={() => setCommunityRefreshToken((v) => v + 1)}
+                        onActiveRoadmapDocChange={setActiveRoadmapDoc}
+                        onNotify={notify}
+                      />
                     </Suspense>
                   </ErrorBoundary>
                 </div>
@@ -3680,6 +3880,44 @@ export default function App() {
                         onEnterZenMode={handleEnterZenMode}
                         miniPlayerDismissed={miniPlayerDismissed}
                         onShowMiniPlayer={handleShowMiniPlayer}
+                        authUserId={authUser?.uid || null}
+                        authUserEmail={authUser?.email || ''}
+                        authUserName={userProfile?.displayName || authUser?.displayName || ''}
+                        isAdminUser={Boolean(userAccess?.isAdmin || isAdminEmail(authUser?.email))}
+                        onOpenAuth={() => setShowAuthModal(true)}
+                        onCommunityPostsChanged={() => setCommunityRefreshToken((v) => v + 1)}
+                        onNotify={notify}
+                      />
+                    </Suspense>
+                  </ErrorBoundary>
+                </div>
+              )}
+
+              {/* Tab 7: Community Library (Keep-Alive by CSS — unified `community_posts` for Roadmaps + Songs + Default Templates) */}
+              {!isStudentMode && (visitedTabs.community || isCommunityVisible) && (
+                <div
+                  data-keepalive-tab="community"
+                  className={isCommunityVisible ? 'block' : 'hidden'}
+                  aria-hidden={!isCommunityVisible}
+                >
+                  <ErrorBoundary resetKey="community" onBackHome={handleBackToUploadTab}>
+                    <Suspense fallback={<LazyTabFallback />}>
+                      <CommunityLibrary
+                        isTabActive={isCommunityVisible}
+                        refreshToken={communityRefreshToken}
+                        feedbackRefreshToken={feedbackRefreshToken}
+                        roadmapSyncVersion={roadmapSyncVersion}
+                        authUserId={authUser?.uid || null}
+                        isAdminUser={Boolean(userAccess?.isAdmin || isAdminEmail(authUser?.email))}
+                        customTracks={selfStudyState.customTracks || []}
+                        ecosystemConfig={ecosystemConfig}
+                        onEcosystemConfigChanged={setEcosystemConfig}
+                        onOpenFeedback={() => setShowFeedbackModal(true)}
+                        onSaveCommunityRoadmap={handleSaveCommunityRoadmap}
+                        onSaveCommunitySong={handleSaveCommunitySong}
+                        onOpenRoadmapTab={() => navigateToTab('roadmap')}
+                        onOpenSelfStudyTab={() => navigateToTab('selfstudy')}
+                        onOpenAuth={() => setShowAuthModal(true)}
                         onNotify={notify}
                       />
                     </Suspense>
@@ -3746,13 +3984,17 @@ export default function App() {
           </Suspense>
         )}
 
-      {/* Mobile Fixed Bottom Navigation Bar (< 768px — 1-thumb access to all 6 tabs + iOS Safe Area) */}
+      {/* Mobile Fixed Bottom Navigation Bar (< 768px — 1-thumb access to all tabs + iOS Safe Area) */}
       {!isZenMode && !isUserBanned && (
         <nav
           aria-label="Mobile navigation"
           className="md:hidden fixed bottom-0 inset-x-0 z-[55] mobile-bottom-nav safe-pb"
         >
-          <div className="grid grid-cols-6 gap-0.5 px-1.5 pt-1.5 pb-1">
+          <div
+            className={`grid gap-0.5 px-1 pt-1.5 pb-1 ${
+              navItems.length >= 7 ? 'grid-cols-7' : 'grid-cols-6'
+            }`}
+          >
             {navItems.map((item) => {
               const Icon = item.icon;
               const isActive = isNavItemActive(item.id);
@@ -3849,6 +4091,7 @@ export default function App() {
         hasUserApiKey={Boolean(apiKey)}
         serverKeyConfigured={serverKeyConfigured}
         onOpenApiModal={() => setShowApiModal(true)}
+        onOpenFeedback={() => setShowFeedbackModal(true)}
         onGoHome={() => {
           if (!isStudentMode) setLastQuickView('upload');
           navigateToTab(isStudentMode ? 'study' : 'upload');
@@ -4006,6 +4249,22 @@ export default function App() {
             onRequireLogin={() => setShowAuthModal(true)}
             initialHighlight={pricingHighlight}
             reasonMessage={pricingReason}
+          />
+        </Suspense>
+      )}
+
+      {showFeedbackModal && (
+        <Suspense fallback={null}>
+          <FeedbackModal
+            open={showFeedbackModal}
+            currentTab={activeTab}
+            defaultEmail={authUser?.email || ''}
+            contactEmailTarget={ecosystemConfig?.contactEmail || ADMIN_EMAIL}
+            authUserId={authUser?.uid || ''}
+            authUserName={userProfile?.displayName || authUser?.displayName || ''}
+            onClose={() => setShowFeedbackModal(false)}
+            onSubmitted={() => setFeedbackRefreshToken((v) => v + 1)}
+            onNotify={notify}
           />
         </Suspense>
       )}

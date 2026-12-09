@@ -291,11 +291,24 @@ export default function UploadZone({
         ]);
         finalImages = rendered.images;
         finalText = rendered.extractedText;
-        ragContext = extractedRag;
+        // STRICT PAGE ISOLATION: only pass Answer Key context in ragContext so earlier pages (e.g. Page 1 Introduction)
+        // can NEVER leak into reading_passage_text or questions of the selected pages!
+        ragContext = extractedRag
+          ? {
+              totalPdfPages: extractedRag.totalPdfPages || pdfState.numPages || null,
+              detectedAnswerKeyPages: extractedRag.detectedAnswerKeyPages || [],
+              passageContext: '',
+              answerKeyContext: extractedRag.answerKeyContext || '',
+              fullText: '',
+            }
+          : null;
         sourcePreview = {
           type: 'pdf',
-          fileName: `${pdfState.fileName} (Trang ${pdfState.selectedPages.join(', ')})`,
+          fileName: `${pdfState.fileName} (PDF tr. ${rendered.pageNumbers.join(', ')})`,
           images: rendered.images,
+          pageNumbers: rendered.pageNumbers,
+          pdfStartPage: rendered.pdfStartPage,
+          pdfEndPage: rendered.pdfEndPage,
           text: rendered.extractedText,
         };
       } catch (err) {

@@ -306,7 +306,7 @@ export default async function handler(req, res) {
       Number.isFinite(generationConfig.maxOutputTokens)
     ) {
       safeConfig.maxOutputTokens = Math.min(
-        16384,
+        32768,
         Math.max(256, Math.round(generationConfig.maxOutputTokens))
       );
     }

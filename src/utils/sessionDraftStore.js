@@ -10,6 +10,7 @@ const VALID_PRIMARY_TABS = new Set([
   'mistakes',
   'flashcards',
   'selfstudy',
+  'community',
 ]);
 
 function safeParseJson(raw, fallback) {
